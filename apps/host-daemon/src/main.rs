@@ -138,10 +138,7 @@ async fn main() -> Result<()> {
         }
         dash.push_log("info", "STUN connected");
     }
-    tray.show_notification(
-        "Nexus Remote",
-        &format!("Pairing code: {pairing_code}"),
-    );
+    tray.show_notification("Nexus Remote", &format!("Pairing code: {pairing_code}"));
 
     info!("{}", "=".repeat(50));
     info!("Host daemon ready — pairing code: {pairing_code}");

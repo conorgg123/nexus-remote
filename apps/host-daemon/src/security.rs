@@ -6,12 +6,12 @@
 //! - Pairing code generation (Task 018)
 //! - AES-256 encryption via Noise Protocol
 
-use anyhow::{Result, Context};
+use anyhow::{Context, Result};
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use snow::{Builder, HandshakeState, TransportState};
-use uuid::Uuid;
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use std::path::PathBuf;
-use tracing::{info, debug, warn};
+use tracing::{debug, info, warn};
+use uuid::Uuid;
 
 /// Noise Protocol pattern - XX pattern provides mutual authentication
 /// - X25519 for key exchange
@@ -46,7 +46,7 @@ impl PairingCode {
     pub fn is_expired(&self) -> bool {
         self.created_at.elapsed().as_secs() > PAIRING_CODE_EXPIRY_SECS
     }
-    
+
     /// Get remaining seconds until expiry
     pub fn remaining_secs(&self) -> u64 {
         let elapsed = self.created_at.elapsed().as_secs();
@@ -70,50 +70,56 @@ impl NoiseHandshake {
     pub fn process_message(&mut self, incoming: &[u8]) -> Result<Option<Vec<u8>>> {
         let mut read_buf = vec![0u8; 65535];
         let mut write_buf = vec![0u8; 65535];
-        
+
         // Read the incoming message
-        let _read_len = self.state.read_message(incoming, &mut read_buf)
+        let _read_len = self
+            .state
+            .read_message(incoming, &mut read_buf)
             .context("Failed to read handshake message")?;
         self.step += 1;
-        
+
         // Check if handshake is complete
         if self.state.is_handshake_finished() {
             debug!("Handshake complete");
             return Ok(None);
         }
-        
+
         // Write response
-        let write_len = self.state.write_message(&[], &mut write_buf)
+        let write_len = self
+            .state
+            .write_message(&[], &mut write_buf)
             .context("Failed to write handshake message")?;
         self.step += 1;
-        
+
         Ok(Some(write_buf[..write_len].to_vec()))
     }
-    
+
     /// Start handshake as initiator (generate first message)
     pub fn start_handshake(&mut self) -> Result<Vec<u8>> {
         if !self.is_initiator {
             anyhow::bail!("Only initiator can start handshake");
         }
-        
+
         let mut write_buf = vec![0u8; 65535];
-        let write_len = self.state.write_message(&[], &mut write_buf)
+        let write_len = self
+            .state
+            .write_message(&[], &mut write_buf)
             .context("Failed to write initial handshake message")?;
         self.step += 1;
-        
+
         Ok(write_buf[..write_len].to_vec())
     }
-    
+
     /// Check if handshake is complete
     pub fn is_finished(&self) -> bool {
         self.state.is_handshake_finished()
     }
-    
+
     /// Get the remote peer's public key (available after handshake)
     pub fn get_remote_public_key(&self) -> Option<Vec<u8>> {
         self.state.get_remote_static().map(|k| k.to_vec())
     }
-    
+
     /// Convert to secure transport after handshake completion
     pub fn into_transport(self) -> Result<SecureTransport> {
         if !self.state.is_handshake_finished() {
@@ -127,8 +133,7 @@ impl SecurityContext {
     /// Create a new security context
     pub fn new() -> Result<Self> {
         let config_dir = Self::get_config_dir()?;
-        std::fs::create_dir_all(&config_dir)
-            .context("Failed to create config directory")?;
+        std::fs::create_dir_all(&config_dir).context("Failed to create config directory")?;
 
         // Load or generate device ID
         let device_id = Self::load_or_create_device_id(&config_dir)?;
@@ -136,7 +141,10 @@ impl SecurityContext {
 
         // Load or generate keypair
         let keypair = Self::load_or_create_keypair(&config_dir)?;
-        info!("Public key loaded: {}...", &BASE64.encode(&keypair.public)[..16]);
+        info!(
+            "Public key loaded: {}...",
+            &BASE64.encode(&keypair.public)[..16]
+        );
 
         Ok(Self {
             device_id,
@@ -155,7 +163,7 @@ impl SecurityContext {
     pub fn public_key(&self) -> String {
         BASE64.encode(&self.keypair.public)
     }
-    
+
     /// Get raw public key bytes
     pub fn public_key_bytes(&self) -> &[u8] {
         &self.keypair.public
@@ -167,7 +175,7 @@ impl SecurityContext {
         // Use random bytes for the code
         let mut rng_bytes = [0u8; 8];
         getrandom::getrandom(&mut rng_bytes).expect("Failed to get random bytes");
-        
+
         // Convert to alphanumeric (base36: 0-9, A-Z)
         let charset: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
         let mut code = String::with_capacity(PAIRING_CODE_LENGTH);
@@ -175,31 +183,31 @@ impl SecurityContext {
             let idx = rng_bytes[i] as usize % charset.len();
             code.push(charset[idx] as char);
         }
-        
+
         let pairing_code = PairingCode {
             code,
             created_at: std::time::Instant::now(),
             public_key: self.keypair.public.to_vec(),
         };
-        
-        info!("Generated pairing code: {} (expires in {}s)", 
-              pairing_code.code, PAIRING_CODE_EXPIRY_SECS);
-        
+
+        info!(
+            "Generated pairing code: {} (expires in {}s)",
+            pairing_code.code, PAIRING_CODE_EXPIRY_SECS
+        );
+
         self.pairing_code = Some(pairing_code);
         self.pairing_code.as_ref().unwrap()
     }
-    
+
     /// Get current pairing code if valid
     pub fn get_pairing_code(&self) -> Option<&PairingCode> {
         self.pairing_code.as_ref().filter(|p| !p.is_expired())
     }
-    
+
     /// Verify an incoming pairing code
     pub fn verify_pairing_code(&self, code: &str) -> bool {
         match &self.pairing_code {
-            Some(pc) if !pc.is_expired() => {
-                pc.code.eq_ignore_ascii_case(code)
-            }
+            Some(pc) if !pc.is_expired() => pc.code.eq_ignore_ascii_case(code),
             _ => {
                 warn!("Pairing code verification failed: no valid code");
                 false
@@ -213,7 +221,7 @@ impl SecurityContext {
             .local_private_key(&self.keypair.private)
             .build_responder()
             .context("Failed to create handshake responder")?;
-        
+
         debug!("Created responder handshake");
         Ok(NoiseHandshake {
             state,
@@ -228,7 +236,7 @@ impl SecurityContext {
             .local_private_key(&self.keypair.private)
             .build_initiator()
             .context("Failed to create handshake initiator")?;
-        
+
         debug!("Created initiator handshake");
         Ok(NoiseHandshake {
             state,
@@ -247,14 +255,12 @@ impl SecurityContext {
     /// Load or create device ID
     fn load_or_create_device_id(config_dir: &PathBuf) -> Result<String> {
         let id_path = config_dir.join("device_id");
-        
+
         if id_path.exists() {
-            std::fs::read_to_string(&id_path)
-                .context("Failed to read device ID")
+            std::fs::read_to_string(&id_path).context("Failed to read device ID")
         } else {
             let id = Uuid::new_v4().to_string();
-            std::fs::write(&id_path, &id)
-                .context("Failed to write device ID")?;
+            std::fs::write(&id_path, &id).context("Failed to write device ID")?;
             Ok(id)
         }
     }
@@ -263,25 +269,23 @@ impl SecurityContext {
     #[cfg(target_os = "windows")]
     fn load_or_create_keypair(config_dir: &PathBuf) -> Result<snow::Keypair> {
         use windows::Win32::Security::Cryptography::{
-            CryptProtectData, CryptUnprotectData, CRYPT_INTEGER_BLOB,
-            CRYPTPROTECT_UI_FORBIDDEN,
+            CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
         };
-        use std::ptr;
-        
+
         let key_path = config_dir.join("keypair.dpapi");
-        
+
         if key_path.exists() {
             // Load and decrypt with DPAPI
-            let encrypted_data = std::fs::read(&key_path)
-                .context("Failed to read encrypted keypair")?;
-            
+            let encrypted_data =
+                std::fs::read(&key_path).context("Failed to read encrypted keypair")?;
+
             unsafe {
                 let mut data_in = CRYPT_INTEGER_BLOB {
                     cbData: encrypted_data.len() as u32,
                     pbData: encrypted_data.as_ptr() as *mut u8,
                 };
                 let mut data_out = CRYPT_INTEGER_BLOB::default();
-                
+
                 CryptUnprotectData(
                     &mut data_in,
                     None,
@@ -290,17 +294,16 @@ impl SecurityContext {
                     None,
                     CRYPTPROTECT_UI_FORBIDDEN,
                     &mut data_out,
-                ).context("DPAPI decryption failed")?;
-                
-                let decrypted = std::slice::from_raw_parts(
-                    data_out.pbData, 
-                    data_out.cbData as usize
-                ).to_vec();
-                
+                )
+                .context("DPAPI decryption failed")?;
+
+                let decrypted =
+                    std::slice::from_raw_parts(data_out.pbData, data_out.cbData as usize).to_vec();
+
                 // Note: DPAPI allocates memory that should be freed
                 // The data_out.pbData will be freed when the scope ends
                 // as Windows manages the memory internally
-                
+
                 if decrypted.len() == 64 {
                     Ok(snow::Keypair {
                         private: decrypted[..32].try_into().unwrap(),
@@ -313,21 +316,22 @@ impl SecurityContext {
         } else {
             // Generate new keypair
             let builder = Builder::new(NOISE_PATTERN.parse()?);
-            let keypair = builder.generate_keypair()
+            let keypair = builder
+                .generate_keypair()
                 .context("Failed to generate keypair")?;
-            
+
             // Encrypt with DPAPI
             let mut data = Vec::with_capacity(64);
             data.extend_from_slice(&keypair.private);
             data.extend_from_slice(&keypair.public);
-            
+
             unsafe {
                 let mut data_in = CRYPT_INTEGER_BLOB {
                     cbData: data.len() as u32,
                     pbData: data.as_ptr() as *mut u8,
                 };
                 let mut data_out = CRYPT_INTEGER_BLOB::default();
-                
+
                 CryptProtectData(
                     &mut data_in,
                     None,
@@ -336,20 +340,19 @@ impl SecurityContext {
                     None,
                     CRYPTPROTECT_UI_FORBIDDEN,
                     &mut data_out,
-                ).context("DPAPI encryption failed")?;
-                
-                let encrypted = std::slice::from_raw_parts(
-                    data_out.pbData,
-                    data_out.cbData as usize
-                ).to_vec();
-                
+                )
+                .context("DPAPI encryption failed")?;
+
+                let encrypted =
+                    std::slice::from_raw_parts(data_out.pbData, data_out.cbData as usize).to_vec();
+
                 // Note: DPAPI allocates memory that should be freed
                 // The data_out.pbData will be freed when the scope ends
-                
+
                 std::fs::write(&key_path, &encrypted)
                     .context("Failed to write encrypted keypair")?;
             }
-            
+
             info!("Generated and stored new keypair with DPAPI protection");
             Ok(keypair)
         }
@@ -359,11 +362,10 @@ impl SecurityContext {
     #[cfg(not(target_os = "windows"))]
     fn load_or_create_keypair(config_dir: &PathBuf) -> Result<snow::Keypair> {
         let key_path = config_dir.join("keypair.bin");
-        
+
         if key_path.exists() {
-            let data = std::fs::read(&key_path)
-                .context("Failed to read keypair")?;
-            
+            let data = std::fs::read(&key_path).context("Failed to read keypair")?;
+
             if data.len() == 64 {
                 Ok(snow::Keypair {
                     private: data[..32].try_into().unwrap(),
@@ -374,13 +376,14 @@ impl SecurityContext {
             }
         } else {
             let builder = Builder::new(NOISE_PATTERN.parse()?);
-            let keypair = builder.generate_keypair()
+            let keypair = builder
+                .generate_keypair()
                 .context("Failed to generate keypair")?;
-            
+
             let mut data = Vec::with_capacity(64);
             data.extend_from_slice(&keypair.private);
             data.extend_from_slice(&keypair.public);
-            
+
             // Set restrictive permissions on Unix
             #[cfg(unix)]
             {
@@ -392,11 +395,10 @@ impl SecurityContext {
                     .open(&key_path)?
                     .write_all(&data)?;
             }
-            
+
             #[cfg(not(unix))]
-            std::fs::write(&key_path, &data)
-                .context("Failed to write keypair")?;
-            
+            std::fs::write(&key_path, &data).context("Failed to write keypair")?;
+
             warn!("Keypair stored without DPAPI (non-Windows platform)");
             Ok(keypair)
         }
@@ -411,7 +413,8 @@ pub struct SecureTransport {
 impl SecureTransport {
     /// Create from completed handshake
     pub fn from_handshake(handshake: HandshakeState) -> Result<Self> {
-        let transport = handshake.into_transport_mode()
+        let transport = handshake
+            .into_transport_mode()
             .context("Failed to convert to transport mode")?;
         Ok(Self { transport })
     }
@@ -419,7 +422,9 @@ impl SecureTransport {
     /// Encrypt a message (adds 16-byte auth tag)
     pub fn encrypt(&mut self, plaintext: &[u8]) -> Result<Vec<u8>> {
         let mut buffer = vec![0u8; plaintext.len() + 16];
-        let len = self.transport.write_message(plaintext, &mut buffer)
+        let len = self
+            .transport
+            .write_message(plaintext, &mut buffer)
             .context("Failed to encrypt message")?;
         buffer.truncate(len);
         Ok(buffer)
@@ -428,12 +433,14 @@ impl SecureTransport {
     /// Decrypt a message (verifies auth tag)
     pub fn decrypt(&mut self, ciphertext: &[u8]) -> Result<Vec<u8>> {
         let mut buffer = vec![0u8; ciphertext.len()];
-        let len = self.transport.read_message(ciphertext, &mut buffer)
+        let len = self
+            .transport
+            .read_message(ciphertext, &mut buffer)
             .context("Failed to decrypt message")?;
         buffer.truncate(len);
         Ok(buffer)
     }
-    
+
     /// Get the current nonce count (for replay protection)
     pub fn nonce_count(&self) -> u64 {
         // Note: snow doesn't expose this directly
@@ -460,63 +467,67 @@ mod tests {
         assert_eq!(code.len(), 6);
         assert!(code.chars().all(|c| charset.contains(&(c as u8))));
     }
-    
+
     #[test]
     fn test_handshake_simulation() {
         // Simulate a complete XX handshake between two parties
         let pattern = "Noise_XX_25519_ChaChaPoly_BLAKE2s";
-        
+
         // Generate keypairs
         let builder = Builder::new(pattern.parse().unwrap());
         let initiator_keypair = builder.generate_keypair().unwrap();
         let responder_keypair = builder.generate_keypair().unwrap();
-        
+
         // Create handshake states
         let mut initiator = Builder::new(pattern.parse().unwrap())
             .local_private_key(&initiator_keypair.private)
             .build_initiator()
             .unwrap();
-        
+
         let mut responder = Builder::new(pattern.parse().unwrap())
             .local_private_key(&responder_keypair.private)
             .build_responder()
             .unwrap();
-        
+
         let mut buf = vec![0u8; 65535];
-        
+
         // -> e
         let len = initiator.write_message(&[], &mut buf).unwrap();
         let msg1 = buf[..len].to_vec();
-        
+
         // <- e, ee, s, es
         responder.read_message(&msg1, &mut buf).unwrap();
         let len = responder.write_message(&[], &mut buf).unwrap();
         let msg2 = buf[..len].to_vec();
-        
+
         // -> s, se
         initiator.read_message(&msg2, &mut buf).unwrap();
         let len = initiator.write_message(&[], &mut buf).unwrap();
         let msg3 = buf[..len].to_vec();
-        
+
         // Final read
         responder.read_message(&msg3, &mut buf).unwrap();
-        
+
         // Both should be finished
         assert!(initiator.is_handshake_finished());
         assert!(responder.is_handshake_finished());
-        
+
         // Convert to transport mode
         let mut initiator_transport = initiator.into_transport_mode().unwrap();
         let mut responder_transport = responder.into_transport_mode().unwrap();
-        
+
         // Test encryption/decryption
         let message = b"Hello, secure world!";
-        let len = initiator_transport.write_message(message, &mut buf).unwrap();
+        let len = initiator_transport
+            .write_message(message, &mut buf)
+            .unwrap();
         let encrypted = buf[..len].to_vec();
-        
-        let len = responder_transport.read_message(&encrypted, &mut buf).unwrap();
+
+        let len = responder_transport
+            .read_message(&encrypted, &mut buf)
+            .unwrap();
         let decrypted = &buf[..len];
-        
+
         assert_eq!(decrypted, message);
     }
 }

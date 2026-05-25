@@ -7,17 +7,16 @@
 //! - Connection state machine (Task 027)
 //! - Reconnection with exponential backoff (Task 028)
 
-use anyhow::{Result, Context};
-use tokio::sync::{mpsc, oneshot};
-use tokio::time::{Duration, Instant, interval, timeout};
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 use std::sync::Arc;
-use tokio::sync::RwLock;
-use tracing::{info, debug, warn, error};
-use serde::{Serialize, Deserialize};
+use tokio::sync::{mpsc, RwLock};
+use tokio::time::{interval, timeout, Duration, Instant};
+use tracing::{debug, info, warn};
 
-use crate::security::SecurityContext;
 use crate::config::Config;
+use crate::security::SecurityContext;
 
 /// STUN server list
 const STUN_SERVERS: &[&str] = &[
@@ -36,9 +35,9 @@ const BACKOFF_MULTIPLIER: f64 = 1.5;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ConnectionState {
     Disconnected,
-    Discovering,      // STUN discovery
-    Connecting,       // P2P attempt
-    RelayFallback,    // Falling back to relay
+    Discovering,   // STUN discovery
+    Connecting,    // P2P attempt
+    RelayFallback, // Falling back to relay
     Connected,
     Reconnecting { attempt: u32, next_retry: u64 },
     Failed { reason: String },
@@ -48,13 +47,14 @@ impl ConnectionState {
     pub fn is_connected(&self) -> bool {
         matches!(self, ConnectionState::Connected)
     }
-    
+
     pub fn is_transitioning(&self) -> bool {
-        matches!(self, 
-            ConnectionState::Discovering | 
-            ConnectionState::Connecting | 
-            ConnectionState::RelayFallback |
-            ConnectionState::Reconnecting { .. }
+        matches!(
+            self,
+            ConnectionState::Discovering
+                | ConnectionState::Connecting
+                | ConnectionState::RelayFallback
+                | ConnectionState::Reconnecting { .. }
         )
     }
 }
@@ -100,11 +100,11 @@ pub struct StunBinding {
 /// NAT type detection
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NatType {
-    Open,                 // No NAT, direct connection
-    FullCone,             // Any external host can connect
-    RestrictedCone,       // Known host can connect from any port
-    PortRestricted,       // Known host+port only
-    Symmetric,            // Different mapping per destination
+    Open,           // No NAT, direct connection
+    FullCone,       // Any external host can connect
+    RestrictedCone, // Known host can connect from any port
+    PortRestricted, // Known host+port only
+    Symmetric,      // Different mapping per destination
     Unknown,
 }
 
@@ -133,21 +133,26 @@ impl StunClient {
     /// Perform STUN binding request to discover public endpoint
     pub async fn discover(&self) -> Result<StunBinding> {
         use tokio::net::UdpSocket;
-        
-        let socket = UdpSocket::bind("0.0.0.0:0").await
+
+        let socket = UdpSocket::bind("0.0.0.0:0")
+            .await
             .context("Failed to bind UDP socket")?;
-        
+
         let local_addr = socket.local_addr()?;
         debug!("STUN local address: {}", local_addr);
 
         for server in &self.servers {
             match self.binding_request(&socket, server).await {
                 Ok(public_addr) => {
-                    let nat_type = self.detect_nat_type(&socket, &public_addr, local_addr).await;
-                    
-                    info!("STUN discovery: {} -> {} (NAT: {:?})", 
-                          local_addr, public_addr, nat_type);
-                    
+                    let nat_type = self
+                        .detect_nat_type(&socket, &public_addr, local_addr)
+                        .await;
+
+                    info!(
+                        "STUN discovery: {} -> {} (NAT: {:?})",
+                        local_addr, public_addr, nat_type
+                    );
+
                     return Ok(StunBinding {
                         local_addr,
                         public_addr,
@@ -165,14 +170,19 @@ impl StunClient {
     }
 
     /// Send STUN binding request
-    async fn binding_request(&self, socket: &tokio::net::UdpSocket, server: &str) -> Result<SocketAddr> {
+    async fn binding_request(
+        &self,
+        socket: &tokio::net::UdpSocket,
+        server: &str,
+    ) -> Result<SocketAddr> {
         use tokio::net::lookup_host;
-        
+
         // Resolve server address
-        let server_addr = lookup_host(server).await?
+        let server_addr = lookup_host(server)
+            .await?
             .next()
             .context("Failed to resolve STUN server")?;
-        
+
         // Build STUN Binding Request
         // RFC 5389 format: 20-byte header
         let mut request = vec![0u8; 20];
@@ -188,19 +198,17 @@ impl StunClient {
         request[7] = 0x42;
         // Transaction ID (12 bytes random)
         getrandom::getrandom(&mut request[8..20])?;
-        
+
         let transaction_id = request[8..20].to_vec();
-        
+
         socket.send_to(&request, server_addr).await?;
-        
+
         // Wait for response
         let mut buf = [0u8; 512];
         let result = timeout(self.timeout, socket.recv_from(&mut buf)).await;
-        
+
         match result {
-            Ok(Ok((len, _from))) => {
-                self.parse_binding_response(&buf[..len], &transaction_id)
-            }
+            Ok(Ok((len, _from))) => self.parse_binding_response(&buf[..len], &transaction_id),
             Ok(Err(e)) => Err(e.into()),
             Err(_) => anyhow::bail!("STUN request timeout"),
         }
@@ -238,7 +246,7 @@ impl StunClient {
             // XOR-MAPPED-ADDRESS (0x0020) or MAPPED-ADDRESS (0x0001)
             if (attr_type == 0x0020 || attr_type == 0x0001) && attr_len >= 8 {
                 let family = data[pos + 1];
-                
+
                 if family == 0x01 {
                     // IPv4
                     let port = if attr_type == 0x0020 {
@@ -273,10 +281,10 @@ impl StunClient {
 
     /// Detect NAT type (simplified)
     async fn detect_nat_type(
-        &self, 
+        &self,
         _socket: &tokio::net::UdpSocket,
         public_addr: &SocketAddr,
-        local_addr: SocketAddr
+        local_addr: SocketAddr,
     ) -> NatType {
         // Simplified detection based on address comparison
         if public_addr.ip() == local_addr.ip() {
@@ -317,17 +325,20 @@ impl ReconnectManager {
         }
 
         // Exponential backoff with jitter
-        let base_backoff = (INITIAL_BACKOFF_MS as f64) * 
-            BACKOFF_MULTIPLIER.powi(self.attempt as i32 - 1);
+        let base_backoff =
+            (INITIAL_BACKOFF_MS as f64) * BACKOFF_MULTIPLIER.powi(self.attempt as i32 - 1);
         let capped = base_backoff.min(MAX_BACKOFF_MS as f64);
-        
+
         // Add jitter (±20%)
         let jitter = (rand::random::<f64>() - 0.5) * 0.4 * capped;
         let final_backoff = (capped + jitter).max(INITIAL_BACKOFF_MS as f64);
 
         self.current_backoff = Duration::from_millis(final_backoff as u64);
-        debug!("Reconnect attempt {} in {:?}", self.attempt, self.current_backoff);
-        
+        debug!(
+            "Reconnect attempt {} in {:?}",
+            self.attempt, self.current_backoff
+        );
+
         Some(self.current_backoff)
     }
 
@@ -387,20 +398,26 @@ impl NetworkManager {
         if *state != new_state {
             info!("Connection state: {:?} -> {:?}", *state, new_state);
             *state = new_state.clone();
-            let _ = self.event_tx.send(NetworkEvent::StateChanged(new_state)).await;
+            let _ = self
+                .event_tx
+                .send(NetworkEvent::StateChanged(new_state))
+                .await;
         }
     }
 
     /// Connect to a peer with fallback logic (Task 026)
-    pub async fn connect(&self, peer_id: &str, peer_public_key: &[u8]) -> Result<()> {
+    pub async fn connect(&self, peer_id: &str, _peer_public_key: &[u8]) -> Result<()> {
         self.set_state(ConnectionState::Discovering).await;
 
         // Step 1: STUN discovery
         let stun_result = self.stun_client.discover().await;
-        
+
         let stun_binding = match stun_result {
             Ok(binding) => {
-                info!("STUN binding: {} (NAT: {:?})", binding.public_addr, binding.nat_type);
+                info!(
+                    "STUN binding: {} (NAT: {:?})",
+                    binding.public_addr, binding.nat_type
+                );
                 binding
             }
             Err(e) => {
@@ -412,15 +429,18 @@ impl NetworkManager {
         // Step 2: Try P2P if NAT type supports it
         if stun_binding.nat_type.supports_p2p() {
             self.set_state(ConnectionState::Connecting).await;
-            
+
             match self.try_p2p_connection(peer_id, &stun_binding).await {
                 Ok(()) => {
                     self.set_state(ConnectionState::Connected).await;
                     self.reconnect.write().await.reset();
-                    let _ = self.event_tx.send(NetworkEvent::PeerConnected { 
-                        peer_id: peer_id.to_string(), 
-                        via_relay: false 
-                    }).await;
+                    let _ = self
+                        .event_tx
+                        .send(NetworkEvent::PeerConnected {
+                            peer_id: peer_id.to_string(),
+                            via_relay: false,
+                        })
+                        .await;
                     return Ok(());
                 }
                 Err(e) => {
@@ -442,10 +462,10 @@ impl NetworkManager {
         // 1. Exchange candidates via signaling
         // 2. Try direct connection with STUN binding
         // 3. Verify with Noise handshake
-        
+
         // For now, simulate attempt
         tokio::time::sleep(Duration::from_secs(2)).await;
-        
+
         // Placeholder - in real implementation, this would attempt connection
         anyhow::bail!("P2P not yet fully implemented")
     }
@@ -504,31 +524,40 @@ impl NetworkManager {
 
     /// Handle disconnection with reconnection logic (Task 028)
     pub async fn on_disconnect(&self, peer_id: &str, reason: &str) {
-        let _ = self.event_tx.send(NetworkEvent::PeerDisconnected { 
-            peer_id: peer_id.to_string(), 
-            reason: reason.to_string() 
-        }).await;
+        let _ = self
+            .event_tx
+            .send(NetworkEvent::PeerDisconnected {
+                peer_id: peer_id.to_string(),
+                reason: reason.to_string(),
+            })
+            .await;
 
         let mut reconnect = self.reconnect.write().await;
-        
+
         if let Some(backoff) = reconnect.record_failure() {
             let attempt = reconnect.attempts();
-            self.set_state(ConnectionState::Reconnecting { 
-                attempt, 
-                next_retry: backoff.as_millis() as u64 
-            }).await;
-            
+            self.set_state(ConnectionState::Reconnecting {
+                attempt,
+                next_retry: backoff.as_millis() as u64,
+            })
+            .await;
+
             // Wait and retry
             drop(reconnect); // Release lock
             tokio::time::sleep(backoff).await;
-            
+
             // Retry connection
             // In real implementation, we'd call self.connect() here
-            info!("Reconnection attempt {} for peer {}", attempt, &peer_id[..8]);
+            info!(
+                "Reconnection attempt {} for peer {}",
+                attempt,
+                &peer_id[..8]
+            );
         } else {
-            self.set_state(ConnectionState::Failed { 
-                reason: format!("Max reconnection attempts exceeded: {}", reason) 
-            }).await;
+            self.set_state(ConnectionState::Failed {
+                reason: format!("Max reconnection attempts exceeded: {}", reason),
+            })
+            .await;
         }
     }
 
@@ -635,13 +664,13 @@ mod tests {
     #[test]
     fn test_reconnect_backoff() {
         let mut manager = ReconnectManager::new();
-        
+
         let first = manager.record_failure().unwrap();
         let second = manager.record_failure().unwrap();
-        
+
         // Second should be larger due to exponential backoff
         assert!(second >= first);
-        
+
         manager.reset();
         assert_eq!(manager.attempts(), 0);
     }

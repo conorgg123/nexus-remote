@@ -514,11 +514,7 @@ async fn fetch_latest_release() -> Option<String> {
 }
 
 fn version_is_newer(latest: &str, current: &str) -> bool {
-    let parse = |s: &str| -> Vec<u32> {
-        s.split('.')
-            .filter_map(|p| p.parse().ok())
-            .collect()
-    };
+    let parse = |s: &str| -> Vec<u32> { s.split('.').filter_map(|p| p.parse().ok()).collect() };
     parse(latest) > parse(current)
 }
 
@@ -592,7 +588,13 @@ pub fn fingerprint_public_key(public_key_b64: &str) -> String {
     let mut hasher = DefaultHasher::new();
     public_key_b64.hash(&mut hasher);
     let h = hasher.finish();
-    format!("{:02X}:{:02X}:{:02X}:{:02X}", (h >> 56) as u8, (h >> 48) as u8, (h >> 40) as u8, (h >> 32) as u8)
+    format!(
+        "{:02X}:{:02X}:{:02X}:{:02X}",
+        (h >> 56) as u8,
+        (h >> 48) as u8,
+        (h >> 40) as u8,
+        (h >> 32) as u8
+    )
 }
 
 fn detect_local_ip() -> String {
@@ -670,5 +672,9 @@ fn chrono_lite_now() -> String {
 }
 
 fn short_id(id: &str) -> &str {
-    if id.len() > 8 { &id[..8] } else { id }
+    if id.len() > 8 {
+        &id[..8]
+    } else {
+        id
+    }
 }

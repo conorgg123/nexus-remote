@@ -6,10 +6,9 @@
 //! - Frame encoding pipeline integration (Task 044)
 //! - Region diffing for efficiency (Task 047)
 
-use anyhow::{Result, Context};
-use std::sync::Arc;
-use tokio::sync::{mpsc, RwLock};
-use tracing::{info, debug, warn, error};
+use anyhow::{Context, Result};
+use tokio::sync::mpsc;
+use tracing::{debug, error, info, warn};
 
 /// Captured frame data
 #[derive(Debug, Clone)]
@@ -29,21 +28,21 @@ impl CapturedFrame {
     pub fn size(&self) -> usize {
         self.data.len()
     }
-    
+
     /// Convert BGRA to RGB (for encoding)
     pub fn to_rgb(&self) -> Vec<u8> {
         let pixel_count = (self.width * self.height) as usize;
         let mut rgb = Vec::with_capacity(pixel_count * 3);
-        
+
         for i in 0..pixel_count {
             let offset = i * 4;
             if offset + 2 < self.data.len() {
                 rgb.push(self.data[offset + 2]); // R
                 rgb.push(self.data[offset + 1]); // G
-                rgb.push(self.data[offset]);     // B
+                rgb.push(self.data[offset]); // B
             }
         }
-        
+
         rgb
     }
 }
@@ -94,24 +93,32 @@ impl ScreenCapturer {
     /// Create a new screen capturer (Task 041)
     pub fn new(config: CaptureConfig) -> Result<Self> {
         let monitors = Self::enumerate_monitors()?;
-        
+
         if monitors.is_empty() {
             anyhow::bail!("No monitors found");
         }
-        
-        let selected = config.selected_monitor.unwrap_or_else(|| {
-            monitors.iter().position(|m| m.is_primary).unwrap_or(0)
-        });
-        
-        info!("Screen capturer initialized: {} monitors, selected: {}", 
-              monitors.len(), selected);
-        
+
+        let selected = config
+            .selected_monitor
+            .unwrap_or_else(|| monitors.iter().position(|m| m.is_primary).unwrap_or(0));
+
+        info!(
+            "Screen capturer initialized: {} monitors, selected: {}",
+            monitors.len(),
+            selected
+        );
+
         for (i, m) in monitors.iter().enumerate() {
-            info!("  Monitor {}: {} ({}x{}) {}",
-                  i, m.name, m.width, m.height,
-                  if m.is_primary { "[PRIMARY]" } else { "" });
+            info!(
+                "  Monitor {}: {} ({}x{}) {}",
+                i,
+                m.name,
+                m.width,
+                m.height,
+                if m.is_primary { "[PRIMARY]" } else { "" }
+            );
         }
-        
+
         Ok(Self {
             config,
             monitors,
@@ -123,14 +130,13 @@ impl ScreenCapturer {
     /// Enumerate available monitors (Task 054)
     #[cfg(target_os = "windows")]
     pub fn enumerate_monitors() -> Result<Vec<MonitorInfo>> {
+        use windows::Win32::Foundation::{BOOL, LPARAM, RECT};
         use windows::Win32::Graphics::Gdi::{
-            EnumDisplayMonitors, GetMonitorInfoW, MONITORINFOEXW, HDC, HMONITOR,
+            EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW,
         };
-        use windows::Win32::Foundation::{BOOL, RECT, LPARAM};
-        use std::ptr;
-        
+
         let mut monitors: Vec<MonitorInfo> = Vec::new();
-        
+
         unsafe extern "system" fn enum_callback(
             hmonitor: HMONITOR,
             _hdc: HDC,
@@ -138,16 +144,16 @@ impl ScreenCapturer {
             lparam: LPARAM,
         ) -> BOOL {
             let monitors = &mut *(lparam.0 as *mut Vec<MonitorInfo>);
-            
+
             let mut info: MONITORINFOEXW = std::mem::zeroed();
             info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
-            
+
             if GetMonitorInfoW(hmonitor, &mut info.monitorInfo as *mut _).as_bool() {
                 let rect = info.monitorInfo.rcMonitor;
                 let name = String::from_utf16_lossy(
-                    &info.szDevice[..info.szDevice.iter().position(|&c| c == 0).unwrap_or(32)]
+                    &info.szDevice[..info.szDevice.iter().position(|&c| c == 0).unwrap_or(32)],
                 );
-                
+
                 monitors.push(MonitorInfo {
                     index: monitors.len(),
                     name,
@@ -159,10 +165,10 @@ impl ScreenCapturer {
                     scale_factor: 1.0, // TODO: Get actual DPI
                 });
             }
-            
+
             BOOL::from(true)
         }
-        
+
         unsafe {
             EnumDisplayMonitors(
                 HDC::default(),
@@ -171,7 +177,7 @@ impl ScreenCapturer {
                 LPARAM(&mut monitors as *mut _ as isize),
             );
         }
-        
+
         if monitors.is_empty() {
             // Fallback
             monitors.push(MonitorInfo {
@@ -185,7 +191,7 @@ impl ScreenCapturer {
                 scale_factor: 1.0,
             });
         }
-        
+
         Ok(monitors)
     }
 
@@ -219,10 +225,10 @@ impl ScreenCapturer {
         if index >= self.monitors.len() {
             anyhow::bail!("Invalid monitor index: {}", index);
         }
-        
+
         self.selected_monitor = index;
         self.capturer = None; // Reset capturer for new monitor
-        
+
         info!("Selected monitor {} for capture", index);
         Ok(())
     }
@@ -231,13 +237,15 @@ impl ScreenCapturer {
     #[cfg(target_os = "windows")]
     pub fn initialize(&mut self) -> Result<()> {
         let monitor = &self.monitors[self.selected_monitor];
-        
+
         // Initialize DXGI Desktop Duplication
         self.capturer = Some(DxgiCapturer::new(self.selected_monitor)?);
-        
-        info!("DXGI capturer initialized for monitor {} ({}x{})", 
-              self.selected_monitor, monitor.width, monitor.height);
-        
+
+        info!(
+            "DXGI capturer initialized for monitor {} ({}x{})",
+            self.selected_monitor, monitor.width, monitor.height
+        );
+
         Ok(())
     }
 
@@ -249,9 +257,8 @@ impl ScreenCapturer {
 
     /// Capture a single frame
     pub fn capture_frame(&mut self) -> Result<CapturedFrame> {
-        let capturer = self.capturer.as_mut()
-            .context("Capturer not initialized")?;
-        
+        let capturer = self.capturer.as_mut().context("Capturer not initialized")?;
+
         capturer.capture()
     }
 
@@ -262,43 +269,42 @@ impl ScreenCapturer {
         mut stop_rx: tokio::sync::oneshot::Receiver<()>,
     ) -> Result<()> {
         self.initialize()?;
-        
-        let frame_interval = std::time::Duration::from_micros(
-            1_000_000 / self.config.target_fps as u64
-        );
-        
+
+        let frame_interval =
+            std::time::Duration::from_micros(1_000_000 / self.config.target_fps as u64);
+
         info!("Starting capture loop at {} FPS", self.config.target_fps);
-        
+
         let mut last_capture = std::time::Instant::now();
         let mut frame_count: u64 = 0;
         let mut error_count = 0;
         const MAX_CONSECUTIVE_ERRORS: u32 = 10;
-        
+
         loop {
             // Check for stop signal
             if stop_rx.try_recv().is_ok() {
                 info!("Capture loop stopped");
                 break;
             }
-            
+
             // Rate limiting
             let elapsed = last_capture.elapsed();
             if elapsed < frame_interval {
                 tokio::time::sleep(frame_interval - elapsed).await;
             }
-            
+
             last_capture = std::time::Instant::now();
-            
+
             // Capture frame
             match self.capture_frame() {
                 Ok(frame) => {
                     error_count = 0;
                     frame_count += 1;
-                    
+
                     if frame_count % 300 == 0 {
                         debug!("Captured {} frames", frame_count);
                     }
-                    
+
                     if frame_tx.send(frame).await.is_err() {
                         warn!("Frame receiver dropped");
                         break;
@@ -307,12 +313,12 @@ impl ScreenCapturer {
                 Err(e) => {
                     error_count += 1;
                     warn!("Capture error ({}): {}", error_count, e);
-                    
+
                     if error_count >= MAX_CONSECUTIVE_ERRORS {
                         error!("Too many consecutive capture errors, stopping");
                         break;
                     }
-                    
+
                     // Try to reinitialize
                     if error_count % 3 == 0 {
                         if let Err(e) = self.initialize() {
@@ -322,7 +328,7 @@ impl ScreenCapturer {
                 }
             }
         }
-        
+
         Ok(())
     }
 }
@@ -383,7 +389,7 @@ impl GenericCapturer {
     pub fn new(monitor_index: usize) -> Result<Self> {
         Ok(Self { monitor_index })
     }
-    
+
     pub fn capture(&mut self) -> Result<CapturedFrame> {
         Ok(CapturedFrame {
             width: 1920,
@@ -415,11 +421,11 @@ impl RegionDiffer {
             height,
         }
     }
-    
+
     /// Find changed regions between frames
     pub fn find_changes(&mut self, current: &CapturedFrame) -> Vec<ChangedRegion> {
         let mut regions = Vec::new();
-        
+
         match &self.previous_frame {
             None => {
                 // First frame - entire screen changed
@@ -434,7 +440,7 @@ impl RegionDiffer {
                 // Compare block by block
                 let blocks_x = (current.width + self.block_size - 1) / self.block_size;
                 let blocks_y = (current.height + self.block_size - 1) / self.block_size;
-                
+
                 for by in 0..blocks_y {
                     for bx in 0..blocks_x {
                         if self.block_changed(prev, &current.data, bx, by, current) {
@@ -458,28 +464,35 @@ impl RegionDiffer {
                 });
             }
         }
-        
+
         self.previous_frame = Some(current.data.clone());
         regions
     }
-    
-    fn block_changed(&self, prev: &[u8], curr: &[u8], bx: u32, by: u32, frame: &CapturedFrame) -> bool {
+
+    fn block_changed(
+        &self,
+        prev: &[u8],
+        curr: &[u8],
+        bx: u32,
+        by: u32,
+        frame: &CapturedFrame,
+    ) -> bool {
         let start_x = bx * self.block_size;
         let start_y = by * self.block_size;
         let end_x = (start_x + self.block_size).min(frame.width);
         let end_y = (start_y + self.block_size).min(frame.height);
-        
+
         for y in start_y..end_y {
             for x in start_x..end_x {
                 let offset = ((y * frame.stride / 4 + x) * 4) as usize;
                 if offset + 4 <= prev.len() && offset + 4 <= curr.len() {
-                    if prev[offset..offset+4] != curr[offset..offset+4] {
+                    if prev[offset..offset + 4] != curr[offset..offset + 4] {
                         return true;
                     }
                 }
             }
         }
-        
+
         false
     }
 }
@@ -511,17 +524,17 @@ mod tests {
             height: 2,
             stride: 8,
             data: vec![
-                0, 128, 255, 255,  // BGRA pixel 1
-                0, 128, 255, 255,  // BGRA pixel 2
-                0, 128, 255, 255,  // BGRA pixel 3
-                0, 128, 255, 255,  // BGRA pixel 4
+                0, 128, 255, 255, // BGRA pixel 1
+                0, 128, 255, 255, // BGRA pixel 2
+                0, 128, 255, 255, // BGRA pixel 3
+                0, 128, 255, 255, // BGRA pixel 4
             ],
             timestamp: std::time::Instant::now(),
             monitor_index: 0,
             cursor_position: None,
             cursor_visible: false,
         };
-        
+
         let rgb = frame.to_rgb();
         assert_eq!(rgb.len(), 12); // 4 pixels * 3 bytes
         assert_eq!(&rgb[0..3], &[255, 128, 0]); // RGB from BGRA

@@ -7,9 +7,12 @@
 //! - Auto-start on boot (Task 058)
 //! - Unattended access mode (Task 059)
 
-use anyhow::{Result, Context};
-use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
-use tracing::{info, debug, warn, error};
+use anyhow::Result;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+use tracing::{debug, info};
 
 /// Tray icon state
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,7 +36,7 @@ impl SystemTray {
     /// Create a new system tray (Task 056)
     pub fn new() -> Result<Self> {
         info!("Initializing system tray");
-        
+
         Ok(Self {
             status: TrayStatus::Idle,
             is_visible: true,
@@ -74,7 +77,7 @@ impl SystemTray {
         if self.status != status {
             debug!("Tray status: {:?} -> {:?}", self.status, status);
             self.status = status;
-            
+
             #[cfg(target_os = "windows")]
             {
                 let tooltip = self.get_tooltip();
@@ -112,7 +115,10 @@ impl SystemTray {
     /// Enable/disable unattended access (Task 059)
     pub fn set_unattended_mode(&self, enabled: bool) {
         self.unattended_mode.store(enabled, Ordering::SeqCst);
-        info!("Unattended mode: {}", if enabled { "enabled" } else { "disabled" });
+        info!(
+            "Unattended mode: {}",
+            if enabled { "enabled" } else { "disabled" }
+        );
     }
 
     /// Check if unattended mode is enabled
@@ -135,7 +141,7 @@ impl WindowsTray {
         // 1. Create a hidden window for messages
         // 2. Create NOTIFYICONDATA structure
         // 3. Call Shell_NotifyIcon(NIM_ADD, ...)
-        
+
         info!("Windows tray created");
         Ok(Self {})
     }
@@ -177,10 +183,8 @@ pub struct AutoStart {
 
 impl AutoStart {
     pub fn new(app_name: &str) -> Result<Self> {
-        let app_path = std::env::current_exe()?
-            .to_string_lossy()
-            .to_string();
-        
+        let app_path = std::env::current_exe()?.to_string_lossy().to_string();
+
         Ok(Self {
             app_name: app_name.to_string(),
             app_path,
@@ -190,9 +194,9 @@ impl AutoStart {
     /// Check if auto-start is enabled
     #[cfg(target_os = "windows")]
     pub fn is_enabled(&self) -> bool {
-        use winreg::RegKey;
         use winreg::enums::*;
-        
+        use winreg::RegKey;
+
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
         if let Ok(run_key) = hkcu.open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Run") {
             if let Ok(_path) = run_key.get_value::<String, _>(&self.app_name) {
@@ -210,38 +214,39 @@ impl AutoStart {
     /// Enable auto-start on boot
     #[cfg(target_os = "windows")]
     pub fn enable(&self) -> Result<()> {
-        use winreg::RegKey;
         use winreg::enums::*;
-        
+        use winreg::RegKey;
+
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-        let (run_key, _) = hkcu.create_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Run")?;
-        
+        let (run_key, _) =
+            hkcu.create_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Run")?;
+
         run_key.set_value(&self.app_name, &self.app_path)?;
-        
+
         info!("Auto-start enabled for: {}", self.app_name);
         Ok(())
     }
 
     #[cfg(not(target_os = "windows"))]
     pub fn enable(&self) -> Result<()> {
-        warn!("Auto-start not supported on this platform");
+        tracing::warn!("Auto-start not supported on this platform");
         Ok(())
     }
 
     /// Disable auto-start
     #[cfg(target_os = "windows")]
     pub fn disable(&self) -> Result<()> {
-        use winreg::RegKey;
         use winreg::enums::*;
-        
+        use winreg::RegKey;
+
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
         if let Ok(run_key) = hkcu.open_subkey_with_flags(
             "Software\\Microsoft\\Windows\\CurrentVersion\\Run",
-            KEY_WRITE
+            KEY_WRITE,
         ) {
             let _ = run_key.delete_value(&self.app_name);
         }
-        
+
         info!("Auto-start disabled for: {}", self.app_name);
         Ok(())
     }

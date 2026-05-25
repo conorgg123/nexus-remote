@@ -25,7 +25,7 @@ impl BenchmarkResult {
             max_time: Duration::ZERO,
         }
     }
-    
+
     pub fn record(&mut self, duration: Duration) {
         self.iterations += 1;
         self.total_time += duration;
@@ -33,7 +33,7 @@ impl BenchmarkResult {
         self.max_time = self.max_time.max(duration);
         self.avg_time = self.total_time / self.iterations as u32;
     }
-    
+
     pub fn print_report(&self) {
         println!("\n=== {} ===", self.name);
         println!("Iterations: {}", self.iterations);
@@ -50,19 +50,19 @@ where
     F: FnMut(),
 {
     let mut result = BenchmarkResult::new(name);
-    
+
     // Warmup
     for _ in 0..10 {
         f();
     }
-    
+
     // Actual benchmark
     for _ in 0..iterations {
         let start = Instant::now();
         f();
         result.record(start.elapsed());
     }
-    
+
     result
 }
 
@@ -74,40 +74,43 @@ mod benchmarks {
     #[test]
     fn bench_noise_handshake() {
         let pattern = "Noise_XX_25519_ChaChaPoly_BLAKE2s";
-        
+
         let result = run_benchmark("Noise XX Handshake", 100, || {
             let builder = snow::Builder::new(pattern.parse().unwrap());
             let initiator_keypair = builder.generate_keypair().unwrap();
             let responder_keypair = builder.generate_keypair().unwrap();
-            
+
             let mut initiator = snow::Builder::new(pattern.parse().unwrap())
                 .local_private_key(&initiator_keypair.private)
                 .build_initiator()
                 .unwrap();
-            
+
             let mut responder = snow::Builder::new(pattern.parse().unwrap())
                 .local_private_key(&responder_keypair.private)
                 .build_responder()
                 .unwrap();
-            
+
             let mut buf = vec![0u8; 65535];
-            
+
             let len = initiator.write_message(&[], &mut buf).unwrap();
             responder.read_message(&buf[..len], &mut buf).unwrap();
             let len = responder.write_message(&[], &mut buf).unwrap();
             initiator.read_message(&buf[..len], &mut buf).unwrap();
             let len = initiator.write_message(&[], &mut buf).unwrap();
             responder.read_message(&buf[..len], &mut buf).unwrap();
-            
+
             let _ = initiator.into_transport_mode().unwrap();
             let _ = responder.into_transport_mode().unwrap();
         });
-        
+
         result.print_report();
-        
+
         // Handshake should complete in under 10ms
-        assert!(result.avg_time < Duration::from_millis(10), 
-            "Handshake too slow: {:?}", result.avg_time);
+        assert!(
+            result.avg_time < Duration::from_millis(10),
+            "Handshake too slow: {:?}",
+            result.avg_time
+        );
     }
 
     /// Benchmark encryption/decryption throughput
@@ -115,48 +118,52 @@ mod benchmarks {
     fn bench_encryption_throughput() {
         let pattern = "Noise_XX_25519_ChaChaPoly_BLAKE2s";
         let builder = snow::Builder::new(pattern.parse().unwrap());
-        
+
         let initiator_keypair = builder.generate_keypair().unwrap();
         let responder_keypair = builder.generate_keypair().unwrap();
-        
+
         let mut initiator = snow::Builder::new(pattern.parse().unwrap())
             .local_private_key(&initiator_keypair.private)
             .build_initiator()
             .unwrap();
-        
+
         let mut responder = snow::Builder::new(pattern.parse().unwrap())
             .local_private_key(&responder_keypair.private)
             .build_responder()
             .unwrap();
-        
+
         let mut buf = vec![0u8; 65535];
-        
+
         let len = initiator.write_message(&[], &mut buf).unwrap();
         responder.read_message(&buf[..len], &mut buf).unwrap();
         let len = responder.write_message(&[], &mut buf).unwrap();
         initiator.read_message(&buf[..len], &mut buf).unwrap();
         let len = initiator.write_message(&[], &mut buf).unwrap();
         responder.read_message(&buf[..len], &mut buf).unwrap();
-        
+
         let mut i_transport = initiator.into_transport_mode().unwrap();
         let mut r_transport = responder.into_transport_mode().unwrap();
-        
+
         // Test with 1KB, 16KB, 64KB payloads
         for size in [1024, 16384, 65000] {
             let payload = vec![0u8; size];
             let mut out_buf = vec![0u8; size + 16];
             let mut dec_buf = vec![0u8; size + 16];
-            
+
             let result = run_benchmark(&format!("Encrypt {}B", size), 1000, || {
                 let _ = i_transport.write_message(&payload, &mut out_buf).unwrap();
             });
-            
+
             result.print_report();
-            
+
             // Should encrypt at least 100MB/s (10μs per KB)
             let expected_max = Duration::from_micros((size / 100) as u64);
-            assert!(result.avg_time < expected_max,
-                "Encryption too slow for {}B: {:?}", size, result.avg_time);
+            assert!(
+                result.avg_time < expected_max,
+                "Encryption too slow for {}B: {:?}",
+                size,
+                result.avg_time
+            );
         }
     }
 
@@ -168,33 +175,40 @@ mod benchmarks {
             let builder = snow::Builder::new(pattern.parse().unwrap());
             let _ = builder.generate_keypair().unwrap();
         });
-        
+
         result.print_report();
-        
+
         // Keypair generation should be under 1ms
-        assert!(result.avg_time < Duration::from_millis(1),
-            "Keypair generation too slow: {:?}", result.avg_time);
+        assert!(
+            result.avg_time < Duration::from_millis(1),
+            "Keypair generation too slow: {:?}",
+            result.avg_time
+        );
     }
 
     /// Benchmark pairing code generation
     #[test]
     fn bench_pairing_code_generation() {
         let charset = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-        
+
         let result = run_benchmark("Pairing Code Generation", 10000, || {
             let mut rng_bytes = [0u8; 6];
             getrandom::getrandom(&mut rng_bytes).unwrap();
-            
-            let _code: String = rng_bytes.iter()
+
+            let _code: String = rng_bytes
+                .iter()
                 .map(|b| charset[(*b as usize) % charset.len()] as char)
                 .collect();
         });
-        
+
         result.print_report();
-        
+
         // Code generation should be under 100μs
-        assert!(result.avg_time < Duration::from_micros(100),
-            "Code generation too slow: {:?}", result.avg_time);
+        assert!(
+            result.avg_time < Duration::from_micros(100),
+            "Code generation too slow: {:?}",
+            result.avg_time
+        );
     }
 }
 
@@ -207,20 +221,23 @@ mod latency_tests {
     fn test_measure_rtt_simulation() {
         // Simulate measuring RTT
         let mut rtts = Vec::new();
-        
+
         for _ in 0..100 {
             let start = Instant::now();
             // Simulate some work
             std::thread::sleep(Duration::from_micros(100));
             rtts.push(start.elapsed());
         }
-        
+
         let avg: Duration = rtts.iter().sum::<Duration>() / rtts.len() as u32;
         let min = *rtts.iter().min().unwrap();
         let max = *rtts.iter().max().unwrap();
-        
-        println!("RTT Simulation: avg={:?}, min={:?}, max={:?}", avg, min, max);
-        
+
+        println!(
+            "RTT Simulation: avg={:?}, min={:?}, max={:?}",
+            avg, min, max
+        );
+
         assert!(avg < Duration::from_millis(1), "Simulated RTT too high");
     }
 
@@ -228,25 +245,31 @@ mod latency_tests {
     #[test]
     fn test_local_network_latency_target() {
         const LOCAL_LATENCY_TARGET: Duration = Duration::from_millis(50);
-        
+
         // This would be populated from actual measurements
         let measured_latency = Duration::from_millis(15); // Placeholder
-        
-        assert!(measured_latency < LOCAL_LATENCY_TARGET,
+
+        assert!(
+            measured_latency < LOCAL_LATENCY_TARGET,
             "Local network latency {:?} exceeds target {:?}",
-            measured_latency, LOCAL_LATENCY_TARGET);
+            measured_latency,
+            LOCAL_LATENCY_TARGET
+        );
     }
 
     /// Test latency target for internet (< 100ms)
     #[test]
     fn test_internet_latency_target() {
         const INTERNET_LATENCY_TARGET: Duration = Duration::from_millis(100);
-        
+
         // This would be populated from actual measurements
         let measured_latency = Duration::from_millis(45); // Placeholder
-        
-        assert!(measured_latency < INTERNET_LATENCY_TARGET,
+
+        assert!(
+            measured_latency < INTERNET_LATENCY_TARGET,
             "Internet latency {:?} exceeds target {:?}",
-            measured_latency, INTERNET_LATENCY_TARGET);
+            measured_latency,
+            INTERNET_LATENCY_TARGET
+        );
     }
 }

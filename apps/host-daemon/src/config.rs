@@ -2,7 +2,7 @@
 //!
 //! Handles application configuration loading and saving
 
-use anyhow::{Result, Context};
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -11,19 +11,19 @@ use std::path::PathBuf;
 pub struct Config {
     /// Rendezvous server URL
     pub rendezvous_server: String,
-    
+
     /// STUN servers for NAT traversal
     pub stun_servers: Vec<String>,
-    
+
     /// Relay server URL (fallback)
     pub relay_server: Option<String>,
-    
+
     /// Display settings
     pub display: DisplayConfig,
-    
+
     /// Network settings
     pub network: NetworkConfig,
-    
+
     /// Security settings
     pub security: SecurityConfig,
 }
@@ -33,13 +33,13 @@ pub struct Config {
 pub struct DisplayConfig {
     /// Target frame rate
     pub target_fps: u32,
-    
+
     /// Max bitrate in kbps
     pub max_bitrate_kbps: u32,
-    
+
     /// Enable hardware encoding
     pub hardware_encoding: bool,
-    
+
     /// Default display index (0 = primary)
     pub default_display: usize,
 }
@@ -49,10 +49,10 @@ pub struct DisplayConfig {
 pub struct NetworkConfig {
     /// Port for incoming connections (0 = auto)
     pub listen_port: u16,
-    
+
     /// Enable relay fallback
     pub enable_relay: bool,
-    
+
     /// Connection timeout in seconds
     pub connection_timeout_secs: u32,
 }
@@ -62,10 +62,10 @@ pub struct NetworkConfig {
 pub struct SecurityConfig {
     /// Require pairing for new connections
     pub require_pairing: bool,
-    
+
     /// Session timeout in minutes (0 = no timeout)
     pub session_timeout_mins: u32,
-    
+
     /// Allow unattended access
     pub allow_unattended: bool,
 }
@@ -146,12 +146,12 @@ impl Config {
     /// Load configuration from file
     pub fn load() -> Result<Self> {
         let config_path = Self::config_path()?;
-        
+
         if config_path.exists() {
-            let contents = std::fs::read_to_string(&config_path)
-                .context("Failed to read config file")?;
-            let config: Config = toml::from_str(&contents)
-                .context("Failed to parse config file")?;
+            let contents =
+                std::fs::read_to_string(&config_path).context("Failed to read config file")?;
+            let config: Config =
+                toml::from_str(&contents).context("Failed to parse config file")?;
             Ok(config)
         } else {
             Err(anyhow::anyhow!("Config file not found"))
@@ -161,17 +161,14 @@ impl Config {
     /// Save configuration to file
     pub fn save(&self) -> Result<()> {
         let config_path = Self::config_path()?;
-        
+
         if let Some(parent) = config_path.parent() {
-            std::fs::create_dir_all(parent)
-                .context("Failed to create config directory")?;
+            std::fs::create_dir_all(parent).context("Failed to create config directory")?;
         }
 
-        let contents = toml::to_string_pretty(self)
-            .context("Failed to serialize config")?;
-        std::fs::write(&config_path, contents)
-            .context("Failed to write config file")?;
-        
+        let contents = toml::to_string_pretty(self).context("Failed to serialize config")?;
+        std::fs::write(&config_path, contents).context("Failed to write config file")?;
+
         Ok(())
     }
 

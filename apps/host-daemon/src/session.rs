@@ -20,7 +20,6 @@ use webrtc::ice_transport::ice_server::RTCIceServer;
 use webrtc::interceptor::registry::Registry;
 use webrtc::peer_connection::configuration::RTCConfiguration;
 use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState;
-use webrtc::peer_connection::sdp::sdp_type::RTCSdpType;
 use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
 use webrtc::peer_connection::RTCPeerConnection;
 
@@ -135,7 +134,16 @@ pub async fn run_session_loop(
 async fn start_session(
     offer_payload: &serde_json::Value,
     peer_id: &str,
-    write: Arc<Mutex<futures_util::stream::SplitSink<tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>, Message>>>,
+    write: Arc<
+        Mutex<
+            futures_util::stream::SplitSink<
+                tokio_tungstenite::WebSocketStream<
+                    tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+                >,
+                Message,
+            >,
+        >,
+    >,
     capture_config: CaptureConfig,
     input: Arc<Mutex<InputHandler>>,
     dashboard: Option<Arc<RwLock<DashboardState>>>,
@@ -367,7 +375,9 @@ pub fn build_signaling_url(rendezvous_base: &str, device_id: &str) -> Result<Url
     let ws_base = base
         .replacen("https://", "wss://", 1)
         .replacen("http://", "ws://", 1);
-    Ok(Url::parse(&format!("{ws_base}{SIGNALING_PATH}/{device_id}"))?)
+    Ok(Url::parse(&format!(
+        "{ws_base}{SIGNALING_PATH}/{device_id}"
+    ))?)
 }
 
 #[cfg(test)]
