@@ -23,6 +23,9 @@ class BiometricService {
   }
 
   Future<bool> authenticate({String reason = 'Unlock Nexus Remote'}) async {
+    // Skip lock during debug / simulator dev (no passcode setup required)
+    if (kDebugMode) return true;
+
     if (!await isSupported) return true;
 
     try {

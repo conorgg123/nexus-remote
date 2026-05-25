@@ -15,6 +15,7 @@ DEPLOYMENT_GUIDE_SECRET.md
 .env.local
 .env.*.local
 .env.production
+scripts/.windows-lan-ip
 *.pem
 *.key
 

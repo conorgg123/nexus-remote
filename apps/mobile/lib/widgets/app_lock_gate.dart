@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -39,7 +40,7 @@ class _AppLockGateState extends ConsumerState<AppLockGate>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive) {
-      if (ref.read(settingsProvider).biometricUnlock) {
+      if (!kDebugMode && ref.read(settingsProvider).biometricUnlock) {
         setState(() => _locked = true);
       }
     } else if (state == AppLifecycleState.resumed) {
@@ -49,7 +50,7 @@ class _AppLockGateState extends ConsumerState<AppLockGate>
 
   Future<void> _maybeLock() async {
     if (_checking) return;
-    if (!ref.read(settingsProvider).biometricUnlock) {
+    if (kDebugMode || !ref.read(settingsProvider).biometricUnlock) {
       if (_locked) setState(() => _locked = false);
       return;
     }

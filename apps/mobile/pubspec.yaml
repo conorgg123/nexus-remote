@@ -20,7 +20,7 @@ dependencies:
   flutter_webrtc: ^0.9.47
 
   # QR scanning
-  mobile_scanner: ^3.5.0
+  mobile_scanner: ^7.2.0
 
   # Local storage
   shared_preferences: ^2.2.2
