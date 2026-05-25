@@ -1,0 +1,121 @@
+### Product Requirements Document (PRD): Nexus Remote (Full In-Depth Revision – December 28, 2025)
+
+#### 1. Product Overview
+(Same as previous revision – omitted here for brevity; refer to prior for vision, problems solved, target users, market context, and comparison notes including superiority over Steam Link for productivity use cases.)
+
+#### 2. Key Features & Priorities
+(Same as previous – core MVP, developer enhancements, security/supporting features.)
+
+#### 3. Technical Architecture
+(Same as previous – high-level design, tech stack, deployment.)
+
+#### 4. Development Phases (Highly Detailed Implementation Breakdown)
+This section provides an in-depth, actionable breakdown of each phase, structured for cross-functional understanding:
+- **Software Engineers**: Focus on technical tasks, deliverables, dependencies, risks, and testing strategies.
+- **Product Managers (PM)**: Emphasis on user validation, prioritization, metrics, and stakeholder alignment.
+- **Designers**: UX/UI flows, prototyping, accessibility, and feedback loops.
+
+The roadmap assumes a **small team** (3-5 members: 2-3 engineers, 1 PM, 1 designer; potentially part-time contributors via open-source). Methodology: Agile with 2-week sprints, daily standups, weekly demos/retros. Tools: GitHub (repo/issues/PRs), Jira/Trello (backlog), Figma (designs), Discord/Slack (communication), Sentry (error tracking), Firebase/Google Analytics (telemetry).
+
+Total Timeline: ~9-12 months to public launch (Q1 2026 start → Q3/Q4 2026 launch), with buffer for iterations.
+
+**Phase 0: Pre-Development Setup (2-4 weeks, December 2025 – January 2026)**
+- **Objective**: Align team, set foundations before coding begins.
+- **PM Tasks**: Finalize PRD sign-off; define OKRs (e.g., MVP completion by Q2); recruit initial team/contributors; legal review (open-source licensing MIT/Apache).
+- **Designer Tasks**: Establish design system (colors, typography, icons – mobile-first, dark/light modes); create brand assets (logo, app icons).
+- **Engineer Tasks**: Set up repo (monorepo with Rust host, Flutter mobile, Go/Rust servers); CI/CD pipeline (GitHub Actions: lint/test/build); Docker templates for self-hosting; initial security scan setup.
+- **Cross-Functional**: Kickoff workshop; define Definition of Done (DoD: code reviewed, tested, documented).
+- **Milestones/Deliverables**: Repo initialized; team onboarded; basic contribution guidelines.
+- **Risks/Mitigation**: Team availability – start with core fork of RustDesk to bootstrap.
+- **Budget Estimate**: Minimal (tools/subscriptions ~$500/month).
+
+**Phase 1: Discovery & Technical Validation (6-8 weeks, Q1 2026)**
+- **Objective**: De-risk core tech (P2P streaming, mobile gestures) and validate user needs.
+- **PM Tasks**: 
+  - Recruit 30-50 target users for interviews/surveys (via Reddit r/selfhosted, r/programming, X dev threads).
+  - Synthesize insights into prioritized user stories (e.g., "As a developer, I want adaptive scaling so code is readable on phone").
+  - Create roadmap backlog; MoSCoW prioritization (Must: setup/streaming; Should: scaling/controls).
+- **Designer Tasks**: 
+  - Low-fi wireframes (Figma) for key flows: onboarding, connection setup, scaling modes, gesture controls.
+  - Usability testing on prototypes (e.g., Marvel/InVision clickable mocks).
+  - Accessibility audit (WCAG compliance: contrast, touch targets >48px).
+- **Engineer Tasks**:
+  - Tech spikes: 
+    - Fork RustDesk repo; prototype P2P hole-punching + WebRTC integration.
+    - Test screen capture pipelines on all platforms (Windows DXGI, macOS CG, Linux PipeWire).
+    - Mobile prototype (Flutter): Basic WebRTC client connecting to host spike.
+  - Define architecture docs (diagrams via Draw.io: data flows, component interactions).
+  - Security baseline: Implement Noise protocol stub; basic auth flow.
+  - Automated tests skeleton (Rust: cargo test; Flutter: integration tests).
+- **Cross-Functional**: Weekly syncs; prototype demo at end.
+- **Milestones/Deliverables**: User research report; high-fi mockups; working tech prototype (local P2P stream); refined backlog.
+- **Metrics**: 80%+ positive feedback on prototypes; latency spike <100ms local.
+- **Risks/Mitigation**: WebRTC cross-platform quirks – test on real devices early; fallback to libwebrtc builds.
+- **Sprint Breakdown Example**: Sprint 1-2: Research + wires; Sprint 3-4: Spikes + demos.
+
+**Phase 2: MVP Core Implementation (12-16 weeks, Q1-Q2 2026)**
+- **Objective**: Build and stabilize the functional MVP (setup, streaming, basic controls/scaling).
+- **PM Tasks**: 
+  - Groom backlog weekly; track velocity.
+  - Define beta success criteria (e.g., 90% connection success, <100ms avg latency).
+  - Stakeholder updates (if funded).
+- **Designer Tasks**: 
+  - High-fi UI for MVP screens (onboarding, session view, settings).
+  - Gesture animations; dev keyboard layouts.
+  - Handoff to engineers (Zeplin/Figma dev mode).
+- **Engineer Tasks** (Phased by Sub-Components):
+  - **Weeks 1-4: Connection & Setup** – Implement rendezvous/relay servers (Dockerized); one-click pairing (QR code/OAuth); unattended mode.
+  - **Weeks 5-10: Streaming & Performance** – Full WebRTC pipeline; AV1 encoding; region diffing for efficiency; ABR/FEC for mobile.
+  - **Weeks 11-14: Mobile Controls & Scaling** – Flutter gesture engine; scaling modes implementation; virtual trackpad/keyboard.
+  - **Weeks 15-16: Polish & Testing** – Cross-platform e2e tests; performance profiling (e.g., reduce battery drain).
+  - Ongoing: Code reviews (2 approvals); 80%+ unit/integration coverage.
+- **Cross-Functional**: Bi-weekly playtests on real hardware (Android/iOS devices over Wi-Fi/4G).
+- **Milestones/Deliverables**: Internal alpha build (full local + internet access); dogfooding by team; bug baseline (<50 P0/P1 issues).
+- **Metrics**: Session success >95%; latency target achieved.
+- **Risks/Mitigation**: Platform differences (iOS background restrictions) – prioritize Android MVP, defer full iOS polish.
+- **Platform Rollout**: Android MVP first (easier testing); iOS parallel in later sprints.
+
+**Phase 3: Beta Testing, Iteration & Developer Features (8-12 weeks, Q2-Q3 2026)**
+- **Objective**: Harden via real-world feedback; add differentiators.
+- **PM Tasks**: 
+  - Launch closed beta (200-500 testers via waitlist on GitHub/X).
+  - Feedback loops: In-app surveys, Discord channel; prioritize hotfixes.
+  - Roadmap v1.1 planning (e.g., voice commands).
+- **Designer Tasks**: 
+  - Iterate based on beta UX issues (e.g., gesture conflicts).
+  - Design dev enhancements (IDE overlays, voice UI).
+  - Onboarding improvements for retention.
+- **Engineer Tasks**:
+  - Fix beta bugs (latency spikes, disconnects).
+  - Implement post-MVP: IDE detection (window title polling); voice integration (platform STT); Bluetooth auto-switch.
+  - Optimize: Battery/heat profiling; self-host relay docs.
+  - Security: External audit if possible; penetration testing.
+- **Cross-Functional**: Weekly beta builds; data-driven retros (e.g., crash reports via Sentry).
+- **Milestones/Deliverables**: Open beta; >85% satisfaction (NPS); feature-complete v1.0.
+- **Metrics**: Churn <20%; average session time >15min.
+- **Risks/Mitigation**: Overwhelming feedback volume – triage with labels/voting.
+
+**Phase 4: Launch Preparation & Release (4-6 weeks, Q3 2026)**
+- **Objective**: Polish for public; go live.
+- **PM Tasks**: Marketing plan (teaser posts, launch video); app store assets; press kit.
+- **Designer Tasks**: Final icons/screenshots; store listings.
+- **Engineer Tasks**: Store builds (Google Play, App Store/TestFlight); relay scaling tests; final security hardening.
+- **Cross-Functional**: Launch rehearsal; support playbook.
+- **Milestones/Deliverables**: Store approvals; launch day (e.g., August 2026).
+
+**Phase 5: Post-Launch Scaling & Evolution (Ongoing, Q3 2026+)**
+- **Objective**: Grow user base; iterate rapidly.
+- **PM Tasks**: Monitor KPIs; feature voting (GitHub discussions); premium tier design.
+- **Designer Tasks**: v2 UI refresh; community themes.
+- **Engineer Tasks**: Quarterly releases; community PR integration; infrastructure scaling.
+- **Milestones**: 1M users Year 1; sustained growth.
+
+#### 5. Success Metrics, Risks & Optimal Suggestions
+- **Overall Metrics**: Year 1: 750K-1.5M downloads; 4.8+ ratings; <2% crash rate.
+- **Risks**: Tech (latency) – continuous profiling; Adoption – viral dev marketing.
+- **Suggestions**: 
+  - Accelerate by 30-50% via RustDesk fork.
+  - Budget: $100-200K Year 1 (salaries, marketing, servers).
+  - Foster open-source community early for contributions.
+
+This detailed phase breakdown ensures engineers have clear implementation paths, while PM/designers drive user-centric decisions and validation!

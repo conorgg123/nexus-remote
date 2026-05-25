@@ -1,0 +1,358 @@
+// WebRTC service for remote sessions
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+import 'package:flutter_webrtc/flutter_webrtc.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:web_socket_channel/web_socket_channel.dart';
+import 'device_service.dart';
+
+class ConnectionQuality {
+  final int latencyMs;
+  final int packetLoss;
+  final int bitrate;
+  final String status;
+
+  const ConnectionQuality({
+    this.latencyMs = 0,
+    this.packetLoss = 0,
+    this.bitrate = 0,
+    this.status = 'unknown',
+  });
+
+  bool get isGood => latencyMs < 50 && packetLoss < 2;
+  bool get isFair => latencyMs < 100 && packetLoss < 5;
+  bool get isPoor => !isGood && !isFair;
+}
+
+enum SessionState {
+  disconnected,
+  connecting,
+  signaling,
+  connected,
+  reconnecting,
+  failed,
+}
+
+class WebRTCSession {
+  final String hostDeviceId;
+  final String clientId;
+  final String signalingUrl;
+  final DeviceService deviceService;
+
+  RTCPeerConnection? _peerConnection;
+  RTCVideoRenderer? _remoteRenderer;
+  RTCDataChannel? _dataChannel;
+  WebSocketChannel? _signaling;
+
+  SessionState _state = SessionState.disconnected;
+  final _stateController = StreamController<SessionState>.broadcast();
+  final _qualityController = StreamController<ConnectionQuality>.broadcast();
+  final _jpegFrameController = StreamController<Uint8List>.broadcast();
+
+  Timer? _statsTimer;
+  bool _useRelay = false;
+
+  WebRTCSession({
+    required this.hostDeviceId,
+    required this.clientId,
+    required this.deviceService,
+    String? signalingUrl,
+  }) : signalingUrl = signalingUrl ?? ServerConfig.signalingBaseUrl;
+
+  Stream<SessionState> get stateStream => _stateController.stream;
+  Stream<ConnectionQuality> get qualityStream => _qualityController.stream;
+  Stream<Uint8List> get jpegFrameStream => _jpegFrameController.stream;
+  SessionState get state => _state;
+  RTCVideoRenderer? get remoteRenderer => _remoteRenderer;
+
+  void _setState(SessionState newState) {
+    _state = newState;
+    _stateController.add(newState);
+  }
+
+  Future<void> initialize() async {
+    _remoteRenderer = RTCVideoRenderer();
+    await _remoteRenderer!.initialize();
+  }
+
+  Future<void> connect() async {
+    _setState(SessionState.connecting);
+
+    try {
+      _signaling = WebSocketChannel.connect(
+        Uri.parse('$signalingUrl/$clientId'),
+      );
+
+      _setState(SessionState.signaling);
+
+      final config = <String, dynamic>{
+        'iceServers': [
+          {'urls': 'stun:stun.l.google.com:19302'},
+          {'urls': 'stun:stun1.l.google.com:19302'},
+        ],
+        'sdpSemantics': 'unified-plan',
+      };
+
+      _peerConnection = await createPeerConnection(config);
+
+      _peerConnection!.onIceCandidate = (candidate) {
+        _sendSignalingMessage({
+          'type': 'ice-candidate',
+          'payload': candidate.toMap(),
+        });
+      };
+
+      _peerConnection!.onTrack = (event) {
+        if (event.track.kind == 'video') {
+          _remoteRenderer!.srcObject = event.streams[0];
+        }
+      };
+
+      _peerConnection!.onDataChannel = (channel) {
+        if (channel.label == 'input' || (channel.label?.isEmpty ?? true)) {
+          _dataChannel = channel;
+          _setupDataChannel();
+        } else if (channel.label == 'nexus-video') {
+          channel.onMessage = (message) {
+            if (message.isBinary) {
+              _jpegFrameController.add(message.binary);
+            }
+          };
+        }
+      };
+
+      _peerConnection!.onConnectionState = (state) {
+        switch (state) {
+          case RTCPeerConnectionState.RTCPeerConnectionStateConnected:
+            _setState(SessionState.connected);
+            _startStatsCollection();
+            break;
+          case RTCPeerConnectionState.RTCPeerConnectionStateDisconnected:
+            _setState(SessionState.reconnecting);
+            break;
+          case RTCPeerConnectionState.RTCPeerConnectionStateFailed:
+            _tryRelayFallback();
+            break;
+          default:
+            break;
+        }
+      };
+
+      _signaling!.stream.listen(
+        (message) => _handleSignalingMessage(jsonDecode(message as String)),
+        onError: (_) => _setState(SessionState.failed),
+      );
+
+      _dataChannel = await _peerConnection!.createDataChannel(
+        'input',
+        RTCDataChannelInit()..ordered = true,
+      );
+      _setupDataChannel();
+
+      final offer = await _peerConnection!.createOffer({
+        'offerToReceiveVideo': true,
+        'offerToReceiveAudio': false,
+      });
+
+      await _peerConnection!.setLocalDescription(offer);
+
+      _sendSignalingMessage({
+        'type': 'offer',
+        'payload': offer.toMap(),
+      });
+    } catch (e) {
+      _setState(SessionState.failed);
+      rethrow;
+    }
+  }
+
+  Future<void> _tryRelayFallback() async {
+    if (_useRelay) {
+      _setState(SessionState.failed);
+      return;
+    }
+
+    final tokenData = await deviceService.requestRelayToken(
+      clientId,
+      'mobile-client',
+    );
+    if (tokenData == null) {
+      _setState(SessionState.failed);
+      return;
+    }
+
+    _useRelay = true;
+    _setState(SessionState.reconnecting);
+    // Relay WebSocket wiring is host-side for MVP; token acquisition validates infra.
+    await connect();
+  }
+
+  Future<void> _handleSignalingMessage(Map<String, dynamic> message) async {
+    final type = message['type'] as String;
+    final payload = message['payload'];
+
+    switch (type) {
+      case 'answer':
+        final answer = RTCSessionDescription(
+          payload['sdp'] as String,
+          payload['type'] as String,
+        );
+        await _peerConnection!.setRemoteDescription(answer);
+        break;
+      case 'ice-candidate':
+        final candidate = RTCIceCandidate(
+          payload['candidate'] as String?,
+          payload['sdpMid'] as String?,
+          payload['sdpMLineIndex'] as int?,
+        );
+        await _peerConnection!.addCandidate(candidate);
+        break;
+    }
+  }
+
+  void _sendSignalingMessage(Map<String, dynamic> message) {
+    message['to'] = hostDeviceId;
+    _signaling?.sink.add(jsonEncode(message));
+  }
+
+  void _setupDataChannel() {
+    _dataChannel?.onMessage = (message) {};
+  }
+
+  void _startStatsCollection() {
+    _statsTimer = Timer.periodic(const Duration(seconds: 2), (_) async {
+      if (_peerConnection == null) return;
+
+      try {
+        final stats = await _peerConnection!.getStats();
+        var latency = 0;
+        var packetLoss = 0;
+        var bitrate = 0;
+
+        for (final report in stats) {
+          if (report.type == 'candidate-pair' &&
+              report.values['state'] == 'succeeded') {
+            final rtt = report.values['currentRoundTripTime'];
+            if (rtt != null) latency = (rtt * 1000).round();
+          }
+          if (report.type == 'inbound-rtp' && report.values['kind'] == 'video') {
+            packetLoss = report.values['packetsLost'] ?? 0;
+            bitrate = (report.values['bytesReceived'] ?? 0) ~/ 1024;
+          }
+        }
+
+        _qualityController.add(ConnectionQuality(
+          latencyMs: latency,
+          packetLoss: packetLoss,
+          bitrate: bitrate,
+          status: latency < 50 ? 'excellent' : (latency < 100 ? 'good' : 'poor'),
+        ));
+      } catch (_) {}
+    });
+  }
+
+  void sendMouseMove(double x, double y, {bool relative = false}) {
+    _sendInputEvent({
+      'type': 'mouse_move',
+      'x': x.toInt(),
+      'y': y.toInt(),
+      'relative': relative,
+    });
+  }
+
+  void sendMouseClick(String button, bool down) {
+    _sendInputEvent({
+      'type': down ? 'mouse_down' : 'mouse_up',
+      'button': button,
+    });
+  }
+
+  void sendScroll(double deltaX, double deltaY) {
+    _sendInputEvent({
+      'type': 'mouse_scroll',
+      'delta_x': deltaX.toInt(),
+      'delta_y': deltaY.toInt(),
+    });
+  }
+
+  void sendKeyEvent(
+    String key,
+    bool down, {
+    bool ctrl = false,
+    bool alt = false,
+    bool shift = false,
+    bool meta = false,
+  }) {
+    _sendInputEvent({
+      'type': down ? 'key_down' : 'key_up',
+      'key': key,
+      'modifiers': {
+        'ctrl': ctrl,
+        'alt': alt,
+        'shift': shift,
+        'meta': meta,
+      },
+    });
+  }
+
+  void sendText(String text) {
+    _sendInputEvent({'type': 'type_text', 'text': text});
+  }
+
+  void _sendInputEvent(Map<String, dynamic> event) {
+    if (_dataChannel?.state == RTCDataChannelState.RTCDataChannelOpen) {
+      _dataChannel!.send(RTCDataChannelMessage(jsonEncode(event)));
+    }
+  }
+
+  Future<void> disconnect() async {
+    _statsTimer?.cancel();
+    await _dataChannel?.close();
+    await _peerConnection?.close();
+    await _signaling?.sink.close();
+    await _remoteRenderer?.dispose();
+
+    _peerConnection = null;
+    _dataChannel = null;
+    _signaling = null;
+    _remoteRenderer = null;
+
+    _setState(SessionState.disconnected);
+  }
+
+  void dispose() {
+    _stateController.close();
+    _qualityController.close();
+    _jpegFrameController.close();
+    disconnect();
+  }
+}
+
+final webRTCSessionProvider =
+    Provider.family<WebRTCSession, String>((ref, hostDeviceId) {
+  final deviceService = ref.read(deviceServiceProvider);
+  final clientIdAsync = ref.watch(mobileClientIdProvider);
+  final clientId = clientIdAsync.value ?? 'mobile-pending';
+
+  final session = WebRTCSession(
+    hostDeviceId: hostDeviceId,
+    clientId: clientId,
+    deviceService: deviceService,
+  );
+  ref.onDispose(() => session.dispose());
+  return session;
+});
+
+final sessionStateProvider =
+    StreamProvider.family<SessionState, String>((ref, hostDeviceId) {
+  final session = ref.watch(webRTCSessionProvider(hostDeviceId));
+  return session.stateStream;
+});
+
+final connectionQualityProvider =
+    StreamProvider.family<ConnectionQuality, String>((ref, hostDeviceId) {
+  final session = ref.watch(webRTCSessionProvider(hostDeviceId));
+  return session.qualityStream;
+});

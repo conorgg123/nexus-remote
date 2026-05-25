@@ -1,0 +1,166 @@
+openapi: 3.0.3
+info:
+  title: Nexus Remote API
+  version: 1.0.0
+  description: Rendezvous and relay server contracts shared by host daemon and mobile client.
+
+servers:
+  - url: http://localhost:8080/api/v1
+    description: Local rendezvous
+  - url: http://localhost:8081/api/v1
+    description: Local relay
+
+paths:
+  /devices/register:
+    post:
+      summary: Register host device and obtain pairing code
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+      responses:
+        '200':
+          description: Registered
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RegisterResponse'
+
+  /devices/lookup/{code}:
+    get:
+      summary: Lookup device by pairing code
+      parameters:
+        - name: code
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[A-Z0-9]{6}$'
+      responses:
+        '200':
+          description: Device found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Device'
+        '404':
+          description: Not found
+        '410':
+          description: Pairing code expired
+
+  /devices/{id}:
+    get:
+      summary: Get device by ID
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Device'
+
+  /devices/{id}/heartbeat:
+    post:
+      summary: Keep device online
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: OK
+
+  /infra/status:
+    get:
+      summary: Infrastructure status
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+
+  /relay/token:
+    post:
+      servers:
+        - url: http://localhost:8081/api/v1
+      summary: Request relay fallback token
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                device_id:
+                  type: string
+                public_key:
+                  type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  token:
+                    type: string
+                  expires_in:
+                    type: integer
+                  relay_url:
+                    type: string
+
+components:
+  schemas:
+    RegisterRequest:
+      type: object
+      required: [device_id, public_key]
+      properties:
+        device_id:
+          type: string
+        public_key:
+          type: string
+        name:
+          type: string
+        platform:
+          type: string
+        local_ip:
+          type: string
+
+    RegisterResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+        pairing_code:
+          type: string
+        expires_in:
+          type: integer
+
+    Device:
+      type: object
+      required: [id, name, platform, status]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        platform:
+          type: string
+        status:
+          type: string
+        public_key:
+          type: string
+        local_ip:
+          type: string
+        last_seen:
+          type: string
+          format: date-time

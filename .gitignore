@@ -1,0 +1,110 @@
+# Nexus Remote - .gitignore
+
+# ============================================
+# Global Rules - NEVER COMMIT THESE
+# ============================================
+recovery/
+changes_summary.md
+DEPLOYMENT_GUIDE_SECRET.md
+*.backup
+.agent/
+.kanbn/
+
+# Environment files with secrets
+.env
+.env.local
+.env.*.local
+.env.production
+*.pem
+*.key
+
+# ============================================
+# Rust (Host Daemon)
+# ============================================
+apps/host-daemon/target/
+apps/host-daemon/Cargo.lock
+**/*.rs.bk
+*.pdb
+
+# ============================================
+# Flutter (Mobile Client)
+# ============================================
+apps/mobile/.dart_tool/
+apps/mobile/.flutter-plugins
+apps/mobile/.flutter-plugins-dependencies
+apps/mobile/.packages
+apps/mobile/build/
+apps/mobile/.pub-cache/
+apps/mobile/.pub/
+apps/mobile/pubspec.lock
+
+# Flutter-specific
+**/ios/Flutter/.last_build_id
+**/ios/Pods/
+**/ios/.symlinks/
+**/android/.gradle/
+**/android/captures/
+**/android/gradlew
+**/android/gradlew.bat
+**/android/local.properties
+**/android/**/GeneratedPluginRegistrant.*
+
+# ============================================
+# Go (Servers)
+# ============================================
+servers/relay/relay
+servers/relay/relay.exe
+servers/rendezvous/rendezvous
+servers/rendezvous/rendezvous.exe
+*.test
+*.out
+vendor/*
+!vendor/rustdesk/
+!vendor/rustdesk/**
+
+# ============================================
+# IDE & Editors
+# ============================================
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# ============================================
+# Build Outputs
+# ============================================
+dist/
+out/
+*.exe
+*.dll
+*.so
+*.dylib
+*.app
+*.apk
+*.aab
+*.ipa
+
+# ============================================
+# Logs & Debug
+# ============================================
+*.log
+logs/
+debug/
+crash-reports/
+
+# ============================================
+# Docker
+# ============================================
+docker/*.env
+docker/.env
+
+# ============================================
+# Temporary Files
+# ============================================
+tmp/
+temp/
+*.tmp
+*.temp

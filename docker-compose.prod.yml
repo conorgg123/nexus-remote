@@ -1,0 +1,23 @@
+services:
+  rendezvous:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.rendezvous
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      PORT: "8080"
+
+  relay:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.relay
+    restart: unless-stopped
+    ports:
+      - "8081:8081"
+      - "8082:8082"
+    environment:
+      PORT: "8081"
+      RELAY_TCP_PORT: "8082"
+      RELAY_TOKEN_SECRET: "${RELAY_TOKEN_SECRET:-change-me-in-production}"

@@ -1,0 +1,474 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Nexus Remote — Host Daemon</title>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --bg: #0B0E14; --surface: #161B22; --surface2: #1C2128; --border: #30363D;
+      --text: #E6EDF3; --muted: #8B949E; --purple: #8B5CF6; --purple2: #7C3AED;
+      --green: #34C759; --blue: #3B82F6; --amber: #F59E0B; --red: #F85149;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: Inter, system-ui, sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; display: flex; }
+    .sidebar { width: 220px; background: var(--surface); border-right: 1px solid var(--border); display: flex; flex-direction: column; padding: 16px 0; flex-shrink: 0; position: relative; z-index: 10; }
+    .brand { padding: 0 16px 20px; font-weight: 700; font-size: 15px; display: flex; align-items: center; gap: 10px; }
+    .brand-icon { width: 32px; height: 32px; background: linear-gradient(135deg, var(--purple), var(--purple2)); border-radius: 8px; }
+    .nav-section { padding: 8px 12px 4px; font-size: 10px; color: var(--muted); letter-spacing: 1px; font-weight: 600; }
+    .nav-item { display: flex; align-items: center; gap: 10px; padding: 10px 16px; margin: 2px 8px; border-radius: 8px; color: var(--muted); font-size: 13px; cursor: pointer; border: none; background: none; width: calc(100% - 16px); text-align: left; }
+    .nav-item.active { background: rgba(139,92,246,.15); color: var(--purple); font-weight: 600; }
+    .sidebar-footer { margin-top: auto; padding: 16px; border-top: 1px solid var(--border); font-size: 12px; }
+    .daemon-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); display: inline-block; margin-right: 6px; }
+    .metrics { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; margin-top: 12px; font-size: 10px; color: var(--muted); }
+    .metric-val { color: var(--text); font-weight: 600; font-size: 12px; }
+    .main-wrap { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+    .main { flex: 1; overflow-y: auto; padding: 24px 28px; }
+    .view { display: none; }
+    .view.active { display: block; }
+    .page-header { margin-bottom: 24px; }
+    .page-header h1 { font-size: 26px; font-weight: 700; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .badge-running { font-size: 12px; font-weight: 600; color: var(--green); background: rgba(52,199,89,.12); border: 1px solid rgba(52,199,89,.3); padding: 4px 10px; border-radius: 20px; }
+    .subtitle { color: var(--muted); margin-top: 6px; font-size: 14px; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 20px; margin-bottom: 16px; }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+    .identity-row { display: flex; gap: 20px; align-items: flex-start; flex-wrap: wrap; }
+    .device-id { font-family: 'JetBrains Mono', monospace; font-size: 12px; color: var(--muted); margin-top: 4px; word-break: break-all; }
+    .pairing-block { flex: 1; min-width: 280px; text-align: center; background: var(--surface2); border-radius: 12px; padding: 20px; border: 1px solid var(--border); }
+    .pairing-code { font-family: 'JetBrains Mono', monospace; font-size: 42px; font-weight: 700; letter-spacing: 8px; color: var(--purple); }
+    .btn { background: transparent; border: 1px solid var(--border); color: var(--muted); padding: 8px 16px; border-radius: 8px; cursor: pointer; font-size: 13px; }
+    .btn:hover { border-color: var(--purple); color: var(--purple); }
+    .btn-primary { background: var(--purple); border-color: var(--purple); color: #fff; font-weight: 600; }
+    .btn-primary:hover { opacity: .9; color: #fff; }
+    .status-tile { text-align: center; padding: 20px 12px; background: var(--surface2); border-radius: 12px; border: 1px solid var(--border); }
+    .status-tile .icon { font-size: 28px; margin-bottom: 8px; }
+    .state-ok { color: var(--green); }
+    .state-info { color: var(--blue); }
+    .state-warn { color: var(--amber); }
+    .section-title { font-size: 14px; font-weight: 600; margin-bottom: 12px; }
+    .kv { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 13px; }
+    .kv:last-child { border-bottom: none; }
+    .kv span:first-child { color: var(--muted); flex-shrink: 0; }
+    .kv span:last-child { text-align: right; word-break: break-all; font-family: 'JetBrains Mono', monospace; font-size: 12px; }
+    .topology { height: 120px; background: var(--surface2); border-radius: 10px; margin-top: 12px; display: flex; align-items: center; justify-content: center; gap: 24px; font-size: 12px; color: var(--muted); }
+    .topo-node { padding: 10px 14px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; }
+    .session-item { padding: 10px 0; border-bottom: 1px solid var(--border); font-size: 13px; }
+    .log-list { max-height: 420px; overflow-y: auto; font-family: 'JetBrains Mono', monospace; font-size: 11px; }
+    .log-line { padding: 4px 0; color: var(--muted); }
+    .log-line .lvl-info { color: var(--blue); }
+    .log-line .lvl-warn { color: var(--amber); }
+    .footer-bar { display: flex; justify-content: space-between; align-items: center; padding: 12px 28px; background: var(--surface); border-top: 1px solid var(--border); font-size: 13px; color: var(--muted); }
+    .toggle-on { color: var(--green); font-weight: 600; }
+    .toggle-off { color: var(--red); font-weight: 600; }
+    .form-row { margin-bottom: 16px; }
+    .form-row label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 6px; }
+    .form-row input, .form-row select { width: 100%; max-width: 320px; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface2); color: var(--text); }
+    .switch-row { display: flex; align-items: center; justify-content: space-between; padding: 12px 0; border-bottom: 1px solid var(--border); max-width: 480px; }
+    .switch-row input { width: auto; }
+    .toast { position: fixed; bottom: 24px; right: 24px; background: var(--surface2); border: 1px solid var(--purple); padding: 12px 20px; border-radius: 10px; display: none; z-index: 99; }
+    .toast.show { display: block; }
+    @media (max-width: 900px) { .sidebar { display: none; } .grid-2, .grid-4 { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="brand"><div class="brand-icon"></div> Nexus Remote</div>
+    <div class="nav-section">OVERVIEW</div>
+    <button type="button" class="nav-item active" data-view="host">Host Daemon</button>
+    <button type="button" class="nav-item" data-view="security">Security</button>
+    <button type="button" class="nav-item" data-view="network">Network</button>
+    <button type="button" class="nav-item" data-view="sessions">Sessions</button>
+    <button type="button" class="nav-item" data-view="logs">Logs</button>
+    <div class="nav-section">SYSTEM</div>
+    <button type="button" class="nav-item" data-view="settings">Settings</button>
+    <button type="button" class="nav-item" data-view="updates">Updates</button>
+    <div class="sidebar-footer">
+      <div><span class="daemon-dot"></span>Daemon: <strong id="daemon-status">Running</strong></div>
+      <div style="margin-top:4px">v<span id="version">—</span></div>
+      <div class="metrics">
+        <div><div class="metric-val" id="cpu">—</div>CPU</div>
+        <div><div class="metric-val" id="ram">—</div>RAM</div>
+        <div><div class="metric-val" id="net">—</div>Net</div>
+      </div>
+    </div>
+  </aside>
+
+  <div class="main-wrap">
+    <main class="main">
+      <!-- HOST -->
+      <section id="view-host" class="view active">
+        <div class="page-header">
+          <h1>Host Daemon <span class="badge-running">● Running</span></h1>
+          <p class="subtitle">Nexus service active and ready for secure remote connections.</p>
+        </div>
+        <div class="card">
+          <div class="identity-row">
+            <div style="flex:1">
+              <div style="font-size:28px;margin-bottom:8px">🖥️</div>
+              <div style="font-size:18px;font-weight:700" id="device-name">—</div>
+              <div class="device-id" id="os-label">—</div>
+              <div class="device-id">Host ID: <span id="host-id">—</span></div>
+            </div>
+            <div class="pairing-block">
+              <div style="font-size:12px;color:var(--muted);margin-bottom:8px">Pairing code — enter on mobile</div>
+              <div class="pairing-code" id="pairing-code">------</div>
+              <button class="btn" style="margin-top:12px" onclick="copyCode()">📋 Copy code</button>
+              <p style="font-size:12px;color:var(--muted);margin-top:12px">Expires in <span id="pairing-expiry">—</span>s · Open Nexus Remote → Join Network</p>
+            </div>
+          </div>
+        </div>
+        <div class="grid-4" style="margin-bottom:16px">
+          <div class="status-tile"><div class="icon">🎬</div><div class="label">Capture</div><div class="state state-ok" id="tile-capture">—</div></div>
+          <div class="status-tile"><div class="icon">⌨️</div><div class="label">Input</div><div class="state state-ok" id="tile-input">—</div></div>
+          <div class="status-tile"><div class="icon">🔗</div><div class="label">Relay</div><div class="state state-info" id="tile-relay">—</div></div>
+          <div class="status-tile"><div class="icon">🔒</div><div class="label">E2EE</div><div class="state state-ok" id="tile-e2ee">—</div></div>
+        </div>
+        <div class="grid-2">
+          <div class="card"><div class="section-title">Network snapshot</div><div class="kv"><span>Local IP</span><span id="local-ip">—</span></div><div class="kv"><span>Signaling</span><span id="signaling-status">—</span></div><div class="kv"><span>Relay</span><span id="host-relay-label">—</span></div></div>
+          <div class="card"><div class="section-title">Recent Sessions</div><div id="sessions-preview"></div></div>
+        </div>
+        <div class="grid-2">
+          <div class="card"><div class="section-title">Activity log</div><div class="log-list" id="log-preview" style="max-height:180px"></div></div>
+          <div class="card"><div class="section-title">Security status</div><div class="kv"><span>Encryption</span><span id="host-enc">—</span></div><div class="kv"><span>Key exchange</span><span id="host-kx">—</span></div><div class="kv"><span>Status</span><span id="host-sec-status" class="state-ok">—</span></div></div>
+        </div>
+      </section>
+
+      <!-- SECURITY -->
+      <section id="view-security" class="view">
+        <div class="page-header"><h1>Security</h1><p class="subtitle">Encryption, identity, and session protection.</p></div>
+        <div class="card">
+          <div class="section-title">Key fingerprint</div>
+          <p class="device-id" id="fingerprint">—</p>
+          <button class="btn" style="margin-top:12px" onclick="copyFingerprint()">Copy fingerprint</button>
+        </div>
+        <div class="grid-2">
+          <div class="card">
+            <div class="kv"><span>Encryption</span><span id="enc">—</span></div>
+            <div class="kv"><span>Key exchange</span><span id="kx">—</span></div>
+            <div class="kv"><span>Authentication</span><span id="auth">—</span></div>
+            <div class="kv"><span>Status</span><span id="sec-status" class="state-ok">—</span></div>
+            <div class="kv"><span>Demo mode</span><span id="demo-mode">—</span></div>
+          </div>
+          <div class="card">
+            <div class="section-title">Public key</div>
+            <p class="device-id" id="pubkey-preview">—</p>
+            <p style="font-size:12px;color:var(--muted);margin-top:12px">Keys are stored with DPAPI on Windows and never leave this device unencrypted.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- NETWORK -->
+      <section id="view-network" class="view">
+        <div class="page-header"><h1>Network</h1><p class="subtitle">Connectivity paths and infrastructure health.</p></div>
+        <div class="card">
+          <div class="kv"><span>Rendezvous URL</span><span id="rendezvous-url">—</span></div>
+          <div class="kv"><span>Relay URL</span><span id="relay-url">—</span></div>
+          <div class="kv"><span>Signaling URL</span><span id="signaling-url">—</span></div>
+          <div class="kv"><span>P2P</span><span id="p2p">—</span></div>
+          <div class="kv"><span>STUN</span><span id="stun">—</span></div>
+          <div class="topology"><div class="topo-node">🖥️ Host</div><span id="topo-mid">→ ☁️ →</span><div class="topo-node">📱 Mobile</div></div>
+        </div>
+        <div class="card">
+          <div class="section-title">Infrastructure probe <button class="btn" style="margin-left:8px" onclick="probeInfra()">Refresh</button></div>
+          <div class="kv"><span>Rendezvous</span><span id="probe-rendezvous">Checking…</span></div>
+          <div class="kv"><span>Relay</span><span id="probe-relay">Checking…</span></div>
+        </div>
+      </section>
+
+      <!-- SESSIONS -->
+      <section id="view-sessions" class="view">
+        <div class="page-header"><h1>Sessions</h1><p class="subtitle">Active and recent remote connections.</p></div>
+        <div class="card"><div id="sessions-full"></div></div>
+      </section>
+
+      <!-- LOGS -->
+      <section id="view-logs" class="view">
+        <div class="page-header">
+          <h1>Logs</h1>
+          <p class="subtitle">Daemon activity (newest first).</p>
+        </div>
+        <div class="card">
+          <div style="margin-bottom:12px">
+            <label style="font-size:13px;margin-right:8px">Filter:</label>
+            <select id="log-filter" onchange="renderLogs(window.__data)">
+              <option value="all">All</option>
+              <option value="info">Info</option>
+              <option value="warn">Warnings</option>
+            </select>
+          </div>
+          <div class="log-list" id="log-list-full"></div>
+        </div>
+      </section>
+
+      <!-- SETTINGS -->
+      <section id="view-settings" class="view">
+        <div class="page-header"><h1>Settings</h1><p class="subtitle">Host daemon preferences (saved to config.toml).</p></div>
+        <div class="card">
+          <div class="form-row"><label>Target FPS</label><input type="number" id="set-fps" min="15" max="120" step="1"></div>
+          <div class="form-row"><label>Max bitrate (kbps)</label><input type="number" id="set-bitrate" min="500" max="50000" step="500"></div>
+          <div class="switch-row"><span>Enable relay fallback</span><input type="checkbox" id="set-relay"></div>
+          <div class="switch-row"><span>Require pairing for new sessions</span><input type="checkbox" id="set-pairing"></div>
+          <div class="switch-row"><span>Auto-start on boot</span><input type="checkbox" id="set-autostart"></div>
+          <button class="btn btn-primary" style="margin-top:16px" onclick="saveSettings()">Save settings</button>
+        </div>
+      </section>
+
+      <!-- UPDATES -->
+      <section id="view-updates" class="view">
+        <div class="page-header"><h1>Updates</h1><p class="subtitle">Host daemon version and release channel.</p></div>
+        <div class="card">
+          <div class="kv"><span>Installed version</span><span id="ver-installed">—</span></div>
+          <div class="kv"><span>Latest version</span><span id="ver-latest">—</span></div>
+          <div class="kv"><span>Update available</span><span id="ver-update">—</span></div>
+          <button class="btn btn-primary" style="margin-top:16px" onclick="checkUpdates()">Check for updates</button>
+          <p style="font-size:13px;color:var(--muted);margin-top:16px">Release builds are distributed via GitHub Releases. Re-run the installer or replace <code>nexus-host-daemon.exe</code> to update.</p>
+        </div>
+      </section>
+    </main>
+    <footer class="footer-bar">
+      <span>Uptime: <strong id="uptime">—</strong></span>
+      <span>Auto-start: <span id="autostart">—</span></span>
+    </footer>
+  </div>
+  <div class="toast" id="toast"></div>
+
+  <script>
+    (function () {
+    'use strict';
+
+    const VALID_VIEWS = new Set(['host','security','network','sessions','logs','settings','updates']);
+    let __data = null;
+    let lastPairingCode = '';
+    let pairingExpiryAt = null;
+    let activeView = 'host';
+
+    function showView(id, pushHash) {
+      if (!VALID_VIEWS.has(id)) id = 'host';
+      activeView = id;
+
+      document.querySelectorAll('.nav-item[data-view]').forEach(function (btn) {
+        btn.classList.toggle('active', btn.getAttribute('data-view') === id);
+      });
+      document.querySelectorAll('.view').forEach(function (view) {
+        view.classList.toggle('active', view.id === 'view-' + id);
+      });
+
+      if (pushHash !== false) {
+        try { history.replaceState(null, '', '#' + id); } catch (_) {}
+      }
+
+      if (id === 'network') probeInfra();
+      if (id === 'updates') checkUpdates();
+    }
+
+    function viewFromHash() {
+      var hash = (location.hash || '').replace(/^#\/?/, '');
+      return VALID_VIEWS.has(hash) ? hash : 'host';
+    }
+
+    function bindNavigation() {
+      var sidebar = document.querySelector('.sidebar');
+      if (!sidebar) return;
+      sidebar.addEventListener('click', function (e) {
+        var btn = e.target.closest('[data-view]');
+        if (!btn || !sidebar.contains(btn)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        showView(btn.getAttribute('data-view'));
+      });
+      window.addEventListener('hashchange', function () {
+        showView(viewFromHash(), false);
+      });
+    }
+
+    function toast(msg) {
+      const t = document.getElementById('toast');
+      t.textContent = msg;
+      t.classList.add('show');
+      setTimeout(() => t.classList.remove('show'), 2500);
+    }
+
+    function renderSessions(list, targetId, emptyMsg) {
+      const el = document.getElementById(targetId);
+      if (!list.length) {
+        el.innerHTML = `<div class="session-item"><span style="color:var(--muted)">${emptyMsg}</span></div>`;
+        return;
+      }
+      el.innerHTML = list.map(s => `
+        <div class="session-item">
+          <strong>${s.name}</strong> ${s.active ? '<span class="state-ok">● Active</span>' : ''}
+          <br><span style="color:var(--muted);font-size:12px">${s.ago} · ${s.duration}</span>
+        </div>`).join('');
+    }
+
+    function renderLogs(d) {
+      if (!d) return;
+      const filter = document.getElementById('log-filter').value;
+      const logs = [...d.logs].reverse().filter(l => filter === 'all' || l.level === filter);
+      document.getElementById('log-list-full').innerHTML = (logs.length ? logs : [{time:'—',level:'info',message:'No entries'}])
+        .map(l => `<div class="log-line"><span>${l.time}</span> <span class="lvl-${l.level}">[${l.level.toUpperCase()}]</span> ${l.message}</div>`).join('');
+    }
+
+    function renderLogPreview(d) {
+      if (!d) return;
+      const logs = [...d.logs].reverse().slice(0, 8);
+      const el = document.getElementById('log-preview');
+      el.innerHTML = (logs.length ? logs : [{time:'—',level:'info',message:'No entries'}])
+        .map(l => `<div class="log-line"><span>${l.time}</span> <span class="lvl-${l.level}">[${l.level.toUpperCase()}]</span> ${l.message}</div>`).join('');
+    }
+
+    function applyData(d) {
+      if (!d) return;
+      try {
+      window.__data = d;
+      __data = d;
+      if (d.pairing_code && d.pairing_code !== lastPairingCode) {
+        lastPairingCode = d.pairing_code;
+        pairingExpiryAt = d.pairing_expires_secs ? Date.now() + d.pairing_expires_secs * 1000 : null;
+      }
+      setText('version', d.version);
+      setText('device-name', d.device_name);
+      setText('os-label', d.os_label);
+      setText('host-id', d.host_id);
+      setText('pairing-code', d.pairing_code || '------');
+      updatePairingExpiry();
+      setText('local-ip', d.local_ip);
+      setText('signaling-status', d.signaling_connected ? 'Connected' : 'Disconnected');
+      setText('host-relay-label', d.relay_label || '—');
+      setText('p2p', d.p2p_enabled ? 'Enabled' : 'Disabled');
+      setText('stun', d.stun_connected ? 'Connected' : 'Offline');
+      setText('tile-capture', d.capture_ready ? 'Ready' : 'Unavailable');
+      setText('tile-input', d.input_ready ? 'Ready' : 'Unavailable');
+      setText('tile-relay', d.relay_active ? 'Active' : 'Standby');
+      setText('tile-e2ee', d.e2ee_secure ? 'Secure' : 'Pending');
+      setText('cpu', d.cpu_percent + '%');
+      setText('ram', d.ram_percent + '%');
+      var netMbps = Number(d.net_up_mbps) || 0;
+      setText('net', netMbps > 0 ? netMbps.toFixed(1) + '↑' : 'Idle');
+      setText('uptime', d.uptime_label);
+      var as = document.getElementById('autostart');
+      if (as) {
+        as.textContent = d.auto_start ? 'Enabled' : 'Disabled';
+        as.className = d.auto_start ? 'toggle-on' : 'toggle-off';
+      }
+      setText('enc', d.encryption);
+      setText('kx', d.key_exchange);
+      setText('auth', d.authentication);
+      setText('sec-status', d.security_status);
+      setText('host-enc', d.encryption);
+      setText('host-kx', d.key_exchange);
+      setText('host-sec-status', d.security_status);
+      setText('demo-mode', d.demo_mode ? 'On (WebRTC demo)' : 'Off');
+      setText('fingerprint', d.public_key_fingerprint);
+      setText('pubkey-preview', d.public_key_preview);
+      setText('rendezvous-url', d.rendezvous_url);
+      setText('relay-url', d.relay_url);
+      setText('signaling-url', d.signaling_url);
+      setText('ver-installed', d.version);
+      setText('ver-latest', d.latest_version);
+      setText('ver-update', d.update_available ? 'Yes' : 'No');
+      setInputValue('set-fps', d.target_fps);
+      setInputValue('set-bitrate', d.max_bitrate_kbps);
+      setChecked('set-relay', d.enable_relay);
+      setChecked('set-pairing', d.require_pairing);
+      setChecked('set-autostart', d.auto_start);
+      renderSessions(d.recent_sessions ? d.recent_sessions.slice(0, 3) : [], 'sessions-preview', 'No sessions yet');
+      renderSessions(d.recent_sessions || [], 'sessions-full', 'No sessions yet');
+      renderLogs(d);
+      renderLogPreview(d);
+      } catch (err) {
+        console.error('Dashboard applyData failed:', err);
+      }
+    }
+
+    function setText(id, value) {
+      var el = document.getElementById(id);
+      if (el) el.textContent = value;
+    }
+    function setInputValue(id, value) {
+      var el = document.getElementById(id);
+      if (el) el.value = value;
+    }
+    function setChecked(id, value) {
+      var el = document.getElementById(id);
+      if (el) el.checked = !!value;
+    }
+
+    function updatePairingExpiry() {
+      const el = document.getElementById('pairing-expiry');
+      if (!pairingExpiryAt) { el.textContent = '—'; return; }
+      const left = Math.max(0, Math.round((pairingExpiryAt - Date.now()) / 1000));
+      el.textContent = left;
+    }
+
+    async function refresh() {
+      try {
+        const r = await fetch('/api/status');
+        applyData(await r.json());
+      } catch (e) { console.warn(e); }
+    }
+
+    async function probeInfra() {
+      try {
+        const r = await fetch('/api/infra');
+        const d = await r.json();
+        document.getElementById('probe-rendezvous').textContent = d.rendezvous.online ? 'Online' : d.rendezvous.detail;
+        document.getElementById('probe-relay').textContent = d.relay.online ? 'Online' : d.relay.detail;
+      } catch (e) {
+        document.getElementById('probe-rendezvous').textContent = 'Probe failed';
+      }
+    }
+
+    async function checkUpdates() {
+      try {
+        const r = await fetch('/api/updates/check', { method: 'POST' });
+        if (!r.ok) throw new Error(await r.text());
+        applyData(await r.json());
+        toast(__data && __data.update_available ? 'Update available on GitHub' : 'You are on the latest version');
+      } catch (e) { toast('Update check failed'); }
+    }
+
+    async function saveSettings() {
+      const body = {
+        target_fps: parseInt(document.getElementById('set-fps').value, 10),
+        max_bitrate_kbps: parseInt(document.getElementById('set-bitrate').value, 10),
+        enable_relay: document.getElementById('set-relay').checked,
+        require_pairing: document.getElementById('set-pairing').checked,
+        auto_start: document.getElementById('set-autostart').checked,
+      };
+      try {
+        const r = await fetch('/api/settings', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) });
+        if (!r.ok) throw new Error(await r.text());
+        applyData(await r.json());
+        toast('Settings saved');
+      } catch (e) { toast('Save failed: ' + e.message); }
+    }
+
+    function copyCode() {
+      const code = document.getElementById('pairing-code').textContent.trim();
+      if (code && code !== '------') { navigator.clipboard.writeText(code); toast('Pairing code copied'); }
+    }
+    function copyFingerprint() {
+      navigator.clipboard.writeText(document.getElementById('fingerprint').textContent.trim());
+      toast('Fingerprint copied');
+    }
+
+    function boot() {
+      bindNavigation();
+      showView(viewFromHash(), false);
+      refresh();
+      setInterval(refresh, 2000);
+      setInterval(updatePairingExpiry, 1000);
+    }
+
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', boot);
+    } else {
+      boot();
+    }
+    })();
+  </script>
+</body>
+</html>

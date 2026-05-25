@@ -1,0 +1,90 @@
+[package]
+name = "nexus-host-daemon"
+version = "0.1.0"
+edition = "2021"
+authors = ["Nexus Remote Contributors"]
+description = "Secure, low-latency remote desktop host daemon"
+license = "MIT"
+repository = "https://github.com/conorgg123/nexus-remote"
+readme = "../../README.md"
+
+[dependencies]
+# Async runtime
+tokio = { version = "1.35", features = ["full"] }
+
+# WebRTC
+webrtc = "0.9"
+
+# Encryption (Noise Protocol)
+snow = "0.9"
+
+# Screen capture (RustDesk-compatible scrap crate)
+scrap = "0.5"
+
+# WebSocket signaling
+tokio-tungstenite = { version = "0.21", features = ["native-tls"] }
+futures-util = "0.3"
+url = "2"
+
+# JPEG frame encoding for demo video stream
+jpeg-encoder = "0.6"
+bytes = "1"
+
+# Serialization
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+# Logging
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# Error handling
+anyhow = "1.0"
+thiserror = "1.0"
+
+# Configuration
+directories = "5.0"
+toml = "0.8"
+
+# HTTP client
+reqwest = { version = "0.11", features = ["json"] }
+
+# Local dashboard UI
+axum = "0.7"
+sysinfo = "0.33"
+
+# UUID generation
+uuid = { version = "1.6", features = ["v4"] }
+
+# Base64 encoding
+base64 = "0.21"
+
+# Secure random
+getrandom = "0.2"
+
+# Random numbers
+rand = "0.8"
+
+# Windows-specific dependencies
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.52", features = [
+    "Win32_Foundation",
+    "Win32_Security_Cryptography",
+    "Win32_System_Memory",
+    "Win32_System_DataExchange",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_Graphics_Gdi",
+]}
+winreg = "0.52"
+
+[dev-dependencies]
+# Testing
+tokio-test = "0.4"
+mockall = "0.12"
+
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = 3
+strip = true

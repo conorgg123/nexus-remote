@@ -1,0 +1,175 @@
+//! Nexus Remote - Host Daemon
+//!
+//! A secure, low-latency remote desktop daemon for Windows.
+//! Built with Rust for performance and safety.
+
+mod capture;
+mod config;
+mod dashboard;
+mod input;
+mod network;
+mod security;
+mod session;
+mod tray;
+
+use anyhow::Result;
+use base64::Engine;
+use std::sync::Arc;
+use tokio::sync::{Mutex, RwLock};
+use tracing::{info, warn, Level};
+use tracing_subscriber::{fmt, prelude::*, EnvFilter};
+
+use crate::capture::{CaptureConfig, ScreenCapturer};
+use crate::config::Config;
+use crate::dashboard::{DashboardContext, DashboardState};
+use crate::input::InputHandler;
+use crate::security::SecurityContext;
+use crate::tray::{AutoStart, SystemTray, TrayStatus};
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::registry()
+        .with(fmt::layer())
+        .with(
+            EnvFilter::from_default_env()
+                .add_directive(Level::INFO.into())
+                .add_directive("nexus_host_daemon=debug".parse()?),
+        )
+        .init();
+
+    info!("Nexus Host Daemon v{}", env!("CARGO_PKG_VERSION"));
+    info!("{}", "=".repeat(50));
+
+    let config = Config::load_or_default();
+    let config = Arc::new(RwLock::new(config));
+    info!(
+        "Configuration loaded (rendezvous: {})",
+        config.read().await.rendezvous_server
+    );
+
+    let security = Arc::new(SecurityContext::new()?);
+    info!("Security context initialized");
+    info!("  Device ID: {}", security.device_id());
+    info!(
+        "  Public Key: {}...",
+        &security.public_key()[..security.public_key().len().min(20)]
+    );
+
+    let mut tray = SystemTray::new()?;
+    tray.show()?;
+    tray.set_status(TrayStatus::Idle);
+
+    let auto_start = Arc::new(AutoStart::new("NexusRemote")?);
+    let auto_start_enabled = auto_start.is_enabled();
+    if auto_start_enabled {
+        info!("Auto-start is enabled");
+    }
+
+    let pk_b64 = base64::engine::general_purpose::STANDARD.encode(security.public_key());
+    let host_name = dashboard::host_display_name();
+    let dashboard_state = Arc::new(RwLock::new(DashboardState::new(
+        security.device_id().to_string(),
+        host_name,
+    )));
+    {
+        let cfg = config.read().await;
+        let mut dash = dashboard_state.write().await;
+        dash.apply_config(&cfg);
+        dash.auto_start = auto_start_enabled;
+        dash.input_ready = true;
+        dash.capture_ready = true;
+        dash.public_key_preview = pk_b64.chars().take(20).collect::<String>() + "…";
+        dash.public_key_fingerprint = dashboard::fingerprint_public_key(&pk_b64);
+        dash.push_log("info", "Daemon started successfully");
+    }
+
+    let dashboard_ctx = Arc::new(DashboardContext {
+        state: dashboard_state.clone(),
+        config: config.clone(),
+        auto_start: auto_start.clone(),
+    });
+    dashboard::spawn_dashboard(dashboard_ctx);
+
+    let cfg = config.read().await;
+    let capture_config = CaptureConfig {
+        target_fps: cfg.display.target_fps as u32,
+        capture_cursor: true,
+        selected_monitor: Some(cfg.display.default_display),
+    };
+    drop(cfg);
+
+    let _capturer = ScreenCapturer::new(capture_config.clone())?;
+    info!(
+        "Screen capture initialized ({} monitors)",
+        _capturer.monitors().len()
+    );
+
+    let input = Arc::new(Mutex::new(InputHandler::new()?));
+    info!("Input handler initialized");
+
+    let cfg = config.read().await.clone();
+    let network = network::NetworkManager::new(&cfg, security.clone()).await?;
+    info!("Network manager initialized");
+
+    let registration = match network.start_listening().await {
+        Ok(info) => info,
+        Err(e) => {
+            warn!("Rendezvous registration failed: {e:#} — dashboard still available");
+            let mut dash = dashboard_state.write().await;
+            dash.push_log("warn", format!("Registration failed: {e}"));
+            network::RegistrationInfo {
+                pairing_code: "------".to_string(),
+                expires_in: 0,
+            }
+        }
+    };
+    let pairing_code = registration.pairing_code.clone();
+    {
+        let mut dash = dashboard_state.write().await;
+        dash.pairing_code = pairing_code.clone();
+        dash.pairing_expires_secs = registration.expires_in;
+        dash.stun_connected = true;
+        dash.relay_active = config.read().await.relay_server.is_some();
+        if pairing_code != "------" {
+            dash.push_log(
+                "info",
+                format!("Registered with rendezvous — code {pairing_code}"),
+            );
+        }
+        dash.push_log("info", "STUN connected");
+    }
+    tray.show_notification(
+        "Nexus Remote",
+        &format!("Pairing code: {pairing_code}"),
+    );
+
+    info!("{}", "=".repeat(50));
+    info!("Host daemon ready — pairing code: {pairing_code}");
+    info!("Dashboard: http://127.0.0.1:9080");
+    info!("{}", "=".repeat(50));
+
+    let config_for_session = config.read().await.clone();
+    let dash_for_session = dashboard_state.clone();
+    tokio::spawn(async move {
+        let dash = dash_for_session.clone();
+        if let Err(e) = session::run_session_loop(
+            config_for_session,
+            security.clone(),
+            capture_config,
+            input,
+            Some(dash_for_session),
+        )
+        .await
+        {
+            warn!("Session loop ended: {e:#}");
+            let mut s = dash.write().await;
+            s.signaling_connected = false;
+            s.push_log("warn", format!("Signaling disconnected: {e}"));
+        }
+    });
+
+    tokio::signal::ctrl_c().await?;
+    info!("Shutdown signal received");
+
+    Ok(())
+}

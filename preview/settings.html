@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Nexus Remote - Settings</title>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'Inter', sans-serif;
+            background: #0D1117;
+            color: #E6EDF3;
+            min-height: 100vh;
+        }
+
+        .app-bar {
+            background: #161B22;
+            padding: 16px 24px;
+            display: flex;
+            align-items: center;
+            gap: 16px;
+            border-bottom: 1px solid #30363D;
+        }
+
+        .back-btn {
+            width: 40px;
+            height: 40px;
+            border-radius: 10px;
+            border: 1px solid #30363D;
+            background: transparent;
+            color: #E6EDF3;
+            font-size: 18px;
+            cursor: pointer;
+        }
+
+        .app-title {
+            font-size: 20px;
+            font-weight: 600;
+        }
+
+        .settings-section {
+            padding: 24px;
+        }
+
+        .section-title {
+            font-size: 12px;
+            color: #8B949E;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            margin-bottom: 16px;
+        }
+
+        .settings-card {
+            background: #161B22;
+            border: 1px solid #30363D;
+            border-radius: 16px;
+            overflow: hidden;
+            margin-bottom: 24px;
+        }
+
+        .setting-item {
+            padding: 16px 20px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            border-bottom: 1px solid #21262D;
+        }
+
+        .setting-item:last-child {
+            border-bottom: none;
+        }
+
+        .setting-info {
+            display: flex;
+            align-items: center;
+            gap: 16px;
+        }
+
+        .setting-icon {
+            width: 40px;
+            height: 40px;
+            background: #21262D;
+            border-radius: 10px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 18px;
+        }
+
+        .setting-text h3 {
+            font-size: 15px;
+            font-weight: 500;
+            margin-bottom: 2px;
+        }
+
+        .setting-text p {
+            font-size: 13px;
+            color: #8B949E;
+        }
+
+        /* Toggle Switch */
+        .toggle {
+            width: 52px;
+            height: 28px;
+            background: #30363D;
+            border-radius: 14px;
+            position: relative;
+            cursor: pointer;
+            transition: background 0.2s;
+        }
+
+        .toggle.active {
+            background: #00D9FF;
+        }
+
+        .toggle::after {
+            content: '';
+            position: absolute;
+            width: 22px;
+            height: 22px;
+            background: #fff;
+            border-radius: 50%;
+            top: 3px;
+            left: 3px;
+            transition: transform 0.2s;
+        }
+
+        .toggle.active::after {
+            transform: translateX(24px);
+        }
+
+        /* Selector */
+        .selector {
+            display: flex;
+            gap: 8px;
+        }
+
+        .selector-option {
+            padding: 8px 16px;
+            background: #21262D;
+            border: 1px solid #30363D;
+            border-radius: 8px;
+            color: #8B949E;
+            font-size: 13px;
+            cursor: pointer;
+        }
+
+        .selector-option.active {
+            background: #00D9FF;
+            border-color: #00D9FF;
+            color: #000;
+        }
+
+        .chevron {
+            color: #484F58;
+            font-size: 18px;
+        }
+    </style>
+</head>
+
+<body>
+    <div class="app-bar">
+        <button class="back-btn" onclick="location.href='index.html'">←</button>
+        <span class="app-title">Settings</span>
+    </div>
+
+    <div class="settings-section">
+        <div class="section-title">Appearance</div>
+        <div class="settings-card">
+            <div class="setting-item">
+                <div class="setting-info">
+                    <div class="setting-icon">🌙</div>
+                    <div class="setting-text">
+                        <h3>Theme</h3>
+                        <p>Choose your preferred theme</p>
+                    </div>
+                </div>
+                <div class="selector">
+                    <div class="selector-option">Light</div>
+                    <div class="selector-option active">Dark</div>
+                    <div class="selector-option">System</div>
+                </div>
+            </div>
+        </div>
+
+        <div class="section-title">Input</div>
+        <div class="settings-card">
+            <div class="setting-item">
+                <div class="setting-info">
+                    <div class="setting-icon">👆</div>
+                    <div class="setting-text">
+                        <h3>Trackpad Mode</h3>
+                        <p>Swipe to move cursor relatively</p>
+                    </div>
+                </div>
+                <div class="toggle active" onclick="this.classList.toggle('active')"></div>
+            </div>
+            <div class="setting-item">
+                <div class="setting-info">
+                    <div class="setting-icon">📳</div>
+                    <div class="setting-text">
+                        <h3>Haptic Feedback</h3>
+                        <p>Vibrate on actions</p>
+                    </div>
+                </div>
+                <div class="toggle active" onclick="this.classList.toggle('active')"></div>
+            </div>
+        </div>
+
+        <div class="section-title">Network</div>
+        <div class="settings-card">
+            <div class="setting-item">
+                <div class="setting-info">
+                    <div class="setting-icon">📊</div>
+                    <div class="setting-text">
+                        <h3>Show Latency</h3>
+                        <p>Display connection quality</p>
+                    </div>
+                </div>
+                <div class="toggle active" onclick="this.classList.toggle('active')"></div>
+            </div>
+            <div class="setting-item">
+                <div class="setting-info">
+                    <div class="setting-icon">🔄</div>
+                    <div class="setting-text">
+                        <h3>Auto-Connect</h3>
+                        <p>Reconnect to last device on launch</p>
+                    </div>
+                </div>
+                <div class="toggle" onclick="this.classList.toggle('active')"></div>
+            </div>
+            <div class="setting-item">
+                <div class="setting-info">
+                    <div class="setting-icon">🎬</div>
+                    <div class="setting-text">
+                        <h3>Target FPS</h3>
+                        <p>Balance quality vs battery</p>
+                    </div>
+                </div>
+                <div class="selector">
+                    <div class="selector-option">30</div>
+                    <div class="selector-option active">60</div>
+                </div>
+            </div>
+        </div>
+
+        <div class="section-title">About</div>
+        <div class="settings-card">
+            <div class="setting-item">
+                <div class="setting-info">
+                    <div class="setting-icon">ℹ️</div>
+                    <div class="setting-text">
+                        <h3>Version</h3>
+                        <p>1.0.0</p>
+                    </div>
+                </div>
+                <span class="chevron">›</span>
+            </div>
+            <div class="setting-item">
+                <div class="setting-info">
+                    <div class="setting-icon">📄</div>
+                    <div class="setting-text">
+                        <h3>Open Source Licenses</h3>
+                        <p>View third-party libraries</p>
+                    </div>
+                </div>
+                <span class="chevron">›</span>
+            </div>
+        </div>
+    </div>
+</body>
+
+</html>

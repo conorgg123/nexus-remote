@@ -1,0 +1,755 @@
+//! Input injection module
+//!
+//! Handles mouse and keyboard input injection (Tasks 048-049):
+//! - Mouse movement, clicks, scrolling
+//! - Keyboard key presses
+//! - Clipboard sync (Task 053)
+
+use anyhow::{Result, Context};
+use serde::{Serialize, Deserialize};
+use tracing::{debug, warn};
+
+/// Input event types
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum InputEvent {
+    // Mouse events (Task 048)
+    MouseMove { x: i32, y: i32, relative: bool },
+    MouseDown { button: MouseButton },
+    MouseUp { button: MouseButton },
+    MouseScroll { delta_x: i32, delta_y: i32 },
+    
+    // Keyboard events (Task 049)
+    KeyDown { key: KeyCode, modifiers: Modifiers },
+    KeyUp { key: KeyCode, modifiers: Modifiers },
+    KeyPress { key: KeyCode, modifiers: Modifiers }, // Down + Up
+    
+    // Text input
+    TypeText { text: String },
+    
+    // Clipboard (Task 053)
+    ClipboardSet { text: String },
+    ClipboardGet,
+}
+
+/// Mouse button types
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum MouseButton {
+    Left,
+    Right,
+    Middle,
+    X1,
+    X2,
+}
+
+/// Keyboard modifiers
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct Modifiers {
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub meta: bool, // Windows key / Command key
+}
+
+impl Modifiers {
+    pub fn none() -> Self {
+        Self::default()
+    }
+    
+    pub fn ctrl() -> Self {
+        Self { ctrl: true, ..Default::default() }
+    }
+    
+    pub fn alt() -> Self {
+        Self { alt: true, ..Default::default() }
+    }
+    
+    pub fn shift() -> Self {
+        Self { shift: true, ..Default::default() }
+    }
+}
+
+/// Key codes (virtual key codes)
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[repr(u8)]
+pub enum KeyCode {
+    // Letters
+    A, B, C, D, E, F, G, H, I, J, K, L, M,
+    N, O, P, Q, R, S, T, U, V, W, X, Y, Z,
+    
+    // Numbers
+    Num0, Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9,
+    
+    // Function keys
+    F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12,
+    
+    // Special keys
+    Escape, Tab, CapsLock, Space, Backspace, Enter, Delete, Insert,
+    Home, End, PageUp, PageDown,
+    
+    // Arrow keys
+    Up, Down, Left, Right,
+    
+    // Modifiers
+    LeftShift, RightShift, LeftCtrl, RightCtrl,
+    LeftAlt, RightAlt, LeftMeta, RightMeta,
+    
+    // Punctuation
+    Minus, Equals, LeftBracket, RightBracket, Backslash,
+    Semicolon, Quote, Grave, Comma, Period, Slash,
+    
+    // Numpad
+    NumLock, Numpad0, Numpad1, Numpad2, Numpad3, Numpad4,
+    Numpad5, Numpad6, Numpad7, Numpad8, Numpad9,
+    NumpadAdd, NumpadSubtract, NumpadMultiply, NumpadDivide,
+    NumpadEnter, NumpadDecimal,
+    
+    // Media
+    VolumeUp, VolumeDown, VolumeMute,
+    MediaPlayPause, MediaStop, MediaNext, MediaPrev,
+    
+    // Other
+    PrintScreen, ScrollLock, Pause,
+}
+
+/// Input handler for injecting inputs
+pub struct InputHandler {
+    #[cfg(target_os = "windows")]
+    last_mouse_pos: (i32, i32),
+}
+
+impl InputHandler {
+    /// Create a new input handler
+    pub fn new() -> Result<Self> {
+        Ok(Self {
+            #[cfg(target_os = "windows")]
+            last_mouse_pos: (0, 0),
+        })
+    }
+
+    /// Process an input event
+    pub fn process(&mut self, event: InputEvent) -> Result<Option<String>> {
+        match event {
+            // Mouse events
+            InputEvent::MouseMove { x, y, relative } => {
+                self.mouse_move(x, y, relative)?;
+            }
+            InputEvent::MouseDown { button } => {
+                self.mouse_down(button)?;
+            }
+            InputEvent::MouseUp { button } => {
+                self.mouse_up(button)?;
+            }
+            InputEvent::MouseScroll { delta_x, delta_y } => {
+                self.mouse_scroll(delta_x, delta_y)?;
+            }
+            
+            // Keyboard events
+            InputEvent::KeyDown { key, modifiers } => {
+                self.key_down(key, modifiers)?;
+            }
+            InputEvent::KeyUp { key, modifiers } => {
+                self.key_up(key, modifiers)?;
+            }
+            InputEvent::KeyPress { key, modifiers } => {
+                self.key_down(key, modifiers)?;
+                self.key_up(key, modifiers)?;
+            }
+            InputEvent::TypeText { text } => {
+                self.type_text(&text)?;
+            }
+            
+            // Clipboard
+            InputEvent::ClipboardSet { text } => {
+                self.clipboard_set(&text)?;
+            }
+            InputEvent::ClipboardGet => {
+                return Ok(Some(self.clipboard_get()?));
+            }
+        }
+        
+        Ok(None)
+    }
+
+    /// Process JSON input event from mobile WebRTC data channel
+    pub fn process_json(&mut self, json: &str) -> Result<Option<String>> {
+        let value: serde_json::Value = serde_json::from_str(json)
+            .context("Invalid input JSON")?;
+        let event_type = value["type"].as_str().unwrap_or("");
+
+        match event_type {
+            "mouse_move" => self.process(InputEvent::MouseMove {
+                x: value["x"].as_i64().unwrap_or(0) as i32,
+                y: value["y"].as_i64().unwrap_or(0) as i32,
+                relative: value["relative"].as_bool().unwrap_or(false),
+            }),
+            "mouse_down" => self.process(InputEvent::MouseDown {
+                button: parse_mouse_button(value["button"].as_str().unwrap_or("left")),
+            }),
+            "mouse_up" => self.process(InputEvent::MouseUp {
+                button: parse_mouse_button(value["button"].as_str().unwrap_or("left")),
+            }),
+            "mouse_scroll" => self.process(InputEvent::MouseScroll {
+                delta_x: value["delta_x"].as_i64().unwrap_or(0) as i32,
+                delta_y: value["delta_y"].as_i64().unwrap_or(0) as i32,
+            }),
+            "key_down" => self.process(InputEvent::KeyDown {
+                key: parse_key_code(value["key"].as_str().unwrap_or("")),
+                modifiers: parse_modifiers(&value["modifiers"]),
+            }),
+            "key_up" => self.process(InputEvent::KeyUp {
+                key: parse_key_code(value["key"].as_str().unwrap_or("")),
+                modifiers: parse_modifiers(&value["modifiers"]),
+            }),
+            "type_text" => self.process(InputEvent::TypeText {
+                text: value["text"].as_str().unwrap_or("").to_string(),
+            }),
+            _ => Ok(None),
+        }
+    }
+
+    /// Move mouse cursor (Task 048)
+    #[cfg(target_os = "windows")]
+    fn mouse_move(&mut self, x: i32, y: i32, relative: bool) -> Result<()> {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEINPUT,
+            MOUSEEVENTF_MOVE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_VIRTUALDESK,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+        };
+        
+        let (abs_x, abs_y) = if relative {
+            (self.last_mouse_pos.0 + x, self.last_mouse_pos.1 + y)
+        } else {
+            (x, y)
+        };
+        
+        self.last_mouse_pos = (abs_x, abs_y);
+        
+        unsafe {
+            let screen_width = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+            let screen_height = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+            
+            // Convert to normalized coordinates (0-65535)
+            let norm_x = (abs_x as f64 / screen_width as f64 * 65535.0) as i32;
+            let norm_y = (abs_y as f64 / screen_height as f64 * 65535.0) as i32;
+            
+            let mut input = INPUT {
+                r#type: INPUT_MOUSE,
+                Anonymous: INPUT_0 {
+                    mi: MOUSEINPUT {
+                        dx: norm_x,
+                        dy: norm_y,
+                        mouseData: 0,
+                        dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+                        time: 0,
+                        dwExtraInfo: 0,
+                    }
+                },
+            };
+            
+            SendInput(&[input], std::mem::size_of::<INPUT>() as i32);
+        }
+        
+        debug!("Mouse move: ({}, {})", abs_x, abs_y);
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn mouse_move(&mut self, x: i32, y: i32, _relative: bool) -> Result<()> {
+        debug!("Mouse move: ({}, {}) [stub]", x, y);
+        Ok(())
+    }
+
+    /// Mouse button down
+    #[cfg(target_os = "windows")]
+    fn mouse_down(&mut self, button: MouseButton) -> Result<()> {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEINPUT,
+            MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_MIDDLEDOWN,
+            MOUSEEVENTF_XDOWN,
+        };
+        
+        let (flags, data) = match button {
+            MouseButton::Left => (MOUSEEVENTF_LEFTDOWN, 0),
+            MouseButton::Right => (MOUSEEVENTF_RIGHTDOWN, 0),
+            MouseButton::Middle => (MOUSEEVENTF_MIDDLEDOWN, 0),
+            MouseButton::X1 => (MOUSEEVENTF_XDOWN, 1),
+            MouseButton::X2 => (MOUSEEVENTF_XDOWN, 2),
+        };
+        
+        unsafe {
+            let input = INPUT {
+                r#type: INPUT_MOUSE,
+                Anonymous: INPUT_0 {
+                    mi: MOUSEINPUT {
+                        dx: 0,
+                        dy: 0,
+                        mouseData: data,
+                        dwFlags: flags,
+                        time: 0,
+                        dwExtraInfo: 0,
+                    }
+                },
+            };
+            
+            SendInput(&[input], std::mem::size_of::<INPUT>() as i32);
+        }
+        
+        debug!("Mouse down: {:?}", button);
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn mouse_down(&mut self, button: MouseButton) -> Result<()> {
+        debug!("Mouse down: {:?} [stub]", button);
+        Ok(())
+    }
+
+    /// Mouse button up
+    #[cfg(target_os = "windows")]
+    fn mouse_up(&mut self, button: MouseButton) -> Result<()> {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEINPUT,
+            MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_MIDDLEUP,
+            MOUSEEVENTF_XUP,
+        };
+        
+        let (flags, data) = match button {
+            MouseButton::Left => (MOUSEEVENTF_LEFTUP, 0),
+            MouseButton::Right => (MOUSEEVENTF_RIGHTUP, 0),
+            MouseButton::Middle => (MOUSEEVENTF_MIDDLEUP, 0),
+            MouseButton::X1 => (MOUSEEVENTF_XUP, 1),
+            MouseButton::X2 => (MOUSEEVENTF_XUP, 2),
+        };
+        
+        unsafe {
+            let input = INPUT {
+                r#type: INPUT_MOUSE,
+                Anonymous: INPUT_0 {
+                    mi: MOUSEINPUT {
+                        dx: 0,
+                        dy: 0,
+                        mouseData: data,
+                        dwFlags: flags,
+                        time: 0,
+                        dwExtraInfo: 0,
+                    }
+                },
+            };
+            
+            SendInput(&[input], std::mem::size_of::<INPUT>() as i32);
+        }
+        
+        debug!("Mouse up: {:?}", button);
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn mouse_up(&mut self, button: MouseButton) -> Result<()> {
+        debug!("Mouse up: {:?} [stub]", button);
+        Ok(())
+    }
+
+    /// Mouse scroll
+    #[cfg(target_os = "windows")]
+    fn mouse_scroll(&mut self, delta_x: i32, delta_y: i32) -> Result<()> {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEINPUT,
+            MOUSEEVENTF_WHEEL, MOUSEEVENTF_HWHEEL,
+        };
+        
+        // Vertical scroll
+        if delta_y != 0 {
+            unsafe {
+                let input = INPUT {
+                    r#type: INPUT_MOUSE,
+                    Anonymous: INPUT_0 {
+                        mi: MOUSEINPUT {
+                            dx: 0,
+                            dy: 0,
+                            mouseData: (delta_y * 120) as u32, // WHEEL_DELTA = 120
+                            dwFlags: MOUSEEVENTF_WHEEL,
+                            time: 0,
+                            dwExtraInfo: 0,
+                        }
+                    },
+                };
+                
+                SendInput(&[input], std::mem::size_of::<INPUT>() as i32);
+            }
+        }
+        
+        // Horizontal scroll
+        if delta_x != 0 {
+            unsafe {
+                let input = INPUT {
+                    r#type: INPUT_MOUSE,
+                    Anonymous: INPUT_0 {
+                        mi: MOUSEINPUT {
+                            dx: 0,
+                            dy: 0,
+                            mouseData: (delta_x * 120) as u32,
+                            dwFlags: MOUSEEVENTF_HWHEEL,
+                            time: 0,
+                            dwExtraInfo: 0,
+                        }
+                    },
+                };
+                
+                SendInput(&[input], std::mem::size_of::<INPUT>() as i32);
+            }
+        }
+        
+        debug!("Mouse scroll: ({}, {})", delta_x, delta_y);
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn mouse_scroll(&mut self, delta_x: i32, delta_y: i32) -> Result<()> {
+        debug!("Mouse scroll: ({}, {}) [stub]", delta_x, delta_y);
+        Ok(())
+    }
+
+    /// Key down (Task 049)
+    #[cfg(target_os = "windows")]
+    fn key_down(&mut self, key: KeyCode, modifiers: Modifiers) -> Result<()> {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
+            KEYEVENTF_EXTENDEDKEY,
+        };
+        
+        // Send modifier keys first
+        let mut inputs = Vec::new();
+        
+        if modifiers.ctrl {
+            inputs.push(self.create_key_input(0x11, false)); // VK_CONTROL
+        }
+        if modifiers.alt {
+            inputs.push(self.create_key_input(0x12, false)); // VK_MENU
+        }
+        if modifiers.shift {
+            inputs.push(self.create_key_input(0x10, false)); // VK_SHIFT
+        }
+        if modifiers.meta {
+            inputs.push(self.create_key_input(0x5B, false)); // VK_LWIN
+        }
+        
+        // Send the main key
+        inputs.push(self.create_key_input(self.key_to_vk(key), false));
+        
+        unsafe {
+            SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+        }
+        
+        debug!("Key down: {:?} {:?}", key, modifiers);
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn key_down(&mut self, key: KeyCode, modifiers: Modifiers) -> Result<()> {
+        debug!("Key down: {:?} {:?} [stub]", key, modifiers);
+        Ok(())
+    }
+
+    /// Key up
+    #[cfg(target_os = "windows")]
+    fn key_up(&mut self, key: KeyCode, modifiers: Modifiers) -> Result<()> {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT};
+        
+        let mut inputs = Vec::new();
+        
+        // Release the main key first
+        inputs.push(self.create_key_input(self.key_to_vk(key), true));
+        
+        // Then release modifiers
+        if modifiers.meta {
+            inputs.push(self.create_key_input(0x5B, true));
+        }
+        if modifiers.shift {
+            inputs.push(self.create_key_input(0x10, true));
+        }
+        if modifiers.alt {
+            inputs.push(self.create_key_input(0x12, true));
+        }
+        if modifiers.ctrl {
+            inputs.push(self.create_key_input(0x11, true));
+        }
+        
+        unsafe {
+            SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+        }
+        
+        debug!("Key up: {:?} {:?}", key, modifiers);
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn key_up(&mut self, key: KeyCode, modifiers: Modifiers) -> Result<()> {
+        debug!("Key up: {:?} {:?} [stub]", key, modifiers);
+        Ok(())
+    }
+
+    /// Type text (simulates typing)
+    fn type_text(&mut self, text: &str) -> Result<()> {
+        for c in text.chars() {
+            self.type_char(c)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "windows")]
+    fn type_char(&mut self, c: char) -> Result<()> {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
+            KEYEVENTF_UNICODE, KEYEVENTF_KEYUP,
+        };
+        
+        unsafe {
+            let inputs = [
+                INPUT {
+                    r#type: INPUT_KEYBOARD,
+                    Anonymous: INPUT_0 {
+                        ki: KEYBDINPUT {
+                            wVk: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY(0),
+                            wScan: c as u16,
+                            dwFlags: KEYEVENTF_UNICODE,
+                            time: 0,
+                            dwExtraInfo: 0,
+                        }
+                    },
+                },
+                INPUT {
+                    r#type: INPUT_KEYBOARD,
+                    Anonymous: INPUT_0 {
+                        ki: KEYBDINPUT {
+                            wVk: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY(0),
+                            wScan: c as u16,
+                            dwFlags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
+                            time: 0,
+                            dwExtraInfo: 0,
+                        }
+                    },
+                },
+            ];
+            
+            SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+        }
+        
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn type_char(&mut self, c: char) -> Result<()> {
+        debug!("Type char: {} [stub]", c);
+        Ok(())
+    }
+
+    /// Set clipboard content (Task 053)
+    #[cfg(target_os = "windows")]
+    fn clipboard_set(&self, text: &str) -> Result<()> {
+        use windows::Win32::System::DataExchange::{
+            OpenClipboard, CloseClipboard, EmptyClipboard, SetClipboardData,
+        };
+        use windows::Win32::System::Memory::{
+            GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE,
+        };
+        use windows::Win32::Foundation::HANDLE;
+        
+        let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+        let size = wide.len() * 2;
+        
+        unsafe {
+            OpenClipboard(None)?;
+            EmptyClipboard()?;
+            
+            let hmem = GlobalAlloc(GMEM_MOVEABLE, size)?;
+            let ptr = GlobalLock(hmem);
+            std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr as *mut u16, wide.len());
+            GlobalUnlock(hmem)?;
+            
+            SetClipboardData(13, HANDLE(hmem.0 as isize))?; // CF_UNICODETEXT = 13
+            CloseClipboard()?;
+        }
+        
+        debug!("Clipboard set: {} chars", text.len());
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn clipboard_set(&self, text: &str) -> Result<()> {
+        debug!("Clipboard set: {} chars [stub]", text.len());
+        Ok(())
+    }
+
+    /// Get clipboard content
+    #[cfg(target_os = "windows")]
+    fn clipboard_get(&self) -> Result<String> {
+        use windows::Win32::System::DataExchange::{
+            OpenClipboard, CloseClipboard, GetClipboardData, IsClipboardFormatAvailable,
+        };
+        use windows::Win32::System::Memory::GlobalLock;
+        
+        unsafe {
+            if IsClipboardFormatAvailable(13).is_err() { // CF_UNICODETEXT
+                return Ok(String::new());
+            }
+            
+            OpenClipboard(None)?;
+            
+            let handle = GetClipboardData(13)?;
+            let hglobal = windows::Win32::Foundation::HGLOBAL(handle.0 as *mut std::ffi::c_void);
+            let ptr = GlobalLock(hglobal);
+            
+            let mut len = 0;
+            let p = ptr as *const u16;
+            while *p.add(len) != 0 {
+                len += 1;
+            }
+            
+            let slice = std::slice::from_raw_parts(p, len);
+            let text = String::from_utf16_lossy(slice);
+            
+            CloseClipboard()?;
+            
+            debug!("Clipboard get: {} chars", text.len());
+            Ok(text)
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn clipboard_get(&self) -> Result<String> {
+        debug!("Clipboard get [stub]");
+        Ok(String::new())
+    }
+
+    /// Helper to create keyboard input
+    #[cfg(target_os = "windows")]
+    fn create_key_input(&self, vk: u16, key_up: bool) -> windows::Win32::UI::Input::KeyboardAndMouse::INPUT {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY,
+        };
+        
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(vk),
+                    wScan: 0,
+                    dwFlags: if key_up { KEYEVENTF_KEYUP } else { windows::Win32::UI::Input::KeyboardAndMouse::KEYBD_EVENT_FLAGS(0) },
+                    time: 0,
+                    dwExtraInfo: 0,
+                }
+            },
+        }
+    }
+
+    /// Convert KeyCode to Windows virtual key code
+    #[cfg(target_os = "windows")]
+    fn key_to_vk(&self, key: KeyCode) -> u16 {
+        match key {
+            KeyCode::A => 0x41, KeyCode::B => 0x42, KeyCode::C => 0x43, KeyCode::D => 0x44,
+            KeyCode::E => 0x45, KeyCode::F => 0x46, KeyCode::G => 0x47, KeyCode::H => 0x48,
+            KeyCode::I => 0x49, KeyCode::J => 0x4A, KeyCode::K => 0x4B, KeyCode::L => 0x4C,
+            KeyCode::M => 0x4D, KeyCode::N => 0x4E, KeyCode::O => 0x4F, KeyCode::P => 0x50,
+            KeyCode::Q => 0x51, KeyCode::R => 0x52, KeyCode::S => 0x53, KeyCode::T => 0x54,
+            KeyCode::U => 0x55, KeyCode::V => 0x56, KeyCode::W => 0x57, KeyCode::X => 0x58,
+            KeyCode::Y => 0x59, KeyCode::Z => 0x5A,
+            
+            KeyCode::Num0 => 0x30, KeyCode::Num1 => 0x31, KeyCode::Num2 => 0x32,
+            KeyCode::Num3 => 0x33, KeyCode::Num4 => 0x34, KeyCode::Num5 => 0x35,
+            KeyCode::Num6 => 0x36, KeyCode::Num7 => 0x37, KeyCode::Num8 => 0x38,
+            KeyCode::Num9 => 0x39,
+            
+            KeyCode::F1 => 0x70, KeyCode::F2 => 0x71, KeyCode::F3 => 0x72, KeyCode::F4 => 0x73,
+            KeyCode::F5 => 0x74, KeyCode::F6 => 0x75, KeyCode::F7 => 0x76, KeyCode::F8 => 0x77,
+            KeyCode::F9 => 0x78, KeyCode::F10 => 0x79, KeyCode::F11 => 0x7A, KeyCode::F12 => 0x7B,
+            
+            KeyCode::Escape => 0x1B, KeyCode::Tab => 0x09, KeyCode::CapsLock => 0x14,
+            KeyCode::Space => 0x20, KeyCode::Backspace => 0x08, KeyCode::Enter => 0x0D,
+            KeyCode::Delete => 0x2E, KeyCode::Insert => 0x2D,
+            KeyCode::Home => 0x24, KeyCode::End => 0x23,
+            KeyCode::PageUp => 0x21, KeyCode::PageDown => 0x22,
+            
+            KeyCode::Up => 0x26, KeyCode::Down => 0x28, KeyCode::Left => 0x25, KeyCode::Right => 0x27,
+            
+            KeyCode::LeftShift => 0xA0, KeyCode::RightShift => 0xA1,
+            KeyCode::LeftCtrl => 0xA2, KeyCode::RightCtrl => 0xA3,
+            KeyCode::LeftAlt => 0xA4, KeyCode::RightAlt => 0xA5,
+            KeyCode::LeftMeta => 0x5B, KeyCode::RightMeta => 0x5C,
+            
+            _ => 0x00,
+        }
+    }
+}
+
+fn parse_mouse_button(value: &str) -> MouseButton {
+    match value.to_lowercase().as_str() {
+        "right" => MouseButton::Right,
+        "middle" => MouseButton::Middle,
+        "x1" => MouseButton::X1,
+        "x2" => MouseButton::X2,
+        _ => MouseButton::Left,
+    }
+}
+
+fn parse_modifiers(value: &serde_json::Value) -> Modifiers {
+    Modifiers {
+        ctrl: value["ctrl"].as_bool().unwrap_or(false),
+        alt: value["alt"].as_bool().unwrap_or(false),
+        shift: value["shift"].as_bool().unwrap_or(false),
+        meta: value["meta"].as_bool().unwrap_or(false),
+    }
+}
+
+fn parse_key_code(value: &str) -> KeyCode {
+    match value.to_uppercase().as_str() {
+        "A" => KeyCode::A, "B" => KeyCode::B, "C" => KeyCode::C, "D" => KeyCode::D,
+        "E" => KeyCode::E, "F" => KeyCode::F, "G" => KeyCode::G, "H" => KeyCode::H,
+        "I" => KeyCode::I, "J" => KeyCode::J, "K" => KeyCode::K, "L" => KeyCode::L,
+        "M" => KeyCode::M, "N" => KeyCode::N, "O" => KeyCode::O, "P" => KeyCode::P,
+        "Q" => KeyCode::Q, "R" => KeyCode::R, "S" => KeyCode::S, "T" => KeyCode::T,
+        "U" => KeyCode::U, "V" => KeyCode::V, "W" => KeyCode::W, "X" => KeyCode::X,
+        "Y" => KeyCode::Y, "Z" => KeyCode::Z,
+        "0" => KeyCode::Num0, "1" => KeyCode::Num1, "2" => KeyCode::Num2,
+        "3" => KeyCode::Num3, "4" => KeyCode::Num4, "5" => KeyCode::Num5,
+        "6" => KeyCode::Num6, "7" => KeyCode::Num7, "8" => KeyCode::Num8, "9" => KeyCode::Num9,
+        "ESC" | "ESCAPE" => KeyCode::Escape,
+        "TAB" => KeyCode::Tab,
+        "ENTER" => KeyCode::Enter,
+        "BACKSPACE" => KeyCode::Backspace,
+        "DELETE" => KeyCode::Delete,
+        "HOME" => KeyCode::Home,
+        "END" => KeyCode::End,
+        "PAGEUP" => KeyCode::PageUp,
+        "PAGEDOWN" => KeyCode::PageDown,
+        "UP" | "ARROWUP" => KeyCode::Up,
+        "DOWN" | "ARROWDOWN" => KeyCode::Down,
+        "LEFT" | "ARROWLEFT" => KeyCode::Left,
+        "RIGHT" | "ARROWRIGHT" => KeyCode::Right,
+        "F1" => KeyCode::F1, "F2" => KeyCode::F2, "F3" => KeyCode::F3, "F4" => KeyCode::F4,
+        "F5" => KeyCode::F5, "F6" => KeyCode::F6, "F7" => KeyCode::F7, "F8" => KeyCode::F8,
+        "F9" => KeyCode::F9, "F10" => KeyCode::F10, "F11" => KeyCode::F11, "F12" => KeyCode::F12,
+        "SPACE" => KeyCode::Space,
+        _ => KeyCode::Space,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_modifiers() {
+        let mods = Modifiers::ctrl();
+        assert!(mods.ctrl);
+        assert!(!mods.alt);
+    }
+
+    #[test]
+    fn test_input_event_serialization() {
+        let event = InputEvent::MouseMove { x: 100, y: 200, relative: false };
+        let json = serde_json::to_string(&event).unwrap();
+        assert!(json.contains("MouseMove"));
+    }
+}

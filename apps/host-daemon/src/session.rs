@@ -1,0 +1,382 @@
+//! Session orchestrator — signaling, WebRTC (host as answerer), capture, input
+
+use anyhow::{Context, Result};
+use bytes::Bytes;
+use futures_util::{SinkExt, StreamExt};
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use tokio::sync::{Mutex, RwLock};
+use tokio_tungstenite::{connect_async, tungstenite::Message};
+use tracing::{debug, error, info, warn};
+use url::Url;
+
+use webrtc::api::interceptor_registry::register_default_interceptors;
+use webrtc::api::media_engine::MediaEngine;
+use webrtc::api::APIBuilder;
+use webrtc::data_channel::data_channel_init::RTCDataChannelInit;
+use webrtc::data_channel::data_channel_message::DataChannelMessage;
+use webrtc::ice_transport::ice_candidate::{RTCIceCandidate, RTCIceCandidateInit};
+use webrtc::ice_transport::ice_server::RTCIceServer;
+use webrtc::interceptor::registry::Registry;
+use webrtc::peer_connection::configuration::RTCConfiguration;
+use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState;
+use webrtc::peer_connection::sdp::sdp_type::RTCSdpType;
+use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
+use webrtc::peer_connection::RTCPeerConnection;
+
+use crate::capture::{CaptureConfig, CapturedFrame, ScreenCapturer};
+use crate::config::Config;
+use crate::dashboard::DashboardState;
+use crate::input::InputHandler;
+use crate::security::SecurityContext;
+
+const SIGNALING_PATH: &str = "/api/v1/signaling";
+
+#[derive(Debug, Deserialize)]
+struct SignalingMessage {
+    #[serde(rename = "type")]
+    msg_type: String,
+    from: Option<String>,
+    to: Option<String>,
+    payload: serde_json::Value,
+}
+
+#[derive(Debug, Serialize)]
+struct OutgoingSignaling {
+    #[serde(rename = "type")]
+    msg_type: String,
+    to: String,
+    payload: serde_json::Value,
+}
+
+struct ActiveSession {
+    peer_id: String,
+    pc: Arc<RTCPeerConnection>,
+}
+
+pub async fn run_session_loop(
+    config: Config,
+    _security: Arc<SecurityContext>,
+    capture_config: CaptureConfig,
+    input: Arc<Mutex<InputHandler>>,
+    dashboard: Option<Arc<RwLock<DashboardState>>>,
+) -> Result<()> {
+    let device_id = _security.device_id().to_string();
+    let base = config.rendezvous_server.trim_end_matches('/');
+    let ws_base = base
+        .replacen("https://", "wss://", 1)
+        .replacen("http://", "ws://", 1);
+    let signaling_url = format!("{ws_base}{SIGNALING_PATH}/{device_id}");
+
+    info!("Connecting signaling WebSocket: {signaling_url}");
+    let (ws_stream, _) = connect_async(&signaling_url)
+        .await
+        .context("Failed to connect signaling WebSocket")?;
+    if let Some(dash) = &dashboard {
+        let mut d = dash.write().await;
+        d.signaling_connected = true;
+        d.push_log("info", "Signaling WebSocket connected");
+    }
+    let (write, mut read) = ws_stream.split();
+    let write = Arc::new(Mutex::new(write));
+    let active: Arc<Mutex<Option<ActiveSession>>> = Arc::new(Mutex::new(None));
+
+    while let Some(msg) = read.next().await {
+        let msg = msg.context("Signaling WebSocket error")?;
+        if !msg.is_text() {
+            continue;
+        }
+
+        let text = msg.to_text().context("Invalid signaling text")?;
+        let parsed: SignalingMessage = match serde_json::from_str(text) {
+            Ok(v) => v,
+            Err(e) => {
+                warn!("Ignoring invalid signaling JSON: {e}");
+                continue;
+            }
+        };
+
+        match parsed.msg_type.as_str() {
+            "offer" => {
+                let peer_id = parsed.from.clone().unwrap_or_default();
+                info!("WebRTC offer from {}", short_id(&peer_id));
+
+                match start_session(
+                    &parsed.payload,
+                    &peer_id,
+                    write.clone(),
+                    capture_config.clone(),
+                    input.clone(),
+                    dashboard.clone(),
+                )
+                .await
+                {
+                    Ok(session) => {
+                        *active.lock().await = Some(session);
+                    }
+                    Err(e) => error!("Failed to start session: {e:#}"),
+                }
+            }
+            "ice-candidate" => {
+                let session = active.lock().await;
+                if let Some(s) = session.as_ref() {
+                    if let Ok(init) = parse_ice_candidate(&parsed.payload) {
+                        let _ = s.pc.add_ice_candidate(init).await;
+                    }
+                }
+            }
+            other => debug!("Signaling ignored: {other}"),
+        }
+    }
+
+    Ok(())
+}
+
+async fn start_session(
+    offer_payload: &serde_json::Value,
+    peer_id: &str,
+    write: Arc<Mutex<futures_util::stream::SplitSink<tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>, Message>>>,
+    capture_config: CaptureConfig,
+    input: Arc<Mutex<InputHandler>>,
+    dashboard: Option<Arc<RwLock<DashboardState>>>,
+) -> Result<ActiveSession> {
+    let sdp = offer_payload["sdp"]
+        .as_str()
+        .context("Missing SDP in offer")?
+        .to_string();
+
+    let offer = RTCSessionDescription::offer(sdp)?;
+
+    let mut media_engine = MediaEngine::default();
+    media_engine.register_default_codecs()?;
+    let mut registry = Registry::new();
+    registry = register_default_interceptors(registry, &mut media_engine)?;
+    let api = APIBuilder::new()
+        .with_media_engine(media_engine)
+        .with_interceptor_registry(registry)
+        .build();
+
+    let pc = Arc::new(
+        api.new_peer_connection(RTCConfiguration {
+            ice_servers: vec![RTCIceServer {
+                urls: vec!["stun:stun.l.google.com:19302".to_string()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .await?,
+    );
+
+    let peer_id_owned = peer_id.to_string();
+    let write_for_ice = write.clone();
+    pc.on_ice_candidate(Box::new(move |candidate: Option<RTCIceCandidate>| {
+        let write = write_for_ice.clone();
+        let peer_id = peer_id_owned.clone();
+        Box::pin(async move {
+            if let Some(c) = candidate {
+                if let Ok(json) = c.to_json() {
+                    let out = OutgoingSignaling {
+                        msg_type: "ice-candidate".to_string(),
+                        to: peer_id,
+                        payload: serde_json::to_value(json).unwrap_or_default(),
+                    };
+                    if let Ok(text) = serde_json::to_string(&out) {
+                        let mut w = write.lock().await;
+                        let _ = w.send(Message::Text(text)).await;
+                    }
+                }
+            }
+        })
+    }));
+
+    let input_for_dc = input.clone();
+    pc.on_data_channel(Box::new(move |dc| {
+        let label = dc.label().to_string();
+        let input_for_dc = input_for_dc.clone();
+        Box::pin(async move {
+            if label == "input" || label.is_empty() {
+                dc.on_message(Box::new(move |msg: DataChannelMessage| {
+                    let input_for_dc = input_for_dc.clone();
+                    Box::pin(async move {
+                        if let Ok(text) = String::from_utf8(msg.data.to_vec()) {
+                            let mut handler = input_for_dc.lock().await;
+                            if let Err(e) = handler.process_json(&text) {
+                                warn!("Input failed: {e}");
+                            }
+                        }
+                    })
+                }));
+            }
+        })
+    }));
+
+    pc.set_remote_description(offer).await?;
+    let answer = pc.create_answer(None).await?;
+    pc.set_local_description(answer.clone()).await?;
+
+    let out = OutgoingSignaling {
+        msg_type: "answer".to_string(),
+        to: peer_id.to_string(),
+        payload: serde_json::json!({
+            "type": "answer",
+            "sdp": answer.sdp,
+        }),
+    };
+    {
+        let mut w = write.lock().await;
+        w.send(Message::Text(serde_json::to_string(&out)?)).await?;
+    }
+
+    if let Some(dash) = &dashboard {
+        dash.write().await.record_session_start(peer_id);
+    }
+
+    let dashboard_for_state = dashboard.clone();
+    let peer_id_for_state = peer_id.to_string();
+    pc.on_peer_connection_state_change(Box::new(move |state: RTCPeerConnectionState| {
+        let dash = dashboard_for_state.clone();
+        let peer_id = peer_id_for_state.clone();
+        Box::pin(async move {
+            if matches!(
+                state,
+                RTCPeerConnectionState::Disconnected
+                    | RTCPeerConnectionState::Failed
+                    | RTCPeerConnectionState::Closed
+            ) {
+                if let Some(d) = dash {
+                    d.write().await.record_session_end(&peer_id);
+                }
+            }
+        })
+    }));
+
+    let video_dc = pc
+        .create_data_channel(
+            "nexus-video",
+            Some(RTCDataChannelInit {
+                ordered: Some(true),
+                ..Default::default()
+            }),
+        )
+        .await?;
+
+    let capturer_loop = capture_config;
+    let video_dc_loop = video_dc.clone();
+    let pc_loop = pc.clone();
+    let runtime = tokio::runtime::Handle::current();
+    std::thread::spawn(move || {
+        if let Err(e) = stream_video_loop(capturer_loop, video_dc_loop, pc_loop, runtime) {
+            error!("Video loop ended: {e:#}");
+        }
+    });
+
+    Ok(ActiveSession {
+        peer_id: peer_id.to_string(),
+        pc,
+    })
+}
+
+fn stream_video_loop(
+    capture_config: CaptureConfig,
+    video_dc: Arc<webrtc::data_channel::RTCDataChannel>,
+    pc: Arc<RTCPeerConnection>,
+    runtime: tokio::runtime::Handle,
+) -> Result<()> {
+    let mut capturer = ScreenCapturer::new(capture_config)?;
+    capturer.initialize()?;
+    let fps = capturer.config().target_fps.max(1);
+    let frame_delay = std::time::Duration::from_millis(1000 / fps as u64);
+
+    loop {
+        if !matches!(pc.connection_state(), RTCPeerConnectionState::Connected) {
+            if matches!(
+                pc.connection_state(),
+                RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed
+            ) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            continue;
+        }
+
+        if video_dc.ready_state()
+            != webrtc::data_channel::data_channel_state::RTCDataChannelState::Open
+        {
+            std::thread::sleep(frame_delay);
+            continue;
+        }
+
+        if let Ok(frame) = capturer.capture_frame() {
+            if let Ok(jpeg) = frame_to_jpeg(&frame, 960) {
+                let dc = video_dc.clone();
+                let _ = runtime.block_on(async move { dc.send(&Bytes::from(jpeg)).await });
+            }
+        }
+
+        std::thread::sleep(frame_delay);
+    }
+
+    Ok(())
+}
+
+fn frame_to_jpeg(frame: &CapturedFrame, max_width: u32) -> Result<Vec<u8>> {
+    use jpeg_encoder::{ColorType, Encoder};
+
+    let scale = if frame.width > max_width {
+        max_width as f32 / frame.width as f32
+    } else {
+        1.0
+    };
+    let out_w = ((frame.width as f32) * scale).max(1.0) as u16;
+    let out_h = ((frame.height as f32) * scale).max(1.0) as u16;
+    let rgb = frame.to_rgb();
+    let mut scaled = vec![0u8; out_w as usize * out_h as usize * 3];
+
+    for y in 0..out_h as u32 {
+        for x in 0..out_w as u32 {
+            let src_x = ((x as f32 / scale) as u32).min(frame.width.saturating_sub(1));
+            let src_y = ((y as f32 / scale) as u32).min(frame.height.saturating_sub(1));
+            let src_i = ((src_y * frame.width + src_x) * 3) as usize;
+            let dst_i = ((y * out_w as u32 + x) * 3) as usize;
+            if src_i + 2 < rgb.len() && dst_i + 2 < scaled.len() {
+                scaled[dst_i..dst_i + 3].copy_from_slice(&rgb[src_i..src_i + 3]);
+            }
+        }
+    }
+
+    let mut jpeg = Vec::new();
+    Encoder::new(&mut jpeg, 75).encode(&scaled, out_w, out_h, ColorType::Rgb)?;
+    Ok(jpeg)
+}
+
+fn parse_ice_candidate(payload: &serde_json::Value) -> Result<RTCIceCandidateInit> {
+    Ok(RTCIceCandidateInit {
+        candidate: payload["candidate"].as_str().unwrap_or("").to_string(),
+        sdp_mid: payload["sdpMid"].as_str().map(|s| s.to_string()),
+        sdp_mline_index: payload["sdpMLineIndex"].as_i64().map(|v| v as u16),
+        ..Default::default()
+    })
+}
+
+fn short_id(id: &str) -> String {
+    id.chars().take(8).collect()
+}
+
+pub fn build_signaling_url(rendezvous_base: &str, device_id: &str) -> Result<Url> {
+    let base = rendezvous_base.trim_end_matches('/');
+    let ws_base = base
+        .replacen("https://", "wss://", 1)
+        .replacen("http://", "ws://", 1);
+    Ok(Url::parse(&format!("{ws_base}{SIGNALING_PATH}/{device_id}"))?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_signaling_url() {
+        let url = build_signaling_url("http://127.0.0.1:8080", "abc").unwrap();
+        assert!(url.as_str().contains("/api/v1/signaling/abc"));
+    }
+}

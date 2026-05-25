@@ -1,0 +1,51 @@
+name: nexus_mobile
+description: Nexus Remote mobile client for Android and iOS
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: '>=3.2.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+  # Navigation
+  go_router: ^13.0.0
+
+  # State management
+  flutter_riverpod: ^2.4.0
+
+  # WebRTC
+  flutter_webrtc: ^0.9.47
+
+  # QR scanning
+  mobile_scanner: ^3.5.0
+
+  # Local storage
+  shared_preferences: ^2.2.2
+
+  # Networking
+  dio: ^5.4.0
+  web_socket_channel: ^2.4.0
+
+  # Utilities
+  uuid: ^4.2.1
+
+  # Biometrics (Face ID / Touch ID / fingerprint)
+  local_auth: ^2.1.8
+
+  # Icons
+  cupertino_icons: ^1.0.6
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^3.0.1
+
+flutter:
+  uses-material-design: true
+
+  assets:
+    - assets/images/
+    - assets/icons/

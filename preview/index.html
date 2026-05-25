@@ -1,0 +1,485 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Nexus Remote - Preview</title>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        
+        body {
+            font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+            background: #0D1117;
+            color: #E6EDF3;
+            min-height: 100vh;
+        }
+        
+        /* App Bar */
+        .app-bar {
+            background: #161B22;
+            padding: 16px 24px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            border-bottom: 1px solid #30363D;
+        }
+        
+        .app-title {
+            font-size: 20px;
+            font-weight: 600;
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+        
+        .app-title::before {
+            content: '';
+            width: 32px;
+            height: 32px;
+            background: linear-gradient(135deg, #00D9FF, #0066FF);
+            border-radius: 8px;
+        }
+        
+        .header-actions {
+            display: flex;
+            gap: 12px;
+        }
+        
+        .icon-btn {
+            width: 40px;
+            height: 40px;
+            border-radius: 8px;
+            border: 1px solid #30363D;
+            background: transparent;
+            color: #8B949E;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 18px;
+            transition: all 0.2s;
+        }
+        
+        .icon-btn:hover {
+            background: #21262D;
+            color: #E6EDF3;
+        }
+        
+        /* Search Bar */
+        .search-container {
+            padding: 16px 24px;
+        }
+        
+        .search-bar {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            background: #161B22;
+            border: 1px solid #30363D;
+            border-radius: 12px;
+            padding: 12px 16px;
+        }
+        
+        .search-bar input {
+            flex: 1;
+            background: none;
+            border: none;
+            outline: none;
+            color: #E6EDF3;
+            font-size: 14px;
+        }
+        
+        .search-bar input::placeholder {
+            color: #484F58;
+        }
+        
+        /* Device Grid */
+        .device-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+            gap: 16px;
+            padding: 0 24px 24px;
+        }
+        
+        .device-card {
+            background: #161B22;
+            border: 1px solid #30363D;
+            border-radius: 16px;
+            padding: 20px;
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+        
+        .device-card:hover {
+            border-color: #00D9FF;
+            transform: translateY(-2px);
+        }
+        
+        .device-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+            margin-bottom: 16px;
+        }
+        
+        .device-icon {
+            width: 48px;
+            height: 48px;
+            background: linear-gradient(135deg, #21262D, #30363D);
+            border-radius: 12px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 24px;
+        }
+        
+        .status-badge {
+            padding: 4px 12px;
+            border-radius: 20px;
+            font-size: 12px;
+            font-weight: 500;
+        }
+        
+        .status-online {
+            background: rgba(35, 134, 54, 0.2);
+            color: #3FB950;
+        }
+        
+        .status-offline {
+            background: rgba(110, 118, 129, 0.2);
+            color: #8B949E;
+        }
+        
+        .device-name {
+            font-size: 18px;
+            font-weight: 600;
+            margin-bottom: 4px;
+        }
+        
+        .device-info {
+            color: #8B949E;
+            font-size: 14px;
+        }
+        
+        .device-actions {
+            display: flex;
+            gap: 8px;
+            margin-top: 16px;
+        }
+        
+        .btn {
+            flex: 1;
+            padding: 10px 16px;
+            border-radius: 8px;
+            font-size: 14px;
+            font-weight: 500;
+            cursor: pointer;
+            transition: all 0.2s;
+            border: none;
+        }
+        
+        .btn-primary {
+            background: linear-gradient(135deg, #00D9FF, #0066FF);
+            color: #fff;
+        }
+        
+        .btn-primary:hover {
+            transform: scale(1.02);
+        }
+        
+        .btn-secondary {
+            background: #21262D;
+            color: #E6EDF3;
+            border: 1px solid #30363D;
+        }
+        
+        /* Infra Status */
+        .infra-status {
+            margin: 16px 24px;
+            padding: 16px;
+            background: #161B22;
+            border: 1px solid #30363D;
+            border-radius: 12px;
+        }
+        
+        .infra-title {
+            font-size: 12px;
+            color: #8B949E;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            margin-bottom: 12px;
+        }
+        
+        .infra-items {
+            display: flex;
+            gap: 24px;
+        }
+        
+        .infra-item {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        
+        .infra-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background: #3FB950;
+            animation: pulse 2s infinite;
+        }
+        
+        @keyframes pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.5; }
+        }
+        
+        /* FAB */
+        .fab {
+            position: fixed;
+            bottom: 24px;
+            right: 24px;
+            width: 56px;
+            height: 56px;
+            background: linear-gradient(135deg, #00D9FF, #0066FF);
+            border-radius: 16px;
+            border: none;
+            color: #fff;
+            font-size: 24px;
+            cursor: pointer;
+            box-shadow: 0 4px 20px rgba(0, 217, 255, 0.3);
+            transition: all 0.2s;
+        }
+        
+        .fab:hover {
+            transform: scale(1.1);
+        }
+        
+        /* Modal */
+        .modal-overlay {
+            position: fixed;
+            inset: 0;
+            background: rgba(0,0,0,0.8);
+            display: none;
+            align-items: center;
+            justify-content: center;
+            z-index: 100;
+        }
+        
+        .modal-overlay.active {
+            display: flex;
+        }
+        
+        .modal {
+            background: #161B22;
+            border: 1px solid #30363D;
+            border-radius: 20px;
+            padding: 32px;
+            width: 400px;
+            max-width: 90vw;
+        }
+        
+        .modal-title {
+            font-size: 24px;
+            font-weight: 700;
+            margin-bottom: 8px;
+        }
+        
+        .modal-subtitle {
+            color: #8B949E;
+            margin-bottom: 24px;
+        }
+        
+        .code-input {
+            display: flex;
+            gap: 8px;
+            justify-content: center;
+            margin-bottom: 24px;
+        }
+        
+        .code-input input {
+            width: 48px;
+            height: 56px;
+            background: #21262D;
+            border: 2px solid #30363D;
+            border-radius: 12px;
+            text-align: center;
+            font-size: 24px;
+            font-weight: 700;
+            color: #E6EDF3;
+            text-transform: uppercase;
+        }
+        
+        .code-input input:focus {
+            border-color: #00D9FF;
+            outline: none;
+        }
+        
+        .modal-actions {
+            display: flex;
+            gap: 12px;
+        }
+        
+        /* Nav Tabs */
+        .nav-tabs {
+            display: flex;
+            gap: 8px;
+            padding: 0 24px;
+            margin-bottom: 16px;
+        }
+        
+        .nav-tab {
+            padding: 8px 16px;
+            border-radius: 20px;
+            background: transparent;
+            border: 1px solid #30363D;
+            color: #8B949E;
+            font-size: 14px;
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+        
+        .nav-tab.active {
+            background: #00D9FF;
+            border-color: #00D9FF;
+            color: #0D1117;
+            font-weight: 600;
+        }
+    </style>
+</head>
+<body>
+    <!-- App Bar -->
+    <div class="app-bar">
+        <div class="app-title">Nexus Remote</div>
+        <div class="header-actions">
+            <button class="icon-btn">🔔</button>
+            <button class="icon-btn" onclick="location.href='settings.html'">⚙️</button>
+        </div>
+    </div>
+    
+    <!-- Search -->
+    <div class="search-container">
+        <div class="search-bar">
+            <span>🔍</span>
+            <input type="text" placeholder="Search devices...">
+        </div>
+    </div>
+    
+    <!-- Nav Tabs -->
+    <div class="nav-tabs">
+        <button class="nav-tab active">All Devices</button>
+        <button class="nav-tab">Online</button>
+        <button class="nav-tab">Recent</button>
+    </div>
+    
+    <!-- Device Grid -->
+    <div class="device-grid">
+        <div class="device-card" onclick="location.href='session.html'">
+            <div class="device-header">
+                <div class="device-icon">💻</div>
+                <span class="status-badge status-online">● Online</span>
+            </div>
+            <div class="device-name">Gaming PC</div>
+            <div class="device-info">Windows 11 • Connected 2 min ago</div>
+            <div class="device-actions">
+                <button class="btn btn-primary">Connect</button>
+                <button class="btn btn-secondary">⋮</button>
+            </div>
+        </div>
+        
+        <div class="device-card">
+            <div class="device-header">
+                <div class="device-icon">🖥️</div>
+                <span class="status-badge status-online">● Online</span>
+            </div>
+            <div class="device-name">Work Laptop</div>
+            <div class="device-info">Windows 10 • Connected 15 min ago</div>
+            <div class="device-actions">
+                <button class="btn btn-primary">Connect</button>
+                <button class="btn btn-secondary">⋮</button>
+            </div>
+        </div>
+        
+        <div class="device-card">
+            <div class="device-header">
+                <div class="device-icon">🖥️</div>
+                <span class="status-badge status-offline">● Offline</span>
+            </div>
+            <div class="device-name">Home Server</div>
+            <div class="device-info">Windows 11 • Last seen 2 days ago</div>
+            <div class="device-actions">
+                <button class="btn btn-secondary" style="flex:1">Wake on LAN</button>
+                <button class="btn btn-secondary">⋮</button>
+            </div>
+        </div>
+    </div>
+    
+    <!-- Infrastructure Status -->
+    <div class="infra-status">
+        <div class="infra-title">Infrastructure Status</div>
+        <div class="infra-items">
+            <div class="infra-item">
+                <span class="infra-dot"></span>
+                <span>Rendezvous Server</span>
+            </div>
+            <div class="infra-item">
+                <span class="infra-dot"></span>
+                <span>Relay Server</span>
+            </div>
+            <div class="infra-item">
+                <span class="infra-dot"></span>
+                <span>STUN/TURN</span>
+            </div>
+        </div>
+    </div>
+    
+    <!-- FAB -->
+    <button class="fab" onclick="openModal()">+</button>
+    
+    <!-- Pairing Modal -->
+    <div class="modal-overlay" id="modal">
+        <div class="modal">
+            <div class="modal-title">Join Network</div>
+            <div class="modal-subtitle">Enter the 6-digit pairing code from your PC</div>
+            
+            <div class="code-input">
+                <input type="text" maxlength="1" value="A">
+                <input type="text" maxlength="1" value="B">
+                <input type="text" maxlength="1" value="C">
+                <input type="text" maxlength="1" value="1">
+                <input type="text" maxlength="1" value="2">
+                <input type="text" maxlength="1" value="3">
+            </div>
+            
+            <div class="modal-actions">
+                <button class="btn btn-secondary" style="flex:1" onclick="closeModal()">Cancel</button>
+                <button class="btn btn-primary" style="flex:1">Connect</button>
+            </div>
+        </div>
+    </div>
+    
+    <script>
+        function openModal() {
+            document.getElementById('modal').classList.add('active');
+        }
+        
+        function closeModal() {
+            document.getElementById('modal').classList.remove('active');
+        }
+        
+        // Code input auto-advance
+        document.querySelectorAll('.code-input input').forEach((input, i, arr) => {
+            input.addEventListener('input', () => {
+                if (input.value && arr[i + 1]) {
+                    arr[i + 1].focus();
+                }
+            });
+        });
+    </script>
+</body>
+</html>
