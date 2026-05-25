@@ -7,7 +7,6 @@ import '../providers/recent_devices_provider.dart';
 import '../services/device_service.dart';
 import '../theme/nexus_theme.dart';
 import '../widgets/device_card_widget.dart';
-import '../widgets/main_shell.dart';
 
 /// Recent connections tab
 class RecentScreen extends ConsumerWidget {

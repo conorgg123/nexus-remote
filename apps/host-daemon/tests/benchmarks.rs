@@ -90,14 +90,21 @@ mod benchmarks {
                 .build_responder()
                 .unwrap();
 
-            let mut buf = vec![0u8; 65535];
+            let mut write_buf = vec![0u8; 65535];
+            let mut read_payload = vec![0u8; 65535];
 
-            let len = initiator.write_message(&[], &mut buf).unwrap();
-            responder.read_message(&buf[..len], &mut buf).unwrap();
-            let len = responder.write_message(&[], &mut buf).unwrap();
-            initiator.read_message(&buf[..len], &mut buf).unwrap();
-            let len = initiator.write_message(&[], &mut buf).unwrap();
-            responder.read_message(&buf[..len], &mut buf).unwrap();
+            let len = initiator.write_message(&[], &mut write_buf).unwrap();
+            responder
+                .read_message(&write_buf[..len], &mut read_payload)
+                .unwrap();
+            let len = responder.write_message(&[], &mut write_buf).unwrap();
+            initiator
+                .read_message(&write_buf[..len], &mut read_payload)
+                .unwrap();
+            let len = initiator.write_message(&[], &mut write_buf).unwrap();
+            responder
+                .read_message(&write_buf[..len], &mut read_payload)
+                .unwrap();
 
             let _ = initiator.into_transport_mode().unwrap();
             let _ = responder.into_transport_mode().unwrap();
@@ -132,23 +139,29 @@ mod benchmarks {
             .build_responder()
             .unwrap();
 
-        let mut buf = vec![0u8; 65535];
+        let mut write_buf = vec![0u8; 65535];
+        let mut read_payload = vec![0u8; 65535];
 
-        let len = initiator.write_message(&[], &mut buf).unwrap();
-        responder.read_message(&buf[..len], &mut buf).unwrap();
-        let len = responder.write_message(&[], &mut buf).unwrap();
-        initiator.read_message(&buf[..len], &mut buf).unwrap();
-        let len = initiator.write_message(&[], &mut buf).unwrap();
-        responder.read_message(&buf[..len], &mut buf).unwrap();
+        let len = initiator.write_message(&[], &mut write_buf).unwrap();
+        responder
+            .read_message(&write_buf[..len], &mut read_payload)
+            .unwrap();
+        let len = responder.write_message(&[], &mut write_buf).unwrap();
+        initiator
+            .read_message(&write_buf[..len], &mut read_payload)
+            .unwrap();
+        let len = initiator.write_message(&[], &mut write_buf).unwrap();
+        responder
+            .read_message(&write_buf[..len], &mut read_payload)
+            .unwrap();
 
         let mut i_transport = initiator.into_transport_mode().unwrap();
-        let mut r_transport = responder.into_transport_mode().unwrap();
+        let _r_transport = responder.into_transport_mode().unwrap();
 
         // Test with 1KB, 16KB, 64KB payloads
         for size in [1024, 16384, 65000] {
             let payload = vec![0u8; size];
             let mut out_buf = vec![0u8; size + 16];
-            let mut dec_buf = vec![0u8; size + 16];
 
             let result = run_benchmark(&format!("Encrypt {}B", size), 1000, || {
                 let _ = i_transport.write_message(&payload, &mut out_buf).unwrap();

@@ -1,4 +1,4 @@
-# Nexus Remote — start Windows host stack for iOS/Mac simulator testing on LAN
+# Nexus Remote - start Windows host stack for iOS/Mac simulator testing on LAN
 # Run in PowerShell on the Windows PC (Admin recommended for firewall rules):
 #   Set-ExecutionPolicy -Scope Process Bypass; .\scripts\start-windows-for-ios.ps1
 
@@ -58,7 +58,7 @@ function Wait-Health($Url, $Label, $Seconds = 60) {
 
 $ip = Get-LanIPv4
 Write-Host ""
-Write-Host "Nexus Remote — Windows host for iOS testing" -ForegroundColor Cyan
+Write-Host "Nexus Remote - Windows host for iOS testing" -ForegroundColor Cyan
 Write-Host "============================================" -ForegroundColor Cyan
 Write-Host "LAN IP (use on Mac): $ip" -ForegroundColor Green
 Write-Host ""
@@ -77,14 +77,10 @@ if ($useDocker) {
 
 if (-not $useDocker) {
     Write-Host "Starting rendezvous + relay (Go) in new PowerShell windows..." -ForegroundColor Yellow
-    Start-Process powershell -ArgumentList @(
-        "-NoExit", "-Command",
-        "Set-Location '$Root\servers\rendezvous'; `$env:PORT='8080'; Write-Host 'Rendezvous :8080'; go run ."
-    )
-    Start-Process powershell -ArgumentList @(
-        "-NoExit", "-Command",
-        "Set-Location '$Root\servers\relay'; `$env:PORT='8081'; Write-Host 'Relay :8081'; go run ."
-    )
+    $rendezvousCmd = "Set-Location '$Root\servers\rendezvous'; `$env:PORT='8080'; Write-Host 'Rendezvous :8080'; go run ."
+    $relayCmd = "Set-Location '$Root\servers\relay'; `$env:PORT='8081'; Write-Host 'Relay :8081'; go run ."
+    Start-Process powershell -ArgumentList "-NoExit", "-Command", $rendezvousCmd
+    Start-Process powershell -ArgumentList "-NoExit", "-Command", $relayCmd
     Start-Sleep -Seconds 3
 }
 
@@ -92,16 +88,14 @@ Wait-Health "http://127.0.0.1:8080/health" "rendezvous"
 Wait-Health "http://127.0.0.1:8081/health" "relay"
 
 Write-Host "Starting host daemon in a new window..." -ForegroundColor Yellow
-Start-Process powershell -ArgumentList @(
-    "-NoExit", "-Command",
-    @"
-Set-Location '$Root\apps\host-daemon'
-`$env:NEXUS_RENDEZVOUS_URL='http://127.0.0.1:8080'
-`$env:NEXUS_RELAY_URL='http://127.0.0.1:8081'
-Write-Host 'Host daemon — dashboard: http://127.0.0.1:9080'
-cargo run
-"@
-)
+$hostCmd = @(
+    "Set-Location '$Root\apps\host-daemon'"
+    "`$env:NEXUS_RENDEZVOUS_URL='http://127.0.0.1:8080'"
+    "`$env:NEXUS_RELAY_URL='http://127.0.0.1:8081'"
+    "Write-Host 'Host daemon dashboard: http://127.0.0.1:9080'"
+    "cargo run"
+) -join "; "
+Start-Process powershell -ArgumentList "-NoExit", "-Command", $hostCmd
 
 Write-Host ""
 Write-Host "Waiting for host dashboard..." -ForegroundColor Yellow
@@ -121,12 +115,10 @@ Write-Host "  ./scripts/run-ios-simulator.sh $ip" -ForegroundColor White
 Write-Host ""
 Write-Host "Or manually:" -ForegroundColor Cyan
 Write-Host "  cd apps/mobile" -ForegroundColor White
-Write-Host "  flutter run -d ios ``" -ForegroundColor White
-Write-Host "    --dart-define=RENDEZVOUS_URL=http://${ip}:8080 ``" -ForegroundColor White
-Write-Host "    --dart-define=RELAY_URL=http://${ip}:8081" -ForegroundColor White
+$flutterCmd = "flutter run -d ios --dart-define=RENDEZVOUS_URL=http://$ip`:8080 --dart-define=RELAY_URL=http://$ip`:8081"
+Write-Host "  $flutterCmd" -ForegroundColor White
 Write-Host ""
 
-# Write IP for Mac-side script (if repo is synced via cloud folder / git pull)
 $ipFile = Join-Path $Root "scripts/.windows-lan-ip"
 Set-Content -Path $ipFile -Value $ip -NoNewline
 Write-Host "Wrote $ipFile (sync repo to Mac or copy IP above)." -ForegroundColor DarkGray
