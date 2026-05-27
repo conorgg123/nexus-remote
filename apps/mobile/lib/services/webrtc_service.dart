@@ -6,7 +6,11 @@ import 'dart:typed_data';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
-import 'device_service.dart';
+import 'device_service.dart' hide ServerConfig;
+import '../providers/server_config_provider.dart';
+import '../providers/theme_provider.dart';
+import '../models/monitor.dart';
+import '../models/remote_window.dart';
 
 class ConnectionQuality {
   final int latencyMs;
@@ -35,99 +39,166 @@ enum SessionState {
   failed,
 }
 
+class SessionConnectOptions {
+  final String preferredTransport;
+  final bool useNearestRelay;
+  final int targetFps;
+  final String colorDepth;
+  final bool adjustForNetwork;
+  final int bandwidthLimitMbps;
+  final String streamResolution;
+
+  const SessionConnectOptions({
+    this.preferredTransport = 'auto',
+    this.useNearestRelay = true,
+    this.targetFps = 60,
+    this.colorDepth = 'high',
+    this.adjustForNetwork = true,
+    this.bandwidthLimitMbps = 20,
+    this.streamResolution = 'balanced',
+  });
+
+  factory SessionConnectOptions.fromSettings(AppSettings settings) {
+    return SessionConnectOptions(
+      preferredTransport: settings.preferredTransport,
+      useNearestRelay: settings.useNearestRelay,
+      targetFps: settings.targetFps,
+      colorDepth: settings.colorDepth,
+      adjustForNetwork: settings.adjustForNetwork,
+      bandwidthLimitMbps: settings.bandwidthLimitMbps,
+      streamResolution: settings.streamResolution,
+    );
+  }
+}
+
 class WebRTCSession {
   final String hostDeviceId;
+  final String clientId;
   final String signalingUrl;
   final DeviceService deviceService;
+  SessionConnectOptions _connectOptions;
 
-  String? _clientId;
   RTCPeerConnection? _peerConnection;
   RTCVideoRenderer? _remoteRenderer;
   RTCDataChannel? _dataChannel;
   RTCDataChannel? _videoChannel;
   WebSocketChannel? _signaling;
+  StreamSubscription? _signalingSub;
 
   SessionState _state = SessionState.disconnected;
+  String? _failureReason;
   final _stateController = StreamController<SessionState>.broadcast();
   final _qualityController = StreamController<ConnectionQuality>.broadcast();
   final _jpegFrameController = StreamController<Uint8List>.broadcast();
 
   Timer? _statsTimer;
+  Timer? _answerTimeout;
+  List<Map<String, dynamic>> _iceServers = _defaultIceServers();
+  bool _connectInFlight = false;
   bool _useRelay = false;
-  bool _connectInProgress = false;
+  bool _manualDisconnect = false;
+  int _reconnectAttempt = 0;
+  int? _selectedMonitor;
+  static const _maxReconnectAttempts = 10;
+  final List<Map<String, dynamic>> _pendingInputEvents = [];
+  final List<RTCIceCandidate> _pendingRemoteCandidates = [];
+  bool _remoteDescriptionSet = false;
+
+  final _reconnectController = StreamController<int>.broadcast();
+
+  final _monitorsController = StreamController<List<RemoteMonitor>>.broadcast();
+  final _hostClipboardController = StreamController<String>.broadcast();
+  final _windowsController = StreamController<List<RemoteWindow>>.broadcast();
 
   WebRTCSession({
     required this.hostDeviceId,
+    required this.clientId,
     required this.deviceService,
+    SessionConnectOptions? connectOptions,
     String? signalingUrl,
-  }) : signalingUrl = signalingUrl ?? ServerConfig.signalingBaseUrl;
+  })  : _connectOptions = connectOptions ?? const SessionConnectOptions(),
+        signalingUrl = signalingUrl ?? ServerConfig.signalingBaseUrl;
 
-  String get clientId => _clientId ?? 'mobile-pending';
+  static List<Map<String, dynamic>> _defaultIceServers() => [
+        {'urls': 'stun:stun.l.google.com:19302'},
+        {'urls': 'stun:stun1.l.google.com:19302'},
+      ];
 
   Stream<SessionState> get stateStream => _stateController.stream;
   Stream<ConnectionQuality> get qualityStream => _qualityController.stream;
   Stream<Uint8List> get jpegFrameStream => _jpegFrameController.stream;
+  Stream<List<RemoteMonitor>> get monitorsStream => _monitorsController.stream;
+  Stream<String> get hostClipboardStream => _hostClipboardController.stream;
+  Stream<List<RemoteWindow>> get windowsStream => _windowsController.stream;
+  Stream<int> get reconnectAttemptStream => _reconnectController.stream;
   SessionState get state => _state;
+  int get reconnectAttempt => _reconnectAttempt;
+  int get maxReconnectAttempts => _maxReconnectAttempts;
+  int? get selectedMonitorIndex => _selectedMonitor;
+  String? get failureReason => _failureReason;
   RTCVideoRenderer? get remoteRenderer => _remoteRenderer;
 
-  Stream<SessionState> watchState() {
-    return Stream<SessionState>.multi((controller) {
-      controller.add(_state);
-      final sub = _stateController.stream.listen(
-        controller.add,
-        onError: controller.addError,
-        onDone: controller.close,
-      );
-      controller.onCancel = () => sub.cancel();
-    });
-  }
-
-  void _markConnected() {
-    if (_state == SessionState.connected) return;
-    _setState(SessionState.connected);
-    _startStatsCollection();
-  }
-
-  void _setState(SessionState newState) {
+  void _setState(SessionState newState, {String? reason}) {
     _state = newState;
+    if (reason != null) _failureReason = reason;
     _stateController.add(newState);
   }
 
+  void _markPeerConnected() {
+    if (_state == SessionState.connected) return;
+    _answerTimeout?.cancel();
+    _reconnectAttempt = 0;
+    _setState(SessionState.connected);
+    _startStatsCollection();
+    _pushSessionPreferences();
+  }
+
   Future<void> initialize() async {
+    if (_remoteRenderer != null) return;
     _remoteRenderer = RTCVideoRenderer();
     await _remoteRenderer!.initialize();
   }
 
-  Future<void> connect() async {
-    if (_state == SessionState.connected && _peerConnection != null) return;
-    if (_connectInProgress) return;
-    _connectInProgress = true;
+  Future<void> connect({
+    bool afterRelay = false,
+    SessionConnectOptions? options,
+  }) async {
+    if (_connectInFlight) return;
+    if (clientId.isEmpty || clientId == 'mobile-pending') {
+      throw StateError('Mobile client ID not ready');
+    }
+    if (options != null) {
+      _connectOptions = options;
+    }
+
+    if (_connectOptions.preferredTransport == 'relay' &&
+        !afterRelay &&
+        !_useRelay) {
+      final ok = await _tryRelayFallback();
+      if (ok) return;
+    }
+
+    _connectInFlight = true;
+    _failureReason = null;
+    _remoteDescriptionSet = false;
+    _pendingRemoteCandidates.clear();
+    _setState(SessionState.connecting);
+    await _tearDownPeer();
 
     try {
-      if (_remoteRenderer == null) {
-        await initialize();
-      }
-      await _teardownPeerConnection();
-      _clientId = await deviceService.getOrCreateClientId();
-      _setState(SessionState.connecting);
-
       _signaling = WebSocketChannel.connect(
-        Uri.parse('$signalingUrl/$_clientId'),
+        Uri.parse('$signalingUrl/$clientId'),
       );
 
       _setState(SessionState.signaling);
 
-      final config = <String, dynamic>{
-        'iceServers': [
-          {'urls': 'stun:stun.l.google.com:19302'},
-          {'urls': 'stun:stun1.l.google.com:19302'},
-        ],
+      _peerConnection = await createPeerConnection(<String, dynamic>{
+        'iceServers': _iceServers,
         'sdpSemantics': 'unified-plan',
-      };
-
-      _peerConnection = await createPeerConnection(config);
+      });
 
       _peerConnection!.onIceCandidate = (candidate) {
+        if (candidate.candidate == null || candidate.candidate!.isEmpty) return;
         _sendSignalingMessage({
           'type': 'ice-candidate',
           'payload': candidate.toMap(),
@@ -135,64 +206,72 @@ class WebRTCSession {
       };
 
       _peerConnection!.onTrack = (event) {
-        if (event.track.kind == 'video') {
-          _remoteRenderer!.srcObject = event.streams[0];
-          _markConnected();
+        if (event.track.kind == 'video' && event.streams.isNotEmpty) {
+          _remoteRenderer?.srcObject = event.streams[0];
         }
       };
 
       _peerConnection!.onDataChannel = (channel) {
         if (channel.label == 'input' || (channel.label?.isEmpty ?? true)) {
           _dataChannel = channel;
-          _setupDataChannel();
+          _wireDataChannel(channel);
         } else if (channel.label == 'nexus-video') {
           _attachVideoChannel(channel);
+        }
+      };
+
+      _peerConnection!.onIceConnectionState = (state) {
+        if (state == RTCIceConnectionState.RTCIceConnectionStateConnected ||
+            state == RTCIceConnectionState.RTCIceConnectionStateCompleted) {
+          _markPeerConnected();
         }
       };
 
       _peerConnection!.onConnectionState = (state) {
         switch (state) {
           case RTCPeerConnectionState.RTCPeerConnectionStateConnected:
-            _markConnected();
+            _markPeerConnected();
             break;
           case RTCPeerConnectionState.RTCPeerConnectionStateDisconnected:
-            _setState(SessionState.reconnecting);
+            unawaited(_scheduleReconnect());
             break;
           case RTCPeerConnectionState.RTCPeerConnectionStateFailed:
-            _tryRelayFallback();
+            unawaited(_handleConnectionFailure());
             break;
           default:
             break;
         }
       };
 
-      _signaling!.stream.listen(
-        (message) => _handleSignalingMessage(jsonDecode(message as String)),
-        onError: (_) => _setState(SessionState.failed),
+      _signalingSub = _signaling!.stream.listen(
+        (message) {
+          try {
+            final decoded = jsonDecode(message as String);
+            if (decoded is Map<String, dynamic>) {
+              unawaited(_handleSignalingMessage(decoded));
+            }
+          } catch (_) {}
+        },
+        onError: (_) => _setState(
+          SessionState.failed,
+          reason: 'Signaling connection lost',
+        ),
       );
 
       _dataChannel = await _peerConnection!.createDataChannel(
         'input',
         RTCDataChannelInit()..ordered = true,
       );
-      _setupDataChannel();
+      _wireDataChannel(_dataChannel!);
 
-      // Offerer-owned video channel — reliably negotiated on iOS WebRTC.
       _videoChannel = await _peerConnection!.createDataChannel(
         'nexus-video',
         RTCDataChannelInit()..ordered = true,
       );
       _attachVideoChannel(_videoChannel!);
 
-      _peerConnection!.onIceConnectionState = (state) {
-        if (state == RTCIceConnectionState.RTCIceConnectionStateConnected ||
-            state == RTCIceConnectionState.RTCIceConnectionStateCompleted) {
-          _markConnected();
-        }
-      };
-
       final offer = await _peerConnection!.createOffer({
-        'offerToReceiveVideo': true,
+        'offerToReceiveVideo': false,
         'offerToReceiveAudio': false,
       });
 
@@ -202,76 +281,97 @@ class WebRTCSession {
         'type': 'offer',
         'payload': offer.toMap(),
       });
+
+      _answerTimeout?.cancel();
+      _answerTimeout = Timer(const Duration(seconds: 45), () {
+        if (_state != SessionState.connected) {
+          unawaited(_handleConnectionFailure(
+            reason:
+                'Host did not respond. Is the Windows host daemon running and online?',
+          ));
+        }
+      });
     } catch (e) {
-      _setState(SessionState.failed);
+      _setState(SessionState.failed, reason: e.toString());
       rethrow;
     } finally {
-      _connectInProgress = false;
+      _connectInFlight = false;
     }
   }
 
-  Future<void> _teardownPeerConnection() async {
-    _statsTimer?.cancel();
-    _statsTimer = null;
-    await _dataChannel?.close();
-    await _videoChannel?.close();
-    await _peerConnection?.close();
-    _dataChannel = null;
-    _videoChannel = null;
-    _peerConnection = null;
-  }
+  Future<void> _handleConnectionFailure({String? reason}) async {
+    if (_manualDisconnect) return;
 
-  Future<void> _tryRelayFallback() async {
-    if (_useRelay) {
-      _setState(SessionState.failed);
+    if (!_useRelay &&
+        _connectOptions.preferredTransport != 'p2p' &&
+        _connectOptions.useNearestRelay) {
+      final relayOk = await _tryRelayFallback();
+      if (relayOk) return;
+    }
+
+    if (_reconnectAttempt < _maxReconnectAttempts) {
+      await _scheduleReconnect();
       return;
     }
 
-    final tokenData = await deviceService.requestRelayToken(
-      clientId,
-      'mobile-client',
+    _setState(
+      SessionState.failed,
+      reason: reason ??
+          'Connection failed. Check network and rendezvous settings, then retry.',
     );
-    if (tokenData == null) {
-      _setState(SessionState.failed);
-      return;
-    }
+  }
+
+  Future<bool> _tryRelayFallback() async {
+    if (_useRelay || _connectOptions.preferredTransport == 'p2p') return false;
+
+    final tokenData = await deviceService.requestRelayToken(hostDeviceId, clientId);
+    if (tokenData == null) return false;
+
+    final relayUrl = tokenData['relay_url'] as String?;
+    final token = tokenData['token'] as String?;
+      if (relayUrl != null && token != null) {
+        final servers = [..._defaultIceServers()];
+        if (relayUrl.startsWith('turn:') || relayUrl.startsWith('turns:')) {
+          servers.add({
+            'urls': relayUrl,
+            'username': token,
+            'credential': token,
+          });
+        }
+        final stunUrls = tokenData['stun_urls'];
+        if (stunUrls is List) {
+          for (final url in stunUrls) {
+            if (url is String && url.isNotEmpty) {
+              servers.add({'urls': url});
+            }
+          }
+        }
+        _iceServers = servers;
+      }
 
     _useRelay = true;
-    _setState(SessionState.reconnecting);
-    await disconnect();
-    await connect();
+    _setState(SessionState.reconnecting, reason: 'Trying relay connection…');
+    await connect(afterRelay: true);
+    return true;
   }
 
-  Future<void> _handleSignalingMessage(Map<String, dynamic> message) async {
-    final type = message['type'] as String;
-    final payload = message['payload'];
-
-    switch (type) {
-      case 'answer':
-        final answer = RTCSessionDescription(
-          payload['sdp'] as String,
-          payload['type'] as String,
-        );
-        await _peerConnection!.setRemoteDescription(answer);
-        break;
-      case 'ice-candidate':
-        final candidate = RTCIceCandidate(
-          payload['candidate'] as String?,
-          payload['sdpMid'] as String?,
-          payload['sdpMLineIndex'] as int?,
-        );
-        await _peerConnection!.addCandidate(candidate);
-        break;
+  Future<void> _scheduleReconnect() async {
+    if (_manualDisconnect) return;
+    if (_reconnectAttempt >= _maxReconnectAttempts) {
+      _setState(
+        SessionState.failed,
+        reason: 'Connection lost after $_maxReconnectAttempts retries',
+      );
+      return;
     }
-  }
 
-  void _sendSignalingMessage(Map<String, dynamic> message) {
-    message['to'] = hostDeviceId;
-    _signaling?.sink.add(jsonEncode(message));
-  }
-
-  void _setupDataChannel() {
-    _dataChannel?.onMessage = (message) {};
+    _reconnectAttempt++;
+    _reconnectController.add(_reconnectAttempt);
+    _setState(SessionState.reconnecting);
+    final delaySeconds = (_reconnectAttempt * 2).clamp(2, 30);
+    await Future<void>.delayed(Duration(seconds: delaySeconds));
+    if (_manualDisconnect || _state != SessionState.reconnecting) return;
+    await connect(afterRelay: _useRelay);
   }
 
   void _attachVideoChannel(RTCDataChannel channel) {
@@ -279,12 +379,211 @@ class WebRTCSession {
     channel.onMessage = (message) {
       if (message.isBinary) {
         _jpegFrameController.add(message.binary);
-        _markConnected();
+        if (_state != SessionState.connected) {
+          _setState(SessionState.connected);
+          _startStatsCollection();
+        }
       }
     };
   }
 
+  void _wireDataChannel(RTCDataChannel channel) {
+    channel.onDataChannelState = (state) {
+      if (state == RTCDataChannelState.RTCDataChannelOpen) {
+        _flushPendingInputEvents();
+        _pushSessionPreferences();
+        requestMonitors();
+        requestWindows();
+      }
+    };
+    channel.onMessage = (message) {
+      if (message.isBinary) return;
+      try {
+        final decoded = jsonDecode(message.text);
+        if (decoded is! Map) return;
+        final map = Map<String, dynamic>.from(decoded);
+        final type = map['type'] as String?;
+        if (type == 'monitors') {
+          final raw = map['monitors'];
+          if (raw is List) {
+            final monitors = raw
+                .whereType<Map>()
+                .map((m) => RemoteMonitor.fromJson(Map<String, dynamic>.from(m)))
+                .toList();
+            _monitorsController.add(monitors);
+            final selected = map['selected'];
+            if (selected is int) _selectedMonitor = selected;
+          }
+        } else if (type == 'clipboard') {
+          final text = map['text'] as String?;
+          if (text != null) _hostClipboardController.add(text);
+        } else if (type == 'windows') {
+          final raw = map['windows'];
+          if (raw is List) {
+            final windows = raw
+                .whereType<Map>()
+                .map((w) => RemoteWindow.fromJson(Map<String, dynamic>.from(w)))
+                .where((w) => w.hwnd != 0 && w.title.isNotEmpty)
+                .toList();
+            _windowsController.add(windows);
+          }
+        }
+      } catch (_) {}
+    };
+  }
+
+  void requestMonitors() {
+    _sendInputEvent({'type': 'list_monitors'});
+  }
+
+  void selectMonitor(int index) {
+    _selectedMonitor = index;
+    _sendInputEvent({'type': 'select_monitor', 'index': index});
+    _pushSessionPreferences();
+  }
+
+  void pullHostClipboard() {
+    _sendInputEvent({'type': 'clipboard_get'});
+  }
+
+  void requestWindows() {
+    _sendInputEvent({'type': 'list_windows'});
+  }
+
+  void focusWindow(int hwnd) {
+    _sendInputEvent({'type': 'focus_window', 'hwnd': hwnd});
+  }
+
+  void sendKeyChord(
+    String key, {
+    bool ctrl = false,
+    bool alt = false,
+    bool shift = false,
+    bool meta = false,
+  }) {
+    sendKeyEvent(key, true, ctrl: ctrl, alt: alt, shift: shift, meta: meta);
+    sendKeyEvent(key, false, ctrl: ctrl, alt: alt, shift: shift, meta: meta);
+  }
+
+  void sendStartMenu() => sendKeyChord('LeftMeta');
+
+  void sendAltTab() => sendKeyChord('Tab', alt: true);
+
+  void sendTaskView() => sendKeyChord('Tab', meta: true);
+
+  void sendRunDialog() => sendKeyChord('R', meta: true);
+
+  void sendExplorer() => sendKeyChord('E', meta: true);
+
+  void sendShowDesktop() => sendKeyChord('D', meta: true);
+
+  void pushHostClipboard(String text) {
+    _sendInputEvent({'type': 'clipboard_set', 'text': text});
+  }
+
+  void pushSessionPreferences() => _pushSessionPreferences();
+
+  void _pushSessionPreferences() {
+    final payload = <String, dynamic>{
+      'type': 'session_config',
+      'target_fps': _connectOptions.targetFps,
+      'color_depth': _connectOptions.colorDepth,
+      'bandwidth_mbps': _connectOptions.bandwidthLimitMbps,
+      'adjust_for_network': _connectOptions.adjustForNetwork,
+      'stream_resolution': _connectOptions.streamResolution,
+      'transport': _useRelay ? 'relay' : _connectOptions.preferredTransport,
+    };
+    if (_selectedMonitor != null) {
+      payload['monitor_index'] = _selectedMonitor;
+    }
+    _sendInputEvent(payload);
+  }
+
+  Future<void> _handleSignalingMessage(Map<String, dynamic> message) async {
+    final type = message['type'] as String?;
+    if (type == null || _peerConnection == null) return;
+
+    final payload = _coercePayload(message['payload']);
+    if (payload == null) return;
+
+    switch (type) {
+      case 'answer':
+        final sdp = payload['sdp'] as String?;
+        final sdpType = payload['type'] as String? ?? 'answer';
+        if (sdp == null) return;
+        _answerTimeout?.cancel();
+        await _peerConnection!.setRemoteDescription(
+          RTCSessionDescription(sdp, sdpType),
+        );
+        _remoteDescriptionSet = true;
+        await _flushPendingRemoteCandidates();
+        break;
+      case 'ice-candidate':
+        final candidate = payload['candidate'] as String?;
+        if (candidate == null || candidate.isEmpty) return;
+        final ice = RTCIceCandidate(
+          candidate,
+          payload['sdpMid'] as String?,
+          payload['sdpMLineIndex'] as int?,
+        );
+        if (_remoteDescriptionSet) {
+          await _peerConnection!.addCandidate(ice);
+        } else {
+          _pendingRemoteCandidates.add(ice);
+        }
+        break;
+    }
+  }
+
+  Future<void> _flushPendingRemoteCandidates() async {
+    if (_peerConnection == null) return;
+    final pending = List<RTCIceCandidate>.from(_pendingRemoteCandidates);
+    _pendingRemoteCandidates.clear();
+    for (final ice in pending) {
+      try {
+        await _peerConnection!.addCandidate(ice);
+      } catch (_) {}
+    }
+  }
+
+  Map<String, dynamic>? _coercePayload(dynamic payload) {
+    if (payload is Map<String, dynamic>) return payload;
+    if (payload is Map) return Map<String, dynamic>.from(payload);
+    if (payload is String) {
+      try {
+        final decoded = jsonDecode(payload);
+        if (decoded is Map) return Map<String, dynamic>.from(decoded);
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  void _sendSignalingMessage(Map<String, dynamic> message) {
+    message['to'] = hostDeviceId;
+    _signaling?.sink.add(jsonEncode(message));
+  }
+
+  Future<void> _tearDownPeer() async {
+    _answerTimeout?.cancel();
+    _statsTimer?.cancel();
+    await _signalingSub?.cancel();
+    _signalingSub = null;
+    await _dataChannel?.close();
+    await _videoChannel?.close();
+    await _peerConnection?.close();
+    try {
+      await _signaling?.sink.close();
+    } catch (_) {}
+    _dataChannel = null;
+    _videoChannel = null;
+    _peerConnection = null;
+    _signaling = null;
+    _remoteDescriptionSet = false;
+    _pendingRemoteCandidates.clear();
+  }
+
   void _startStatsCollection() {
+    _statsTimer?.cancel();
     _statsTimer = Timer.periodic(const Duration(seconds: 2), (_) async {
       if (_peerConnection == null) return;
 
@@ -364,49 +663,64 @@ class WebRTCSession {
     _sendInputEvent({'type': 'type_text', 'text': text});
   }
 
-  void _sendInputEvent(Map<String, dynamic> event) {
-    if (_dataChannel?.state == RTCDataChannelState.RTCDataChannelOpen) {
+  void _flushPendingInputEvents() {
+    if (_dataChannel?.state != RTCDataChannelState.RTCDataChannelOpen) {
+      return;
+    }
+    final pending = List<Map<String, dynamic>>.from(_pendingInputEvents);
+    _pendingInputEvents.clear();
+    for (final event in pending) {
       _dataChannel!.send(RTCDataChannelMessage(jsonEncode(event)));
     }
   }
 
+  void _sendInputEvent(Map<String, dynamic> event) {
+    if (_dataChannel?.state == RTCDataChannelState.RTCDataChannelOpen) {
+      _dataChannel!.send(RTCDataChannelMessage(jsonEncode(event)));
+    } else {
+      _pendingInputEvents.add(event);
+    }
+  }
+
+  bool get isInputChannelOpen =>
+      _dataChannel?.state == RTCDataChannelState.RTCDataChannelOpen;
+
   Future<void> disconnect() async {
-    _connectInProgress = false;
-    _statsTimer?.cancel();
-    _statsTimer = null;
-    await _dataChannel?.close();
-    await _videoChannel?.close();
-    await _peerConnection?.close();
-    await _signaling?.sink.close();
-
-    _peerConnection = null;
-    _dataChannel = null;
-    _videoChannel = null;
-    _signaling = null;
-
+    _manualDisconnect = true;
+    await _tearDownPeer();
+    if (_remoteRenderer != null) {
+      await _remoteRenderer!.dispose();
+      _remoteRenderer = null;
+    }
     _setState(SessionState.disconnected);
   }
 
-  Future<void> disposeSession() async {
-    await disconnect();
-    await _remoteRenderer?.dispose();
-    _remoteRenderer = null;
-  }
-
   void dispose() {
+    _answerTimeout?.cancel();
+    _statsTimer?.cancel();
+    unawaited(_tearDownPeer());
+    unawaited(_remoteRenderer?.dispose());
+    _remoteRenderer = null;
     _stateController.close();
     _qualityController.close();
     _jpegFrameController.close();
-    disposeSession();
+    _monitorsController.close();
+    _hostClipboardController.close();
+    _windowsController.close();
+    _reconnectController.close();
   }
 }
 
 final webRTCSessionProvider =
     Provider.family<WebRTCSession, String>((ref, hostDeviceId) {
   final deviceService = ref.read(deviceServiceProvider);
+  final clientId = ref.watch(mobileClientIdProvider).valueOrNull ?? 'mobile-pending';
+
   final session = WebRTCSession(
     hostDeviceId: hostDeviceId,
+    clientId: clientId,
     deviceService: deviceService,
+    signalingUrl: ref.read(serverEndpointsProvider).signalingBaseUrl,
   );
   ref.onDispose(() => session.dispose());
   return session;
@@ -415,11 +729,22 @@ final webRTCSessionProvider =
 final sessionStateProvider =
     StreamProvider.family<SessionState, String>((ref, hostDeviceId) {
   final session = ref.watch(webRTCSessionProvider(hostDeviceId));
-  return session.watchState();
+  return session.stateStream;
 });
 
 final connectionQualityProvider =
     StreamProvider.family<ConnectionQuality, String>((ref, hostDeviceId) {
   final session = ref.watch(webRTCSessionProvider(hostDeviceId));
   return session.qualityStream;
+});
+
+final sessionFailureProvider = Provider.family<String?, String>((ref, hostDeviceId) {
+  final session = ref.watch(webRTCSessionProvider(hostDeviceId));
+  return session.failureReason;
+});
+
+final sessionReconnectAttemptProvider =
+    StreamProvider.family<int, String>((ref, hostDeviceId) {
+  final session = ref.watch(webRTCSessionProvider(hostDeviceId));
+  return session.reconnectAttemptStream;
 });

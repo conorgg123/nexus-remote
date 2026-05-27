@@ -21,6 +21,8 @@ class AppSettings {
   final int sessionLockMinutes;
   final bool clipboardSync;
   final bool auditLogging;
+  /// low | balanced | high | ultra — sent to host as stream_resolution
+  final String streamResolution;
 
   const AppSettings({
     this.hapticFeedback = true,
@@ -40,6 +42,7 @@ class AppSettings {
     this.sessionLockMinutes = 5,
     this.clipboardSync = true,
     this.auditLogging = false,
+    this.streamResolution = 'balanced',
   });
 
   AppSettings copyWith({
@@ -60,6 +63,7 @@ class AppSettings {
     int? sessionLockMinutes,
     bool? clipboardSync,
     bool? auditLogging,
+    String? streamResolution,
   }) {
     return AppSettings(
       hapticFeedback: hapticFeedback ?? this.hapticFeedback,
@@ -79,6 +83,7 @@ class AppSettings {
       sessionLockMinutes: sessionLockMinutes ?? this.sessionLockMinutes,
       clipboardSync: clipboardSync ?? this.clipboardSync,
       auditLogging: auditLogging ?? this.auditLogging,
+      streamResolution: streamResolution ?? this.streamResolution,
     );
   }
 
@@ -101,6 +106,7 @@ class AppSettings {
       sessionLockMinutes: json['sessionLockMinutes'] as int? ?? 5,
       clipboardSync: json['clipboardSync'] as bool? ?? true,
       auditLogging: json['auditLogging'] as bool? ?? false,
+      streamResolution: json['streamResolution'] as String? ?? 'balanced',
     );
   }
 
@@ -122,6 +128,7 @@ class AppSettings {
         'sessionLockMinutes': sessionLockMinutes,
         'clipboardSync': clipboardSync,
         'auditLogging': auditLogging,
+        'streamResolution': streamResolution,
       };
 }
 
@@ -160,6 +167,8 @@ class SettingsNotifier extends StateNotifier<AppSettings> {
                 parts.length > 14 ? int.tryParse(parts[14]) ?? 5 : 5,
             clipboardSync: parts.length > 15 ? parts[15] == '1' : true,
             auditLogging: parts.length > 16 ? parts[16] == '1' : false,
+            streamResolution:
+                parts.length > 17 ? parts[17] : 'balanced',
           );
         }
       } catch (_) {}
@@ -189,6 +198,7 @@ class SettingsNotifier extends StateNotifier<AppSettings> {
         '${s.sessionLockMinutes}',
         s.clipboardSync ? '1' : '0',
         s.auditLogging ? '1' : '0',
+        s.streamResolution,
       ].join('|'),
     );
   }
@@ -248,6 +258,9 @@ class SettingsNotifier extends StateNotifier<AppSettings> {
 
   Future<void> setAuditLogging(bool v) async =>
       update(state.copyWith(auditLogging: v));
+
+  Future<void> setStreamResolution(String v) async =>
+      update(state.copyWith(streamResolution: v));
 }
 
 final settingsProvider =

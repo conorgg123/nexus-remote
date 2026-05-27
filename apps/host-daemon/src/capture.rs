@@ -220,6 +220,14 @@ impl ScreenCapturer {
         &self.config
     }
 
+    pub fn set_target_fps(&mut self, fps: u32) {
+        self.config.target_fps = fps.clamp(15, 120);
+    }
+
+    pub fn selected_monitor_index(&self) -> usize {
+        self.selected_monitor
+    }
+
     /// Select monitor for capture (Task 055)
     pub fn select_monitor(&mut self, index: usize) -> Result<()> {
         if index >= self.monitors.len() {

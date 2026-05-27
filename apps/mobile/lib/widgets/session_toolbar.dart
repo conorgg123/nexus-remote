@@ -10,6 +10,10 @@ class SessionToolbar extends ConsumerWidget {
   final VoidCallback onTrackpadToggle;
   final VoidCallback onFitToggle;
   final VoidCallback onClipboard;
+  final VoidCallback? onMonitors;
+  final VoidCallback? onAltTab;
+  final VoidCallback? onStartMenu;
+  final VoidCallback? onAppPicker;
   final VoidCallback onDisconnect;
   final VoidCallback? onCtrlAltDel;
   final String scalingMode;
@@ -22,6 +26,10 @@ class SessionToolbar extends ConsumerWidget {
     required this.onTrackpadToggle,
     required this.onFitToggle,
     required this.onClipboard,
+    this.onMonitors,
+    this.onAltTab,
+    this.onStartMenu,
+    this.onAppPicker,
     required this.onDisconnect,
     this.onCtrlAltDel,
     required this.scalingMode,
@@ -35,17 +43,24 @@ class SessionToolbar extends ConsumerWidget {
 
     return Center(
       child: Container(
-        margin: const EdgeInsets.symmetric(horizontal: 8),
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+        margin: const EdgeInsets.symmetric(horizontal: 10),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
         decoration: BoxDecoration(
-          color: NexusTheme.surface.withOpacity(0.95),
-          borderRadius: BorderRadius.circular(28),
-          border: Border.all(color: NexusTheme.border),
+          gradient: LinearGradient(
+            colors: [
+              NexusTheme.surfaceElevated.withValues(alpha: 0.96),
+              Colors.black.withValues(alpha: 0.86),
+            ],
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+          ),
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: NexusTheme.border.withValues(alpha: 0.85)),
           boxShadow: [
             BoxShadow(
-              color: Colors.black.withOpacity(0.4),
-              blurRadius: 12,
-              offset: const Offset(0, 4),
+              color: Colors.black.withValues(alpha: 0.46),
+              blurRadius: 24,
+              offset: const Offset(0, 12),
             ),
           ],
         ),
@@ -55,13 +70,13 @@ class SessionToolbar extends ConsumerWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               _ToolbarButton(
-                icon: Icons.keyboard,
+                icon: Icons.keyboard_alt_outlined,
                 label: 'Keyboard',
                 isActive: keyboardVisible,
                 onPressed: onKeyboardToggle,
               ),
               _ToolbarButton(
-                icon: Icons.touch_app,
+                icon: Icons.near_me_outlined,
                 label: 'Trackpad',
                 isActive: trackpadActive,
                 onPressed: onTrackpadToggle,
@@ -74,9 +89,33 @@ class SessionToolbar extends ConsumerWidget {
               ),
               if (settings.clipboardSync)
                 _ToolbarButton(
-                  icon: Icons.content_paste,
-                  label: 'Clipboard',
+                  icon: Icons.content_paste_outlined,
+                  label: 'Paste',
                   onPressed: onClipboard,
+                ),
+              if (onMonitors != null)
+                _ToolbarButton(
+                  icon: Icons.monitor,
+                  label: 'Display',
+                  onPressed: onMonitors!,
+                ),
+              if (onStartMenu != null)
+                _ToolbarButton(
+                  icon: Icons.window,
+                  label: 'Start',
+                  onPressed: onStartMenu!,
+                ),
+              if (onAppPicker != null)
+                _ToolbarButton(
+                  icon: Icons.grid_view,
+                  label: 'Apps',
+                  onPressed: onAppPicker!,
+                ),
+              if (onAltTab != null)
+                _ToolbarButton(
+                  icon: Icons.swap_horiz,
+                  label: 'Alt+Tab',
+                  onPressed: onAltTab!,
                 ),
               if (settings.mapCtrlAltDel && onCtrlAltDel != null)
                 _ToolbarButton(
@@ -85,7 +124,7 @@ class SessionToolbar extends ConsumerWidget {
                   onPressed: onCtrlAltDel!,
                 ),
               _ToolbarButton(
-                icon: Icons.settings,
+                icon: Icons.settings_outlined,
                 label: 'Settings',
                 onPressed: () => _showSessionSettings(context, ref),
               ),
@@ -103,6 +142,7 @@ class SessionToolbar extends ConsumerWidget {
   }
 
   String _fitLabel(String mode) => switch (mode) {
+        'fill' => 'Fill',
         'readable' => 'Readable',
         'pixel' => 'Pixel',
         _ => 'Fit',
@@ -187,14 +227,38 @@ class _ToolbarButton extends StatelessWidget {
       },
       borderRadius: BorderRadius.circular(10),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, color: color, size: 22),
-            const SizedBox(height: 2),
-            Text(label, style: TextStyle(color: color, fontSize: 9)),
-          ],
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+        child: Container(
+          width: 64,
+          padding: const EdgeInsets.symmetric(vertical: 9),
+          decoration: BoxDecoration(
+            color: isActive
+                ? color.withValues(alpha: 0.17)
+                : Colors.white.withValues(alpha: 0.03),
+            borderRadius: BorderRadius.circular(13),
+            border: Border.all(
+              color: isActive
+                  ? color.withValues(alpha: 0.72)
+                  : NexusTheme.border.withValues(alpha: 0.82),
+            ),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, color: color, size: 24),
+              const SizedBox(height: 6),
+              Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: color,
+                  fontSize: 10,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

@@ -10,7 +10,9 @@ mod input;
 mod network;
 mod security;
 mod session;
+mod session_control;
 mod tray;
+mod window_list;
 
 use anyhow::Result;
 use base64::Engine;

@@ -7,7 +7,10 @@
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use std::sync::{Arc, Mutex as StdMutex};
 use tracing::debug;
+
+use crate::session_control::SessionControl;
 
 /// Input event types
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -216,6 +219,7 @@ pub enum KeyCode {
 pub struct InputHandler {
     #[cfg(target_os = "windows")]
     last_mouse_pos: (i32, i32),
+    session_control: Option<Arc<StdMutex<SessionControl>>>,
 }
 
 impl InputHandler {
@@ -224,7 +228,12 @@ impl InputHandler {
         Ok(Self {
             #[cfg(target_os = "windows")]
             last_mouse_pos: (0, 0),
+            session_control: None,
         })
+    }
+
+    pub fn set_session_control(&mut self, control: Arc<StdMutex<SessionControl>>) {
+        self.session_control = Some(control);
     }
 
     /// Process an input event
@@ -303,6 +312,36 @@ impl InputHandler {
             "type_text" => self.process(InputEvent::TypeText {
                 text: value["text"].as_str().unwrap_or("").to_string(),
             }),
+            "session_config" => {
+                if let Some(control) = &self.session_control {
+                    let mut guard = control.lock().unwrap();
+                    guard.apply_session_config(&value)?;
+                }
+                Ok(None)
+            }
+            "list_monitors" => {
+                if let Some(control) = &self.session_control {
+                    let guard = control.lock().unwrap();
+                    return Ok(Some(guard.list_monitors_json().to_string()));
+                }
+                Ok(None)
+            }
+            "select_monitor" => {
+                if let Some(control) = &self.session_control {
+                    let index = value["index"].as_u64().unwrap_or(0) as usize;
+                    let mut guard = control.lock().unwrap();
+                    guard.select_monitor(index)?;
+                }
+                Ok(None)
+            }
+            "list_windows" => Ok(Some(crate::window_list::windows_json().to_string())),
+            "focus_window" => {
+                let hwnd = value["hwnd"].as_i64().unwrap_or(0);
+                if hwnd != 0 {
+                    crate::window_list::focus_window(hwnd)?;
+                }
+                Ok(None)
+            }
             _ => Ok(None),
         }
     }

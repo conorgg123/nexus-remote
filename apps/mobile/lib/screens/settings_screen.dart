@@ -46,6 +46,11 @@ class SettingsScreen extends ConsumerWidget {
                   value: '${settings.targetFps} FPS',
                   onTap: () => _pickFps(context, ref, settings),
                 ),
+                _navTile(
+                  label: 'Stream resolution',
+                  value: _streamResolutionLabel(settings.streamResolution),
+                  onTap: () => _pickStreamResolution(context, ref, settings),
+                ),
                 _toggleTile(
                   label: 'Adjust for network conditions',
                   subtitle: 'Dynamically optimize quality for smooth performance.',
@@ -399,6 +404,23 @@ class SettingsScreen extends ConsumerWidget {
       ('medium', 'Medium (16-bit)'),
       ('low', 'Low (8-bit)'),
     ], s.colorDepth, (v) => ref.read(settingsProvider.notifier).setColorDepth(v));
+  }
+
+  String _streamResolutionLabel(String v) => switch (v) {
+        'low' => 'Low (640p)',
+        'high' => 'High (1280p)',
+        'ultra' => 'Ultra (native)',
+        _ => 'Balanced (960p)',
+      };
+
+  void _pickStreamResolution(BuildContext context, WidgetRef ref, AppSettings s) {
+    _showPicker(context, 'Stream resolution', [
+      ('low', 'Low (640p) — less data'),
+      ('balanced', 'Balanced (960p)'),
+      ('high', 'High (1280p)'),
+      ('ultra', 'Ultra (native width)'),
+    ], s.streamResolution,
+        (v) => ref.read(settingsProvider.notifier).setStreamResolution(v));
   }
 
   void _pickFps(BuildContext context, WidgetRef ref, AppSettings s) {

@@ -67,6 +67,15 @@ if ! probe_rendezvous "$IP" "$RENDEZVOUS_PORT"; then
 fi
 echo "==> Rendezvous OK"
 
+# Stale lock when a previous flutter run was killed (common after Cursor/Xcode failures).
+if ! pgrep -f "flutter_tools.snapshot" >/dev/null 2>&1; then
+  FLUTTER_BIN="$(command -v flutter 2>/dev/null || true)"
+  if [[ -n "$FLUTTER_BIN" ]]; then
+    FLUTTER_ROOT="$(cd "$(dirname "$FLUTTER_BIN")/.." && pwd)"
+    rm -f "${FLUTTER_ROOT}/bin/cache/lockfile" 2>/dev/null || true
+  fi
+fi
+
 if ! curl -sf -m 5 "http://${IP}:${RELAY_PORT}/health" >/dev/null 2>&1; then
   echo "WARNING: Relay http://${IP}:${RELAY_PORT}/health not reachable (sessions may fail)."
 fi

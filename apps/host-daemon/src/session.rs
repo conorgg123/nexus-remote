@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use tokio::sync::{Mutex, RwLock};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 use tracing::{debug, error, info, warn};
@@ -27,6 +27,7 @@ use crate::config::Config;
 use crate::dashboard::DashboardState;
 use crate::input::InputHandler;
 use crate::security::SecurityContext;
+use crate::session_control::SessionControl;
 
 const SIGNALING_PATH: &str = "/api/v1/signaling";
 
@@ -207,25 +208,39 @@ async fn start_session(
         })
     }));
 
+    let session_control = Arc::new(StdMutex::new(SessionControl::new(
+        ScreenCapturer::new(capture_config.clone())?,
+    )));
+    {
+        let mut handler = input.lock().await;
+        handler.set_session_control(session_control.clone());
+    }
+
     let input_for_dc = input.clone();
-    let capture_for_video = capture_config.clone();
+    let session_control_video = session_control.clone();
     let runtime = tokio::runtime::Handle::current();
     let pc_for_dc = pc.clone();
     pc.on_data_channel(Box::new(move |dc| {
         let label = dc.label().to_string();
         let input_for_dc = input_for_dc.clone();
-        let capture_for_video = capture_for_video.clone();
+        let dc_for_reply = dc.clone();
+        let session_control_video = session_control_video.clone();
         let pc_for_video = pc_for_dc.clone();
         let runtime = runtime.clone();
         Box::pin(async move {
             if label == "input" || label.is_empty() {
                 dc.on_message(Box::new(move |msg: DataChannelMessage| {
                     let input_for_dc = input_for_dc.clone();
+                    let dc_for_reply = dc_for_reply.clone();
                     Box::pin(async move {
                         if let Ok(text) = String::from_utf8(msg.data.to_vec()) {
                             let mut handler = input_for_dc.lock().await;
-                            if let Err(e) = handler.process_json(&text) {
-                                warn!("Input failed: {e}");
+                            match handler.process_json(&text) {
+                                Ok(Some(reply)) => {
+                                    let _ = dc_for_reply.send_text(reply).await;
+                                }
+                                Ok(None) => {}
+                                Err(e) => warn!("Input failed: {e}"),
                             }
                         }
                     })
@@ -235,9 +250,12 @@ async fn start_session(
                 let video_dc = dc;
                 let pc_loop = pc_for_video.clone();
                 std::thread::spawn(move || {
-                    if let Err(e) =
-                        stream_video_loop(capture_for_video, video_dc, pc_loop, runtime)
-                    {
+                    if let Err(e) = stream_video_loop(
+                        session_control_video,
+                        video_dc,
+                        pc_loop,
+                        runtime,
+                    ) {
                         error!("Video loop ended: {e:#}");
                     }
                 });
@@ -291,15 +309,16 @@ async fn start_session(
 }
 
 fn stream_video_loop(
-    capture_config: CaptureConfig,
+    session_control: Arc<StdMutex<SessionControl>>,
     video_dc: Arc<webrtc::data_channel::RTCDataChannel>,
     pc: Arc<RTCPeerConnection>,
     runtime: tokio::runtime::Handle,
 ) -> Result<()> {
-    let mut capturer = ScreenCapturer::new(capture_config)?;
-    capturer.initialize()?;
-    let fps = capturer.config().target_fps.max(1);
-    let frame_delay = std::time::Duration::from_millis(1000 / fps as u64);
+    {
+        let mut guard = session_control.lock().unwrap();
+        guard.capturer_mut().initialize()?;
+    }
+
     let mut sent_first = false;
 
     loop {
@@ -317,19 +336,36 @@ fn stream_video_loop(
         if video_dc.ready_state()
             != webrtc::data_channel::data_channel_state::RTCDataChannelState::Open
         {
-            std::thread::sleep(frame_delay);
+            std::thread::sleep(std::time::Duration::from_millis(50));
             continue;
         }
 
-        if let Ok(frame) = capturer.capture_frame() {
-            if let Ok(jpeg) = frame_to_jpeg(&frame, 640) {
+        let (fps, max_width, quality) = {
+            let guard = session_control.lock().unwrap();
+            (
+                guard.target_fps(),
+                guard.max_jpeg_width(),
+                guard.jpeg_quality(),
+            )
+        };
+        let frame_delay = std::time::Duration::from_millis(1000 / fps as u64);
+
+        if let Ok(frame) = session_control
+            .lock()
+            .unwrap()
+            .capturer_mut()
+            .capture_frame()
+        {
+            if let Ok(jpeg) = frame_to_jpeg(&frame, max_width, quality) {
                 let dc = video_dc.clone();
                 let len = jpeg.len();
                 match runtime.block_on(async move { dc.send(&Bytes::from(jpeg)).await }) {
                     Ok(_) => {
                         if !sent_first {
                             sent_first = true;
-                            info!("Video stream active — first frame sent ({len} bytes)");
+                            info!(
+                                "Video stream active — first frame sent ({len} bytes, {max_width}px max)"
+                            );
                         }
                     }
                     Err(e) => warn!("Video frame send failed ({len} bytes): {e}"),
@@ -343,7 +379,7 @@ fn stream_video_loop(
     Ok(())
 }
 
-fn frame_to_jpeg(frame: &CapturedFrame, max_width: u32) -> Result<Vec<u8>> {
+fn frame_to_jpeg(frame: &CapturedFrame, max_width: u32, quality: u8) -> Result<Vec<u8>> {
     use jpeg_encoder::{ColorType, Encoder};
 
     let scale = if frame.width > max_width {
@@ -369,7 +405,8 @@ fn frame_to_jpeg(frame: &CapturedFrame, max_width: u32) -> Result<Vec<u8>> {
     }
 
     let mut jpeg = Vec::new();
-    Encoder::new(&mut jpeg, 60).encode(&scaled, out_w, out_h, ColorType::Rgb)?;
+    Encoder::new(&mut jpeg, quality.clamp(40, 95))
+        .encode(&scaled, out_w, out_h, ColorType::Rgb)?;
     Ok(jpeg)
 }
 
