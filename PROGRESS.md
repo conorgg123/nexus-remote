@@ -23,7 +23,7 @@
 | CI: Rust + Flutter + Go | Done | `.github/workflows/ci.yml` |
 | E2E smoke script | Done | `scripts/e2e-local.ps1` |
 | Host web dashboard (localhost:9080) | Done | All sidebar pages + settings API |
-| Full LAN session on real device | Pending | Requires local hardware test |
+| Full LAN session on real device | In progress | iOS simulator LAN validated; host video-loop restart + monitor push added |
 
 ---
 
