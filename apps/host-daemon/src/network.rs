@@ -629,10 +629,7 @@ impl NetworkManager {
                                 let mut dash = dash_ref.write().await;
                                 let code = info.pairing_code.clone();
                                 dash.set_pairing_code(code.clone(), info.expires_in);
-                                dash.push_log(
-                                    "info",
-                                    format!("Pairing code refreshed — {code}"),
-                                );
+                                dash.push_log("info", format!("Pairing code refreshed — {code}"));
                                 info!("Pairing code refreshed: {code}");
                             }
                             Err(e) => warn!("Pairing code refresh failed: {e:#}"),

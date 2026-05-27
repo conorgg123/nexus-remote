@@ -83,8 +83,7 @@ impl SessionControl {
                 .get("bandwidth_mbps")
                 .and_then(|v| v.as_i64())
                 .unwrap_or(15) as u32;
-            self.jpeg_quality = (self.jpeg_quality as f32
-                * bandwidth_quality_factor(mbps)) as u8;
+            self.jpeg_quality = (self.jpeg_quality as f32 * bandwidth_quality_factor(mbps)) as u8;
             self.jpeg_quality = self.jpeg_quality.clamp(40, 95);
         }
         Ok(())

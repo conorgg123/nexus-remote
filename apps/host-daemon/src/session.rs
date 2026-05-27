@@ -208,9 +208,9 @@ async fn start_session(
         })
     }));
 
-    let session_control = Arc::new(StdMutex::new(SessionControl::new(
-        ScreenCapturer::new(capture_config.clone())?,
-    )));
+    let session_control = Arc::new(StdMutex::new(SessionControl::new(ScreenCapturer::new(
+        capture_config.clone(),
+    )?)));
     {
         let mut handler = input.lock().await;
         handler.set_session_control(session_control.clone());
@@ -247,9 +247,7 @@ async fn start_session(
                     Box::pin(async move {
                         let snapshot = {
                             let handler = input_for_open.lock().await;
-                            handler
-                                .monitors_snapshot_json()
-                                .map(|v| v.to_string())
+                            handler.monitors_snapshot_json().map(|v| v.to_string())
                         };
                         if let Some(text) = snapshot {
                             let _ = dc_for_open.send_text(text).await;
@@ -531,8 +529,7 @@ fn frame_to_jpeg(frame: &CapturedFrame, max_width: u32, quality: u8) -> Result<V
     }
 
     let mut jpeg = Vec::new();
-    Encoder::new(&mut jpeg, quality.clamp(40, 95))
-        .encode(&scaled, out_w, out_h, ColorType::Rgb)?;
+    Encoder::new(&mut jpeg, quality.clamp(40, 95)).encode(&scaled, out_w, out_h, ColorType::Rgb)?;
     Ok(jpeg)
 }
 

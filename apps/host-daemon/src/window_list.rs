@@ -33,7 +33,9 @@ pub fn list_visible_windows() -> Vec<WindowEntry> {
             if read == 0 {
                 return BOOL(1);
             }
-            let title = String::from_utf16_lossy(&buf[..read as usize]).trim().to_string();
+            let title = String::from_utf16_lossy(&buf[..read as usize])
+                .trim()
+                .to_string();
             if title.is_empty() {
                 return BOOL(1);
             }

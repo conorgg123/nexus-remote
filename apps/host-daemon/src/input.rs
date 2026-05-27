@@ -401,10 +401,8 @@ impl InputHandler {
             let screen_height = GetSystemMetrics(SM_CYVIRTUALSCREEN);
 
             // Normalized 0–65535 across the full virtual desktop (MOUSEEVENTF_VIRTUALDESK).
-            let norm_x =
-                ((abs_x - virt_left) as f64 / screen_width as f64 * 65535.0) as i32;
-            let norm_y =
-                ((abs_y - virt_top) as f64 / screen_height as f64 * 65535.0) as i32;
+            let norm_x = ((abs_x - virt_left) as f64 / screen_width as f64 * 65535.0) as i32;
+            let norm_y = ((abs_y - virt_top) as f64 / screen_height as f64 * 65535.0) as i32;
 
             let input = INPUT {
                 r#type: INPUT_MOUSE,
