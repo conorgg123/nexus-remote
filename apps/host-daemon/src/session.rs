@@ -12,6 +12,7 @@ use url::Url;
 
 use webrtc::api::interceptor_registry::register_default_interceptors;
 use webrtc::api::media_engine::MediaEngine;
+use webrtc::api::setting_engine::SettingEngine;
 use webrtc::api::APIBuilder;
 use webrtc::data_channel::data_channel_message::DataChannelMessage;
 use webrtc::ice_transport::ice_candidate::{RTCIceCandidate, RTCIceCandidateInit};
@@ -170,9 +171,23 @@ async fn start_session(
     media_engine.register_default_codecs()?;
     let mut registry = Registry::new();
     registry = register_default_interceptors(registry, &mut media_engine)?;
+
+    // Bump ICE keep-alive / disconnect tolerance so a brief idle period
+    // (e.g. a static desktop) doesn't tear down the session.
+    //   disconnected_timeout — default 5s → 20s
+    //   failed_timeout       — default 25s → 35s
+    //   keep_alive_interval  — default 2s → 1s (more aggressive pings)
+    let mut setting_engine = SettingEngine::default();
+    setting_engine.set_ice_timeouts(
+        Some(std::time::Duration::from_secs(20)),
+        Some(std::time::Duration::from_secs(35)),
+        Some(std::time::Duration::from_secs(1)),
+    );
+
     let api = APIBuilder::new()
         .with_media_engine(media_engine)
         .with_interceptor_registry(registry)
+        .with_setting_engine(setting_engine)
         .build();
 
     let pc = Arc::new(
@@ -427,7 +442,12 @@ fn stream_video_loop(
     let mut consecutive_capture_errors: u32 = 0;
     let mut frame_id: u32 = 0;
     let mut logged_send_error_once = false;
+    let mut last_sent: Option<std::time::Instant> = None;
+    let mut last_frame: Option<CapturedFrame> = None;
     const MAX_CONSECUTIVE_CAPTURE_ERRORS: u32 = 30;
+    // Force at least one frame per IDLE_REFRESH so the data channel keeps
+    // generating SCTP traffic and ICE doesn't time out on a static screen.
+    const IDLE_REFRESH: std::time::Duration = std::time::Duration::from_secs(2);
 
     loop {
         if !matches!(pc.connection_state(), RTCPeerConnectionState::Connected) {
@@ -471,6 +491,7 @@ fn stream_video_loop(
                     let len = jpeg.len();
                     match send_jpeg_chunked(&video_dc, &runtime, &jpeg, frame_id) {
                         Ok(()) => {
+                            last_sent = Some(std::time::Instant::now());
                             if !sent_first {
                                 sent_first = true;
                                 info!(
@@ -486,10 +507,27 @@ fn stream_video_loop(
                         }
                     }
                 }
+                last_frame = Some(frame);
             }
             Ok(None) => {
-                // No new frame yet (DXGI duplication idle). Skip; do NOT count
-                // as an error, do NOT spam the input channel.
+                // No new frame from DXGI (screen idle). If it's been too long
+                // since we sent anything, resend the last known frame so the
+                // data channel keeps emitting SCTP traffic — this prevents
+                // ICE keepalive starvation when the desktop is static.
+                let should_refresh = sent_first
+                    && last_sent
+                        .map(|t| t.elapsed() >= IDLE_REFRESH)
+                        .unwrap_or(false);
+                if should_refresh {
+                    if let Some(frame) = last_frame.as_ref() {
+                        if let Ok(jpeg) = frame_to_jpeg(frame, max_width, quality) {
+                            frame_id = frame_id.wrapping_add(1);
+                            if send_jpeg_chunked(&video_dc, &runtime, &jpeg, frame_id).is_ok() {
+                                last_sent = Some(std::time::Instant::now());
+                            }
+                        }
+                    }
+                }
             }
             Err(e) => {
                 consecutive_capture_errors += 1;
@@ -520,8 +558,9 @@ fn stream_video_loop(
 const NXVJ_MAGIC: &[u8; 4] = b"NXVJ";
 const NXVJ_CHUNK_PAYLOAD: usize = 14 * 1024;
 
-/// Split a JPEG frame into NXVJ-framed binary chunks and send each one over
-/// the video data channel. The mobile client reassembles by `frame_id`.
+/// Split a JPEG frame into NXVJ-framed binary chunks and send them all over
+/// the video data channel in a single `block_on` (one async task that awaits
+/// each chunk sequentially). The mobile client reassembles by `frame_id`.
 fn send_jpeg_chunked(
     video_dc: &Arc<webrtc::data_channel::RTCDataChannel>,
     runtime: &tokio::runtime::Handle,
@@ -534,6 +573,7 @@ fn send_jpeg_chunked(
     }
     let total_u16 = total as u16;
 
+    let mut chunk_bufs: Vec<Bytes> = Vec::with_capacity(total);
     for (i, chunk) in jpeg.chunks(NXVJ_CHUNK_PAYLOAD).enumerate() {
         let mut buf = Vec::with_capacity(16 + chunk.len());
         buf.extend_from_slice(NXVJ_MAGIC);
@@ -542,10 +582,16 @@ fn send_jpeg_chunked(
         buf.extend_from_slice(&total_u16.to_be_bytes());
         buf.extend_from_slice(&(chunk.len() as u32).to_be_bytes());
         buf.extend_from_slice(chunk);
-
-        let dc = video_dc.clone();
-        runtime.block_on(async move { dc.send(&Bytes::from(buf)).await })?;
+        chunk_bufs.push(Bytes::from(buf));
     }
+
+    let dc = video_dc.clone();
+    runtime.block_on(async move {
+        for buf in chunk_bufs {
+            dc.send(&buf).await?;
+        }
+        Ok::<(), webrtc::Error>(())
+    })?;
     Ok(())
 }
 

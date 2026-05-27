@@ -93,6 +93,7 @@ class WebRTCSession {
 
   Timer? _statsTimer;
   Timer? _answerTimeout;
+  Timer? _disconnectedRecoveryTimer;
   List<Map<String, dynamic>> _iceServers = _defaultIceServers();
   bool _connectInFlight = false;
   bool _useRelay = false;
@@ -232,12 +233,29 @@ class WebRTCSession {
       _peerConnection!.onConnectionState = (state) {
         switch (state) {
           case RTCPeerConnectionState.RTCPeerConnectionStateConnected:
+            // Cancel any pending recovery — we're back.
+            _disconnectedRecoveryTimer?.cancel();
+            _disconnectedRecoveryTimer = null;
             _markPeerConnected();
             break;
           case RTCPeerConnectionState.RTCPeerConnectionStateDisconnected:
-            unawaited(_scheduleReconnect());
+            // ICE Disconnected is often transient (idle screen, brief packet
+            // loss). Don't tear down immediately — give ICE 15s to recover.
+            _disconnectedRecoveryTimer?.cancel();
+            _disconnectedRecoveryTimer = Timer(
+              const Duration(seconds: 15),
+              () {
+                if (_peerConnection?.connectionState ==
+                    RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
+                  return;
+                }
+                unawaited(_scheduleReconnect());
+              },
+            );
             break;
           case RTCPeerConnectionState.RTCPeerConnectionStateFailed:
+            _disconnectedRecoveryTimer?.cancel();
+            _disconnectedRecoveryTimer = null;
             unawaited(_handleConnectionFailure());
             break;
           default:
@@ -651,6 +669,8 @@ class WebRTCSession {
   Future<void> _tearDownPeer() async {
     _answerTimeout?.cancel();
     _statsTimer?.cancel();
+    _disconnectedRecoveryTimer?.cancel();
+    _disconnectedRecoveryTimer = null;
     await _signalingSub?.cancel();
     _signalingSub = null;
     await _dataChannel?.close();
@@ -783,6 +803,7 @@ class WebRTCSession {
   void dispose() {
     _answerTimeout?.cancel();
     _statsTimer?.cancel();
+    _disconnectedRecoveryTimer?.cancel();
     unawaited(_tearDownPeer());
     unawaited(_remoteRenderer?.dispose());
     _remoteRenderer = null;
