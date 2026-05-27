@@ -229,6 +229,45 @@ async fn start_session(
         let runtime = runtime.clone();
         Box::pin(async move {
             if label == "input" || label.is_empty() {
+                // Register the input channel on the handler so the host can push
+                // async events (monitors list, host_error) back to the mobile client.
+                {
+                    let mut handler = input_for_dc.lock().await;
+                    handler.set_input_dc(dc.clone());
+                }
+
+                // Push initial monitors snapshot once the channel is open, so the
+                // mobile coordinate mapper stops using the 1920x1080 default the
+                // moment the session starts.
+                let dc_for_open = dc_for_reply.clone();
+                let input_for_open = input_for_dc.clone();
+                dc.on_open(Box::new(move || {
+                    let dc_for_open = dc_for_open.clone();
+                    let input_for_open = input_for_open.clone();
+                    Box::pin(async move {
+                        let snapshot = {
+                            let handler = input_for_open.lock().await;
+                            handler
+                                .monitors_snapshot_json()
+                                .map(|v| v.to_string())
+                        };
+                        if let Some(text) = snapshot {
+                            let _ = dc_for_open.send_text(text).await;
+                        }
+                    })
+                }));
+
+                let dc_for_close = dc_for_reply.clone();
+                let input_for_close = input_for_dc.clone();
+                dc.on_close(Box::new(move || {
+                    let _ = dc_for_close.clone();
+                    let input_for_close = input_for_close.clone();
+                    Box::pin(async move {
+                        let mut handler = input_for_close.lock().await;
+                        handler.clear_input_dc();
+                    })
+                }));
+
                 dc.on_message(Box::new(move |msg: DataChannelMessage| {
                     let input_for_dc = input_for_dc.clone();
                     let dc_for_reply = dc_for_reply.clone();
@@ -249,15 +288,17 @@ async fn start_session(
                 info!("Video channel negotiated — starting capture stream");
                 let video_dc = dc;
                 let pc_loop = pc_for_video.clone();
+                let control_for_loop = session_control_video.clone();
+                let input_err = input_for_dc.clone();
+                let runtime_for_loop = runtime.clone();
                 std::thread::spawn(move || {
-                    if let Err(e) = stream_video_loop(
-                        session_control_video,
+                    run_video_loop_with_restart(
+                        control_for_loop,
                         video_dc,
                         pc_loop,
-                        runtime,
-                    ) {
-                        error!("Video loop ended: {e:#}");
-                    }
+                        runtime_for_loop,
+                        input_err,
+                    );
                 });
             }
         })
@@ -308,6 +349,71 @@ async fn start_session(
     })
 }
 
+/// Run the video capture/send loop, automatically reinitialising the capturer
+/// and restarting on transient errors while the peer connection is still live.
+/// Errors are also pushed to the input channel as JSON so the mobile client
+/// can surface a real reason instead of an indefinite "Waiting for desktop video…".
+fn run_video_loop_with_restart(
+    session_control: Arc<StdMutex<SessionControl>>,
+    video_dc: Arc<webrtc::data_channel::RTCDataChannel>,
+    pc: Arc<RTCPeerConnection>,
+    runtime: tokio::runtime::Handle,
+    input: Arc<Mutex<InputHandler>>,
+) {
+    let mut attempt: u32 = 0;
+    loop {
+        match stream_video_loop(
+            session_control.clone(),
+            video_dc.clone(),
+            pc.clone(),
+            runtime.clone(),
+        ) {
+            Ok(_) => {
+                debug!("Video loop ended cleanly (peer closed)");
+                break;
+            }
+            Err(e) => {
+                attempt += 1;
+                error!("Video loop error (attempt {attempt}): {e:#}");
+                push_error_to_input(&runtime, &input, "video_loop", &format!("{e:#}"));
+
+                if matches!(
+                    pc.connection_state(),
+                    RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed
+                ) {
+                    break;
+                }
+
+                let backoff_ms = (250u64 * (1 << attempt.min(5))).min(5_000);
+                std::thread::sleep(std::time::Duration::from_millis(backoff_ms));
+            }
+        }
+    }
+}
+
+/// Send a structured error onto the input data channel so the mobile client
+/// can show what actually went wrong on the host (capture, encoder, etc.).
+fn push_error_to_input(
+    runtime: &tokio::runtime::Handle,
+    input: &Arc<Mutex<InputHandler>>,
+    kind: &str,
+    message: &str,
+) {
+    let payload = serde_json::json!({
+        "type": "host_error",
+        "kind": kind,
+        "message": message,
+    })
+    .to_string();
+    let input = input.clone();
+    runtime.spawn(async move {
+        let guard = input.lock().await;
+        if let Some(dc) = guard.input_dc() {
+            let _ = dc.send_text(payload).await;
+        }
+    });
+}
+
 fn stream_video_loop(
     session_control: Arc<StdMutex<SessionControl>>,
     video_dc: Arc<webrtc::data_channel::RTCDataChannel>,
@@ -320,6 +426,8 @@ fn stream_video_loop(
     }
 
     let mut sent_first = false;
+    let mut consecutive_capture_errors: u32 = 0;
+    const MAX_CONSECUTIVE_CAPTURE_ERRORS: u32 = 30;
 
     loop {
         if !matches!(pc.connection_state(), RTCPeerConnectionState::Connected) {
@@ -350,25 +458,43 @@ fn stream_video_loop(
         };
         let frame_delay = std::time::Duration::from_millis(1000 / fps as u64);
 
-        if let Ok(frame) = session_control
+        match session_control
             .lock()
             .unwrap()
             .capturer_mut()
             .capture_frame()
         {
-            if let Ok(jpeg) = frame_to_jpeg(&frame, max_width, quality) {
-                let dc = video_dc.clone();
-                let len = jpeg.len();
-                match runtime.block_on(async move { dc.send(&Bytes::from(jpeg)).await }) {
-                    Ok(_) => {
-                        if !sent_first {
-                            sent_first = true;
-                            info!(
-                                "Video stream active — first frame sent ({len} bytes, {max_width}px max)"
-                            );
+            Ok(frame) => {
+                consecutive_capture_errors = 0;
+                if let Ok(jpeg) = frame_to_jpeg(&frame, max_width, quality) {
+                    let dc = video_dc.clone();
+                    let len = jpeg.len();
+                    match runtime.block_on(async move { dc.send(&Bytes::from(jpeg)).await }) {
+                        Ok(_) => {
+                            if !sent_first {
+                                sent_first = true;
+                                info!(
+                                    "Video stream active — first frame sent ({len} bytes, {max_width}px max)"
+                                );
+                            }
                         }
+                        Err(e) => warn!("Video frame send failed ({len} bytes): {e}"),
                     }
-                    Err(e) => warn!("Video frame send failed ({len} bytes): {e}"),
+                }
+            }
+            Err(e) => {
+                consecutive_capture_errors += 1;
+                if consecutive_capture_errors == 1 || consecutive_capture_errors % 10 == 0 {
+                    warn!(
+                        "Capture frame failed ({} consecutive): {e}",
+                        consecutive_capture_errors
+                    );
+                }
+                if consecutive_capture_errors >= MAX_CONSECUTIVE_CAPTURE_ERRORS {
+                    anyhow::bail!(
+                        "Capture failed {} times in a row — reinitializing capturer",
+                        consecutive_capture_errors
+                    );
                 }
             }
         }

@@ -98,6 +98,10 @@ impl SessionControl {
         self.capturer.monitors()
     }
 
+    pub fn selected_monitor(&self) -> Option<&MonitorInfo> {
+        self.monitors().get(self.capturer.selected_monitor_index())
+    }
+
     pub fn list_monitors_json(&self) -> serde_json::Value {
         json!({
             "type": "monitors",
@@ -106,7 +110,10 @@ impl SessionControl {
                 "name": m.name,
                 "width": m.width,
                 "height": m.height,
+                "x": m.x,
+                "y": m.y,
                 "is_primary": m.is_primary,
+                "scale_factor": m.scale_factor,
             })).collect::<Vec<_>>(),
             "selected": self.capturer.selected_monitor_index(),
         })

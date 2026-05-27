@@ -50,6 +50,8 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
   List<RemoteMonitor> _monitors = [];
   StreamSubscription<List<RemoteMonitor>>? _monitorsSub;
   StreamSubscription<String>? _clipboardSub;
+  StreamSubscription<String>? _hostErrorSub;
+  String? _hostError;
 
   @override
   void initState() {
@@ -59,6 +61,7 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
   }
 
   Future<void> _bootstrap() async {
+    await ref.read(settingsProvider.notifier).ensureFitForFirstSession();
     await ref.read(mobileClientIdProvider.future);
     if (!mounted) return;
 
@@ -76,7 +79,12 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
     _session = session;
 
     session.jpegFrameStream.listen((frame) {
-      if (mounted) setState(() => _jpegFrame = frame);
+      if (mounted) {
+        setState(() {
+          _jpegFrame = frame;
+          _hostError = null;
+        });
+      }
     });
 
     _monitorsSub = session.monitorsStream.listen((monitors) {
@@ -90,6 +98,10 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Copied ${text.length} chars from host')),
       );
+    });
+
+    _hostErrorSub = session.hostErrorStream.listen((message) {
+      if (mounted) setState(() => _hostError = message);
     });
 
     await session.initialize();
@@ -108,6 +120,7 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
   void dispose() {
     _monitorsSub?.cancel();
     _clipboardSub?.cancel();
+    _hostErrorSub?.cancel();
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     _session?.disconnect();
     super.dispose();
@@ -889,27 +902,43 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
   }
 
   Widget _buildWaitingForVideoOverlay() {
+    final hostDetail = _hostError;
     return Container(
       color: Colors.black54,
-      child: const Center(
+      child: Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            CircularProgressIndicator(color: NexusTheme.primary),
-            SizedBox(height: 16),
-            Text(
+            const CircularProgressIndicator(color: NexusTheme.primary),
+            const SizedBox(height: 16),
+            const Text(
               'Waiting for desktop video…',
               style: TextStyle(color: Colors.white, fontSize: 16),
             ),
-            SizedBox(height: 8),
-            Padding(
-              padding: EdgeInsets.symmetric(horizontal: 28),
-              child: Text(
-                'WebRTC is up, but no frames yet. On Windows, rebuild the host and check logs for “Video channel negotiated” and “first frame sent”.',
-                style: TextStyle(color: NexusTheme.textSecondary, fontSize: 13),
-                textAlign: TextAlign.center,
+            if (hostDetail != null && hostDetail.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 28),
+                child: Text(
+                  'Windows host: $hostDetail',
+                  style: const TextStyle(
+                    color: Color(0xFFFFB74D),
+                    fontSize: 13,
+                  ),
+                  textAlign: TextAlign.center,
+                ),
               ),
-            ),
+            ] else ...[
+              const SizedBox(height: 8),
+              const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 28),
+                child: Text(
+                  'WebRTC is up, but no frames yet. Rebuild the Windows host and check logs for “Video channel negotiated” and “first frame sent”.',
+                  style: TextStyle(color: NexusTheme.textSecondary, fontSize: 13),
+                  textAlign: TextAlign.center,
+                ),
+              ),
+            ],
           ],
         ),
       ),

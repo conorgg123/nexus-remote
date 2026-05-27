@@ -220,6 +220,9 @@ pub struct InputHandler {
     #[cfg(target_os = "windows")]
     last_mouse_pos: (i32, i32),
     session_control: Option<Arc<StdMutex<SessionControl>>>,
+    /// The input data channel for the active session, used to push async
+    /// host events (monitors list, host errors) back to the mobile client.
+    input_dc: Option<Arc<webrtc::data_channel::RTCDataChannel>>,
 }
 
 impl InputHandler {
@@ -229,11 +232,34 @@ impl InputHandler {
             #[cfg(target_os = "windows")]
             last_mouse_pos: (0, 0),
             session_control: None,
+            input_dc: None,
         })
     }
 
     pub fn set_session_control(&mut self, control: Arc<StdMutex<SessionControl>>) {
         self.session_control = Some(control);
+    }
+
+    pub fn set_input_dc(&mut self, dc: Arc<webrtc::data_channel::RTCDataChannel>) {
+        self.input_dc = Some(dc);
+    }
+
+    pub fn clear_input_dc(&mut self) {
+        self.input_dc = None;
+    }
+
+    pub fn input_dc(&self) -> Option<Arc<webrtc::data_channel::RTCDataChannel>> {
+        self.input_dc.clone()
+    }
+
+    /// Snapshot of the current monitors list as a JSON value suitable for
+    /// sending to the mobile client. Returns None if session control is not
+    /// yet attached. The SessionControl lock is acquired and released
+    /// synchronously so this is safe to call from async contexts.
+    pub fn monitors_snapshot_json(&self) -> Option<serde_json::Value> {
+        let control = self.session_control.as_ref()?;
+        let guard = control.lock().ok()?;
+        Some(guard.list_monitors_json())
     }
 
     /// Process an input event
@@ -354,24 +380,31 @@ impl InputHandler {
             MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT,
         };
         use windows::Win32::UI::WindowsAndMessaging::{
-            GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+            GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+            SM_YVIRTUALSCREEN,
         };
 
         let (abs_x, abs_y) = if relative {
             (self.last_mouse_pos.0 + x, self.last_mouse_pos.1 + y)
         } else {
-            (x, y)
+            // Mobile sends monitor-local pixels; translate to virtual-desktop coords.
+            let (offset_x, offset_y) = self.selected_monitor_offset();
+            (x + offset_x, y + offset_y)
         };
 
         self.last_mouse_pos = (abs_x, abs_y);
 
         unsafe {
+            let virt_left = GetSystemMetrics(SM_XVIRTUALSCREEN);
+            let virt_top = GetSystemMetrics(SM_YVIRTUALSCREEN);
             let screen_width = GetSystemMetrics(SM_CXVIRTUALSCREEN);
             let screen_height = GetSystemMetrics(SM_CYVIRTUALSCREEN);
 
-            // Convert to normalized coordinates (0-65535)
-            let norm_x = (abs_x as f64 / screen_width as f64 * 65535.0) as i32;
-            let norm_y = (abs_y as f64 / screen_height as f64 * 65535.0) as i32;
+            // Normalized 0–65535 across the full virtual desktop (MOUSEEVENTF_VIRTUALDESK).
+            let norm_x =
+                ((abs_x - virt_left) as f64 / screen_width as f64 * 65535.0) as i32;
+            let norm_y =
+                ((abs_y - virt_top) as f64 / screen_height as f64 * 65535.0) as i32;
 
             let input = INPUT {
                 r#type: INPUT_MOUSE,
@@ -392,6 +425,21 @@ impl InputHandler {
 
         debug!("Mouse move: ({}, {})", abs_x, abs_y);
         Ok(())
+    }
+
+    /// Virtual-desktop origin offset for the monitor currently being captured.
+    #[cfg(target_os = "windows")]
+    fn selected_monitor_offset(&self) -> (i32, i32) {
+        let Some(control) = &self.session_control else {
+            return (0, 0);
+        };
+        let Ok(guard) = control.lock() else {
+            return (0, 0);
+        };
+        guard
+            .selected_monitor()
+            .map(|m| (m.x, m.y))
+            .unwrap_or((0, 0))
     }
 
     #[cfg(not(target_os = "windows"))]

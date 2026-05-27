@@ -134,6 +134,7 @@ impl ScreenCapturer {
         use windows::Win32::Graphics::Gdi::{
             EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW,
         };
+        use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 
         let mut monitors: Vec<MonitorInfo> = Vec::new();
 
@@ -154,6 +155,18 @@ impl ScreenCapturer {
                     &info.szDevice[..info.szDevice.iter().position(|&c| c == 0).unwrap_or(32)],
                 );
 
+                // Real DPI scale: GetDpiForMonitor returns logical DPI per axis.
+                // 96 DPI = 1.0x; 144 = 1.5x; 192 = 2.0x. Falls back to 1.0 on failure.
+                let mut dpi_x: u32 = 96;
+                let mut dpi_y: u32 = 96;
+                let _ = GetDpiForMonitor(
+                    hmonitor,
+                    MDT_EFFECTIVE_DPI,
+                    &mut dpi_x as *mut _,
+                    &mut dpi_y as *mut _,
+                );
+                let scale_factor = (dpi_x as f32 / 96.0).max(0.1);
+
                 monitors.push(MonitorInfo {
                     index: monitors.len(),
                     name,
@@ -162,7 +175,7 @@ impl ScreenCapturer {
                     x: rect.left,
                     y: rect.top,
                     is_primary: info.monitorInfo.dwFlags & 1 != 0,
-                    scale_factor: 1.0, // TODO: Get actual DPI
+                    scale_factor,
                 });
             }
 

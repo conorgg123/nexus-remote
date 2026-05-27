@@ -138,6 +138,18 @@ class SettingsNotifier extends StateNotifier<AppSettings> {
   }
 
   static const _key = 'nexus_app_settings';
+  static const _firstSessionKey = 'nexus_first_session_scaling';
+
+  /// On the very first remote session, force Fit scaling so taps map cleanly
+  /// before the user discovers Fill/Pixel modes.
+  Future<void> ensureFitForFirstSession() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (prefs.getBool(_firstSessionKey) == true) return;
+    await prefs.setBool(_firstSessionKey, true);
+    if (state.scalingMode != 'fit') {
+      await setScalingMode('fit');
+    }
+  }
 
   Future<void> _load() async {
     final prefs = await SharedPreferences.getInstance();

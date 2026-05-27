@@ -109,6 +109,7 @@ class WebRTCSession {
   final _monitorsController = StreamController<List<RemoteMonitor>>.broadcast();
   final _hostClipboardController = StreamController<String>.broadcast();
   final _windowsController = StreamController<List<RemoteWindow>>.broadcast();
+  final _hostErrorController = StreamController<String>.broadcast();
 
   WebRTCSession({
     required this.hostDeviceId,
@@ -130,6 +131,7 @@ class WebRTCSession {
   Stream<List<RemoteMonitor>> get monitorsStream => _monitorsController.stream;
   Stream<String> get hostClipboardStream => _hostClipboardController.stream;
   Stream<List<RemoteWindow>> get windowsStream => _windowsController.stream;
+  Stream<String> get hostErrorStream => _hostErrorController.stream;
   Stream<int> get reconnectAttemptStream => _reconnectController.stream;
   SessionState get state => _state;
   int get reconnectAttempt => _reconnectAttempt;
@@ -413,6 +415,11 @@ class WebRTCSession {
             _monitorsController.add(monitors);
             final selected = map['selected'];
             if (selected is int) _selectedMonitor = selected;
+          }
+        } else if (type == 'host_error') {
+          final message = map['message'] as String?;
+          if (message != null && message.isNotEmpty) {
+            _hostErrorController.add(message);
           }
         } else if (type == 'clipboard') {
           final text = map['text'] as String?;
@@ -707,6 +714,7 @@ class WebRTCSession {
     _monitorsController.close();
     _hostClipboardController.close();
     _windowsController.close();
+    _hostErrorController.close();
     _reconnectController.close();
   }
 }
