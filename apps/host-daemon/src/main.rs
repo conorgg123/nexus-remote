@@ -111,7 +111,10 @@ async fn main() -> Result<()> {
     let network = network::NetworkManager::new(&cfg, security.clone()).await?;
     info!("Network manager initialized");
 
-    let registration = match network.start_listening().await {
+    let registration = match network
+        .start_listening_with_dashboard(dashboard_state.clone())
+        .await
+    {
         Ok(info) => info,
         Err(e) => {
             warn!("Rendezvous registration failed: {e:#} — dashboard still available");
@@ -126,8 +129,7 @@ async fn main() -> Result<()> {
     let pairing_code = registration.pairing_code.clone();
     {
         let mut dash = dashboard_state.write().await;
-        dash.pairing_code = pairing_code.clone();
-        dash.pairing_expires_secs = registration.expires_in;
+        dash.set_pairing_code(pairing_code.clone(), registration.expires_in);
         dash.stun_connected = true;
         dash.relay_active = config.read().await.relay_server.is_some();
         if pairing_code != "------" {

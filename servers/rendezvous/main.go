@@ -115,6 +115,9 @@ func (s *Server) RegisterDevice(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.mu.Lock()
+	if existing, ok := s.devices[req.DeviceID]; ok && existing.PairingCode != "" {
+		delete(s.byPairing, strings.ToUpper(existing.PairingCode))
+	}
 	s.devices[req.DeviceID] = device
 	s.byPairing[strings.ToUpper(pairingCode)] = device
 	s.mu.Unlock()

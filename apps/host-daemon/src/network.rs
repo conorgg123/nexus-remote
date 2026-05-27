@@ -566,30 +566,115 @@ impl NetworkManager {
         info!("Network manager listening for connections");
 
         let registration = self.register_with_rendezvous().await?;
-        self.start_heartbeat();
+        self.start_heartbeat(None);
+
+        Ok(registration)
+    }
+
+    /// Start listening and refresh pairing codes on the dashboard before they expire.
+    pub async fn start_listening_with_dashboard(
+        &self,
+        dashboard: Arc<RwLock<crate::dashboard::DashboardState>>,
+    ) -> Result<RegistrationInfo> {
+        info!("Network manager listening for connections");
+
+        let registration = self.register_with_rendezvous().await?;
+        self.start_heartbeat(Some(dashboard));
 
         Ok(registration)
     }
 
     /// Register with rendezvous server
     async fn register_with_rendezvous(&self) -> Result<RegistrationInfo> {
-        let base = self.config.rendezvous_server.trim_end_matches('/');
+        let client = reqwest::Client::new();
+        let info = Self::register_with_rendezvous_client(
+            &client,
+            &self.config.rendezvous_server,
+            self.security.as_ref(),
+        )
+        .await?;
+
+        info!(
+            "Registered with rendezvous — pairing code {} (expires in {}s)",
+            info.pairing_code, info.expires_in
+        );
+
+        Ok(info)
+    }
+
+    /// Start heartbeat task; optionally refresh registration before pairing codes expire.
+    fn start_heartbeat(&self, dashboard: Option<Arc<RwLock<crate::dashboard::DashboardState>>>) {
+        let rendezvous = self.config.rendezvous_server.clone();
+        let device_id = self.security.device_id().to_string();
+        let security = self.security.clone();
+
+        tokio::spawn(async move {
+            let mut interval = interval(Duration::from_secs(30));
+            let client = reqwest::Client::new();
+
+            loop {
+                interval.tick().await;
+
+                if let Some(dash_ref) = &dashboard {
+                    let should_refresh = dash_ref.read().await.pairing_remaining_secs() <= 60;
+                    if should_refresh {
+                        match Self::register_with_rendezvous_client(
+                            &client,
+                            &rendezvous,
+                            security.as_ref(),
+                        )
+                        .await
+                        {
+                            Ok(info) => {
+                                let mut dash = dash_ref.write().await;
+                                let code = info.pairing_code.clone();
+                                dash.set_pairing_code(code.clone(), info.expires_in);
+                                dash.push_log(
+                                    "info",
+                                    format!("Pairing code refreshed — {code}"),
+                                );
+                                info!("Pairing code refreshed: {code}");
+                            }
+                            Err(e) => warn!("Pairing code refresh failed: {e:#}"),
+                        }
+                    }
+                }
+
+                let url = format!(
+                    "{}/api/v1/devices/{}/heartbeat",
+                    rendezvous.trim_end_matches('/'),
+                    device_id
+                );
+                if let Err(e) = client.post(&url).send().await {
+                    warn!("Heartbeat failed: {e}");
+                } else {
+                    debug!("Heartbeat sent");
+                }
+            }
+        });
+    }
+
+    async fn register_with_rendezvous_client(
+        client: &reqwest::Client,
+        rendezvous_base: &str,
+        security: &SecurityContext,
+    ) -> Result<RegistrationInfo> {
+        let base = rendezvous_base.trim_end_matches('/');
         let url = format!("{base}/api/v1/devices/register");
 
         let public_key = base64::Engine::encode(
             &base64::engine::general_purpose::STANDARD,
-            self.security.public_key(),
+            security.public_key(),
         );
 
         let body = serde_json::json!({
-            "device_id": self.security.device_id(),
+            "device_id": security.device_id(),
             "public_key": public_key,
             "name": std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Nexus Host".to_string()),
             "platform": "windows",
-            "local_ip": "127.0.0.1",
+            "local_ip": crate::dashboard::detect_local_ip(),
         });
 
-        let client = reqwest::Client::new();
         let response = client
             .post(&url)
             .json(&body)
@@ -606,40 +691,10 @@ impl NetworkManager {
             .await
             .context("Invalid rendezvous registration response")?;
 
-        info!(
-            "Registered with rendezvous — pairing code {} (expires in {}s)",
-            reg.pairing_code, reg.expires_in
-        );
-
         Ok(RegistrationInfo {
             pairing_code: reg.pairing_code,
             expires_in: reg.expires_in as u64,
         })
-    }
-
-    /// Start heartbeat task
-    fn start_heartbeat(&self) {
-        let rendezvous = self.config.rendezvous_server.clone();
-        let device_id = self.security.device_id().to_string();
-
-        tokio::spawn(async move {
-            let mut interval = interval(Duration::from_secs(30));
-            let client = reqwest::Client::new();
-
-            loop {
-                interval.tick().await;
-                let url = format!(
-                    "{}/api/v1/devices/{}/heartbeat",
-                    rendezvous.trim_end_matches('/'),
-                    device_id
-                );
-                if let Err(e) = client.post(&url).send().await {
-                    warn!("Heartbeat failed: {e}");
-                } else {
-                    debug!("Heartbeat sent");
-                }
-            }
-        });
     }
 }
 

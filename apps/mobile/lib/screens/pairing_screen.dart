@@ -426,7 +426,8 @@ class _PairingScreenState extends ConsumerState<PairingScreen> {
       if (device == null) {
         setState(() {
           _phase = _PairingPhase.error;
-          _errorMessage = 'Device not found — check the code';
+          _errorMessage =
+              'No PC registered with that code. Get a fresh code from the Windows dashboard (http://127.0.0.1:9080) — codes expire after 5 minutes.';
         });
         return;
       }

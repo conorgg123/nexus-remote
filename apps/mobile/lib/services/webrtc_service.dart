@@ -67,6 +67,24 @@ class WebRTCSession {
   SessionState get state => _state;
   RTCVideoRenderer? get remoteRenderer => _remoteRenderer;
 
+  Stream<SessionState> watchState() {
+    return Stream<SessionState>.multi((controller) {
+      controller.add(_state);
+      final sub = _stateController.stream.listen(
+        controller.add,
+        onError: controller.addError,
+        onDone: controller.close,
+      );
+      controller.onCancel = () => sub.cancel();
+    });
+  }
+
+  void _markConnected() {
+    if (_state == SessionState.connected) return;
+    _setState(SessionState.connected);
+    _startStatsCollection();
+  }
+
   void _setState(SessionState newState) {
     _state = newState;
     _stateController.add(newState);
@@ -107,6 +125,7 @@ class WebRTCSession {
       _peerConnection!.onTrack = (event) {
         if (event.track.kind == 'video') {
           _remoteRenderer!.srcObject = event.streams[0];
+          _markConnected();
         }
       };
 
@@ -118,6 +137,7 @@ class WebRTCSession {
           channel.onMessage = (message) {
             if (message.isBinary) {
               _jpegFrameController.add(message.binary);
+              _markConnected();
             }
           };
         }
@@ -126,8 +146,7 @@ class WebRTCSession {
       _peerConnection!.onConnectionState = (state) {
         switch (state) {
           case RTCPeerConnectionState.RTCPeerConnectionStateConnected:
-            _setState(SessionState.connected);
-            _startStatsCollection();
+            _markConnected();
             break;
           case RTCPeerConnectionState.RTCPeerConnectionStateDisconnected:
             _setState(SessionState.reconnecting);
@@ -150,6 +169,13 @@ class WebRTCSession {
         RTCDataChannelInit()..ordered = true,
       );
       _setupDataChannel();
+
+      _peerConnection!.onIceConnectionState = (state) {
+        if (state == RTCIceConnectionState.RTCIceConnectionStateConnected ||
+            state == RTCIceConnectionState.RTCIceConnectionStateCompleted) {
+          _markConnected();
+        }
+      };
 
       final offer = await _peerConnection!.createOffer({
         'offerToReceiveVideo': true,
@@ -348,7 +374,7 @@ final webRTCSessionProvider =
 final sessionStateProvider =
     StreamProvider.family<SessionState, String>((ref, hostDeviceId) {
   final session = ref.watch(webRTCSessionProvider(hostDeviceId));
-  return session.stateStream;
+  return session.watchState();
 });
 
 final connectionQualityProvider =

@@ -109,6 +109,8 @@ pub struct DashboardState {
     pub started_at: Instant,
     pub pairing_code: String,
     pub pairing_expires_secs: u64,
+    pub pairing_registered_at: Option<Instant>,
+    pub pairing_ttl_secs: u64,
     pub device_id: String,
     pub device_name: String,
     pub local_ip: String,
@@ -140,6 +142,8 @@ impl DashboardState {
             started_at: Instant::now(),
             pairing_code: String::new(),
             pairing_expires_secs: 0,
+            pairing_registered_at: None,
+            pairing_ttl_secs: 300,
             device_id,
             device_name,
             local_ip: detect_local_ip(),
@@ -229,11 +233,38 @@ impl DashboardState {
         self.require_pairing = config.security.require_pairing;
     }
 
+    pub fn set_pairing_code(&mut self, code: String, ttl_secs: u64) {
+        self.pairing_code = code;
+        self.pairing_ttl_secs = ttl_secs;
+        self.pairing_registered_at = Some(Instant::now());
+        self.pairing_expires_secs = ttl_secs;
+    }
+
+    pub fn pairing_remaining_secs(&self) -> u64 {
+        match self.pairing_registered_at {
+            Some(at) => {
+                let elapsed = at.elapsed().as_secs();
+                if elapsed >= self.pairing_ttl_secs {
+                    0
+                } else {
+                    self.pairing_ttl_secs - elapsed
+                }
+            }
+            None => 0,
+        }
+    }
+
     pub fn snapshot(&self) -> DashboardSnapshot {
         let secs = self.started_at.elapsed().as_secs();
         let version = env!("CARGO_PKG_VERSION").to_string();
         let (cpu, ram) = system_metrics();
         let session_active = self.recent_sessions.iter().any(|s| s.active);
+        let pairing_remaining = self.pairing_remaining_secs();
+        let pairing_code = if pairing_remaining > 0 {
+            self.pairing_code.clone()
+        } else {
+            "------".to_string()
+        };
         DashboardSnapshot {
             daemon_running: true,
             version: version.clone(),
@@ -242,8 +273,8 @@ impl DashboardState {
             device_name: self.device_name.clone(),
             host_id: self.device_id.clone(),
             os_label: os_label(),
-            pairing_code: self.pairing_code.clone(),
-            pairing_expires_secs: self.pairing_expires_secs,
+            pairing_code,
+            pairing_expires_secs: pairing_remaining,
             local_ip: self.local_ip.clone(),
             rendezvous_url: self.rendezvous_url.clone(),
             relay_url: self.relay_url.clone(),
@@ -597,7 +628,7 @@ pub fn fingerprint_public_key(public_key_b64: &str) -> String {
     )
 }
 
-fn detect_local_ip() -> String {
+pub fn detect_local_ip() -> String {
     UdpSocket::bind("0.0.0.0:0")
         .ok()
         .and_then(|socket| {

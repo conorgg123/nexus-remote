@@ -60,7 +60,9 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
     _session = session;
 
     session.jpegFrameStream.listen((frame) {
-      if (mounted) setState(() => _jpegFrame = frame);
+      if (mounted) {
+        setState(() => _jpegFrame = frame);
+      }
     });
 
     await session.initialize();
@@ -125,6 +127,12 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
     final settings = ref.watch(settingsProvider);
     final session = _session;
     final scalingMode = settings.scalingMode;
+    final sessionStateValue = sessionState.valueOrNull ?? session?.state;
+    final hasVideo = _jpegFrame != null ||
+        (session?.remoteRenderer?.srcObject != null);
+    final showConnectingOverlay = sessionStateValue != SessionState.connected &&
+        sessionStateValue != SessionState.failed &&
+        !hasVideo;
 
     return Scaffold(
       backgroundColor: Colors.black,
@@ -133,10 +141,12 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
           if (session != null) _buildVideoRenderer(session, scalingMode),
           if (session != null) _buildGestureLayer(session, settings),
           sessionState.when(
-            data: (state) => state == SessionState.connected
-                ? const SizedBox.shrink()
-                : _buildConnectingOverlay(state),
-            loading: () => _buildConnectingOverlay(SessionState.connecting),
+            data: (state) => showConnectingOverlay
+                ? _buildConnectingOverlay(state)
+                : const SizedBox.shrink(),
+            loading: () => showConnectingOverlay
+                ? _buildConnectingOverlay(SessionState.connecting)
+                : const SizedBox.shrink(),
             error: (e, _) => _buildErrorOverlay(e.toString()),
           ),
           Positioned(
