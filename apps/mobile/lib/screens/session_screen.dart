@@ -133,6 +133,8 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
     final showConnectingOverlay = sessionStateValue != SessionState.connected &&
         sessionStateValue != SessionState.failed &&
         !hasVideo;
+    final showWaitingForVideo =
+        sessionStateValue == SessionState.connected && !hasVideo;
 
     return Scaffold(
       backgroundColor: Colors.black,
@@ -149,6 +151,7 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
                 : const SizedBox.shrink(),
             error: (e, _) => _buildErrorOverlay(e.toString()),
           ),
+          if (showWaitingForVideo) _buildWaitingForVideoOverlay(),
           Positioned(
             top: 0,
             left: 0,
@@ -377,6 +380,25 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
             const CircularProgressIndicator(color: NexusTheme.primary),
             const SizedBox(height: 24),
             Text(message, style: const TextStyle(color: Colors.white, fontSize: 18)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildWaitingForVideoOverlay() {
+    return Container(
+      color: Colors.black54,
+      child: const Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            CircularProgressIndicator(color: NexusTheme.primary),
+            SizedBox(height: 24),
+            Text(
+              'Waiting for video…',
+              style: TextStyle(color: Colors.white, fontSize: 18),
+            ),
           ],
         ),
       ),

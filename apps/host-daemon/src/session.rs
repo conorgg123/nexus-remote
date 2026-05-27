@@ -230,6 +230,18 @@ async fn start_session(
     }));
 
     pc.set_remote_description(offer).await?;
+
+    // Must exist before create_answer() so nexus-video is negotiated in the SDP.
+    let video_dc = pc
+        .create_data_channel(
+            "nexus-video",
+            Some(RTCDataChannelInit {
+                ordered: Some(true),
+                ..Default::default()
+            }),
+        )
+        .await?;
+
     let answer = pc.create_answer(None).await?;
     pc.set_local_description(answer.clone()).await?;
 
@@ -266,16 +278,6 @@ async fn start_session(
             }
         })
     }));
-
-    let video_dc = pc
-        .create_data_channel(
-            "nexus-video",
-            Some(RTCDataChannelInit {
-                ordered: Some(true),
-                ..Default::default()
-            }),
-        )
-        .await?;
 
     let capturer_loop = capture_config;
     let video_dc_loop = video_dc.clone();
