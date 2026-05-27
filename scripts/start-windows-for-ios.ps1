@@ -5,7 +5,9 @@
 param(
     [switch]$SkipFirewall,
     [switch]$SkipDocker,
-    [string]$LanIp = ""
+    [string]$LanIp = "",
+    [int]$RendezvousPort = 18080,
+    [int]$RelayPort = 18081
 )
 
 $ErrorActionPreference = "Stop"
@@ -14,14 +16,21 @@ Set-Location $Root
 
 function Get-LanIPv4 {
     if ($LanIp) { return $LanIp }
-    $addr = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+    $candidates = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
         Where-Object {
             $_.IPAddress -notlike "127.*" -and
             $_.IPAddress -notlike "169.254.*" -and
-            $_.PrefixOrigin -ne "WellKnown"
+            $_.PrefixOrigin -ne "WellKnown" -and
+            $_.InterfaceAlias -notlike "Tailscale*" -and
+            $_.InterfaceAlias -notlike "vEthernet*" -and
+            $_.InterfaceAlias -notlike "WSL*"
         } |
-        Sort-Object InterfaceMetric |
-        Select-Object -ExpandProperty IPAddress -First 1
+        Sort-Object InterfaceMetric
+    $preferred = $candidates | Where-Object {
+        $_.InterfaceAlias -match "Ethernet|Wi-?Fi|WLAN"
+    } | Select-Object -First 1
+    if ($preferred) { return $preferred.IPAddress }
+    $addr = $candidates | Select-Object -ExpandProperty IPAddress -First 1
     if (-not $addr) {
         throw "Could not detect LAN IP. Pass -LanIp explicitly."
     }
@@ -30,7 +39,7 @@ function Get-LanIPv4 {
 
 function Ensure-FirewallRules {
     if ($SkipFirewall) { return }
-    $ports = @(8080, 8081, 8082)
+    $ports = @($RendezvousPort, $RelayPort, ($RelayPort + 1))
     foreach ($port in $ports) {
         $name = "Nexus Remote Dev $port"
         $existing = Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue
@@ -56,12 +65,25 @@ function Wait-Health($Url, $Label, $Seconds = 60) {
     throw "Timed out waiting for $Label at $Url"
 }
 
+function Test-PortFree($Port) {
+    $inUse = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
+    return -not $inUse
+}
+
 $ip = Get-LanIPv4
 Write-Host ""
 Write-Host "Nexus Remote - Windows host for iOS testing" -ForegroundColor Cyan
 Write-Host "============================================" -ForegroundColor Cyan
 Write-Host "LAN IP (use on Mac): $ip" -ForegroundColor Green
+Write-Host "Ports: rendezvous $RendezvousPort, relay $RelayPort" -ForegroundColor Green
 Write-Host ""
+
+if (-not (Test-PortFree $RendezvousPort)) {
+    Write-Host "WARNING: port $RendezvousPort is already in use." -ForegroundColor Yellow
+}
+if (-not (Test-PortFree $RelayPort)) {
+    Write-Host "WARNING: port $RelayPort is already in use." -ForegroundColor Yellow
+}
 
 Ensure-FirewallRules
 
@@ -77,21 +99,21 @@ if ($useDocker) {
 
 if (-not $useDocker) {
     Write-Host "Starting rendezvous + relay (Go) in new PowerShell windows..." -ForegroundColor Yellow
-    $rendezvousCmd = "Set-Location '$Root\servers\rendezvous'; `$env:PORT='8080'; Write-Host 'Rendezvous :8080'; go run ."
-    $relayCmd = "Set-Location '$Root\servers\relay'; `$env:PORT='8081'; Write-Host 'Relay :8081'; go run ."
+    $rendezvousCmd = "Set-Location '$Root\servers\rendezvous'; `$env:PORT='$RendezvousPort'; Write-Host 'Rendezvous :$RendezvousPort'; go run ."
+    $relayCmd = "Set-Location '$Root\servers\relay'; `$env:PORT='$RelayPort'; Write-Host 'Relay :$RelayPort'; go run ."
     Start-Process powershell -ArgumentList "-NoExit", "-Command", $rendezvousCmd
     Start-Process powershell -ArgumentList "-NoExit", "-Command", $relayCmd
     Start-Sleep -Seconds 3
 }
 
-Wait-Health "http://127.0.0.1:8080/health" "rendezvous"
-Wait-Health "http://127.0.0.1:8081/health" "relay"
+Wait-Health "http://127.0.0.1:$RendezvousPort/health" "rendezvous"
+Wait-Health "http://127.0.0.1:$RelayPort/health" "relay"
 
 Write-Host "Starting host daemon in a new window..." -ForegroundColor Yellow
 $hostCmd = @(
     "Set-Location '$Root\apps\host-daemon'"
-    "`$env:NEXUS_RENDEZVOUS_URL='http://127.0.0.1:8080'"
-    "`$env:NEXUS_RELAY_URL='http://127.0.0.1:8081'"
+    "`$env:NEXUS_RENDEZVOUS_URL='http://127.0.0.1:$RendezvousPort'"
+    "`$env:NEXUS_RELAY_URL='http://127.0.0.1:$RelayPort'"
     "Write-Host 'Host daemon dashboard: http://127.0.0.1:9080'"
     "cargo run"
 ) -join "; "
@@ -115,10 +137,15 @@ Write-Host "  ./scripts/run-ios-simulator.sh $ip" -ForegroundColor White
 Write-Host ""
 Write-Host "Or manually:" -ForegroundColor Cyan
 Write-Host "  cd apps/mobile" -ForegroundColor White
-$flutterCmd = "flutter run -d ios --dart-define=RENDEZVOUS_URL=http://$ip`:8080 --dart-define=RELAY_URL=http://$ip`:8081"
+$flutterCmd = "flutter run -d ios --dart-define=RENDEZVOUS_URL=http://$ip`:$RendezvousPort --dart-define=RELAY_URL=http://$ip`:$RelayPort"
 Write-Host "  $flutterCmd" -ForegroundColor White
 Write-Host ""
 
 $ipFile = Join-Path $Root "scripts/.windows-lan-ip"
 Set-Content -Path $ipFile -Value $ip -NoNewline
-Write-Host "Wrote $ipFile (sync repo to Mac or copy IP above)." -ForegroundColor DarkGray
+$portsFile = Join-Path $Root "scripts/.windows-dev-ports"
+@(
+    "RENDEZVOUS_PORT=$RendezvousPort"
+    "RELAY_PORT=$RelayPort"
+) | Set-Content -Path $portsFile
+Write-Host "Wrote $ipFile and $portsFile (sync repo to Mac or copy values above)." -ForegroundColor DarkGray

@@ -6,10 +6,23 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 MOBILE="$ROOT/apps/mobile"
 IP="${1:-}"
+RENDEZVOUS_PORT="${RENDEZVOUS_PORT:-18080}"
+RELAY_PORT="${RELAY_PORT:-18081}"
+
+if [[ -f "$ROOT/scripts/.windows-dev-ports" ]]; then
+  # shellcheck disable=SC1090
+  source "$ROOT/scripts/.windows-dev-ports"
+fi
 
 if [[ -z "$IP" && -f "$ROOT/scripts/.windows-lan-ip" ]]; then
   IP="$(tr -d '[:space:]' < "$ROOT/scripts/.windows-lan-ip")"
 fi
+
+probe_rendezvous() {
+  local host="$1"
+  local port="$2"
+  curl -sf -m 2 "http://${host}:${port}/health" 2>/dev/null | grep -qx OK
+}
 
 if [[ -z "$IP" ]]; then
   echo "Discovering Nexus rendezvous on local subnet..."
@@ -18,10 +31,16 @@ if [[ -z "$IP" ]]; then
     base="${SUBNET%.0}"
     for last in $(seq 1 254); do
       candidate="${base}.${last}"
-      if curl -sf -m 1 "http://${candidate}:8080/health" 2>/dev/null | grep -qx OK; then
-        IP="$candidate"
-        break
-      fi
+      for port in "$RENDEZVOUS_PORT" 8080; do
+        if probe_rendezvous "$candidate" "$port"; then
+          IP="$candidate"
+          RENDEZVOUS_PORT="$port"
+          if [[ "$port" == "8080" ]]; then
+            RELAY_PORT=8081
+          fi
+          break 2
+        fi
+      done
     done
   fi
 fi
@@ -34,16 +53,22 @@ if [[ -z "$IP" ]]; then
 fi
 
 echo "==> Windows host IP: $IP"
-echo "==> Checking rendezvous..."
-if ! curl -sf -m 5 "http://${IP}:8080/health" | grep -qx OK; then
-  echo "ERROR: Cannot reach http://${IP}:8080/health"
-  echo "Ensure Windows firewall allows TCP 8080/8081 and both PCs are on the same Wi‑Fi."
-  exit 1
+echo "==> Checking rendezvous on port $RENDEZVOUS_PORT..."
+if ! probe_rendezvous "$IP" "$RENDEZVOUS_PORT"; then
+  if [[ "$RENDEZVOUS_PORT" != "8080" ]] && probe_rendezvous "$IP" 8080; then
+    RENDEZVOUS_PORT=8080
+    RELAY_PORT=8081
+    echo "==> Found rendezvous on fallback port 8080"
+  else
+    echo "ERROR: Cannot reach http://${IP}:${RENDEZVOUS_PORT}/health"
+    echo "Ensure Windows firewall allows TCP ${RENDEZVOUS_PORT}/${RELAY_PORT} and both PCs share a network."
+    exit 1
+  fi
 fi
 echo "==> Rendezvous OK"
 
-if ! curl -sf -m 5 "http://${IP}:8081/health" >/dev/null 2>&1; then
-  echo "WARNING: Relay http://${IP}:8081/health not reachable (sessions may fail)."
+if ! curl -sf -m 5 "http://${IP}:${RELAY_PORT}/health" >/dev/null 2>&1; then
+  echo "WARNING: Relay http://${IP}:${RELAY_PORT}/health not reachable (sessions may fail)."
 fi
 
 SIM_ID="${IOS_SIMULATOR_ID:-}"
@@ -77,8 +102,8 @@ fi
 
 ARGS=(
   run
-  --dart-define="RENDEZVOUS_URL=http://${IP}:8080"
-  --dart-define="RELAY_URL=http://${IP}:8081"
+  --dart-define="RENDEZVOUS_URL=http://${IP}:${RENDEZVOUS_PORT}"
+  --dart-define="RELAY_URL=http://${IP}:${RELAY_PORT}"
 )
 if [[ -n "$SIM_ID" ]]; then
   ARGS+=(-d "$SIM_ID")
