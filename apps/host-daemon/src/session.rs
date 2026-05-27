@@ -100,6 +100,17 @@ pub async fn run_session_loop(
                 let peer_id = parsed.from.clone().unwrap_or_default();
                 info!("WebRTC offer from {}", short_id(&peer_id));
 
+                {
+                    let mut guard = active.lock().await;
+                    if let Some(prev) = guard.take() {
+                        let peer = prev.peer_id.clone();
+                        prev.pc.close().await;
+                        if let Some(dash) = &dashboard {
+                            dash.write().await.record_session_end(&peer);
+                        }
+                    }
+                }
+
                 match start_session(
                     &parsed.payload,
                     &peer_id,
@@ -247,9 +258,7 @@ async fn start_session(
         Box::pin(async move {
             if matches!(
                 state,
-                RTCPeerConnectionState::Disconnected
-                    | RTCPeerConnectionState::Failed
-                    | RTCPeerConnectionState::Closed
+                RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed
             ) {
                 if let Some(d) = dash {
                     d.write().await.record_session_end(&peer_id);

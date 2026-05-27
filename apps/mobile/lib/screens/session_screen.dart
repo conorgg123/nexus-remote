@@ -270,6 +270,10 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
       content = Image.memory(
         _jpegFrame!,
         fit: scalingMode == 'fill' ? BoxFit.cover : BoxFit.contain,
+        gaplessPlayback: true,
+        errorBuilder: (_, __, ___) => const Center(
+          child: Icon(Icons.broken_image_outlined, color: Colors.white38, size: 48),
+        ),
       );
     } else if (renderer != null) {
       content = RTCVideoView(renderer, objectFit: _getObjectFit(scalingMode), mirror: false);

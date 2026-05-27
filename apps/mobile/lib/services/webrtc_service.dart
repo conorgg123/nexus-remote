@@ -37,10 +37,10 @@ enum SessionState {
 
 class WebRTCSession {
   final String hostDeviceId;
-  final String clientId;
   final String signalingUrl;
   final DeviceService deviceService;
 
+  String? _clientId;
   RTCPeerConnection? _peerConnection;
   RTCVideoRenderer? _remoteRenderer;
   RTCDataChannel? _dataChannel;
@@ -53,13 +53,15 @@ class WebRTCSession {
 
   Timer? _statsTimer;
   bool _useRelay = false;
+  bool _connectInProgress = false;
 
   WebRTCSession({
     required this.hostDeviceId,
-    required this.clientId,
     required this.deviceService,
     String? signalingUrl,
   }) : signalingUrl = signalingUrl ?? ServerConfig.signalingBaseUrl;
+
+  String get clientId => _clientId ?? 'mobile-pending';
 
   Stream<SessionState> get stateStream => _stateController.stream;
   Stream<ConnectionQuality> get qualityStream => _qualityController.stream;
@@ -96,11 +98,20 @@ class WebRTCSession {
   }
 
   Future<void> connect() async {
-    _setState(SessionState.connecting);
+    if (_state == SessionState.connected && _peerConnection != null) return;
+    if (_connectInProgress) return;
+    _connectInProgress = true;
 
     try {
+      if (_remoteRenderer == null) {
+        await initialize();
+      }
+      await _teardownPeerConnection();
+      _clientId = await deviceService.getOrCreateClientId();
+      _setState(SessionState.connecting);
+
       _signaling = WebSocketChannel.connect(
-        Uri.parse('$signalingUrl/$clientId'),
+        Uri.parse('$signalingUrl/$_clientId'),
       );
 
       _setState(SessionState.signaling);
@@ -191,7 +202,18 @@ class WebRTCSession {
     } catch (e) {
       _setState(SessionState.failed);
       rethrow;
+    } finally {
+      _connectInProgress = false;
     }
+  }
+
+  Future<void> _teardownPeerConnection() async {
+    _statsTimer?.cancel();
+    _statsTimer = null;
+    await _dataChannel?.close();
+    await _peerConnection?.close();
+    _dataChannel = null;
+    _peerConnection = null;
   }
 
   Future<void> _tryRelayFallback() async {
@@ -211,7 +233,7 @@ class WebRTCSession {
 
     _useRelay = true;
     _setState(SessionState.reconnecting);
-    // Relay WebSocket wiring is host-side for MVP; token acquisition validates infra.
+    await disconnect();
     await connect();
   }
 
@@ -334,37 +356,39 @@ class WebRTCSession {
   }
 
   Future<void> disconnect() async {
+    _connectInProgress = false;
     _statsTimer?.cancel();
+    _statsTimer = null;
     await _dataChannel?.close();
     await _peerConnection?.close();
     await _signaling?.sink.close();
-    await _remoteRenderer?.dispose();
 
     _peerConnection = null;
     _dataChannel = null;
     _signaling = null;
-    _remoteRenderer = null;
 
     _setState(SessionState.disconnected);
+  }
+
+  Future<void> disposeSession() async {
+    await disconnect();
+    await _remoteRenderer?.dispose();
+    _remoteRenderer = null;
   }
 
   void dispose() {
     _stateController.close();
     _qualityController.close();
     _jpegFrameController.close();
-    disconnect();
+    disposeSession();
   }
 }
 
 final webRTCSessionProvider =
     Provider.family<WebRTCSession, String>((ref, hostDeviceId) {
   final deviceService = ref.read(deviceServiceProvider);
-  final clientIdAsync = ref.watch(mobileClientIdProvider);
-  final clientId = clientIdAsync.value ?? 'mobile-pending';
-
   final session = WebRTCSession(
     hostDeviceId: hostDeviceId,
-    clientId: clientId,
     deviceService: deviceService,
   );
   ref.onDispose(() => session.dispose());
