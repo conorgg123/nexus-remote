@@ -98,7 +98,7 @@ Tap the keyboard icon in the toolbar to show the virtual keyboard:
 
 1. Ensure both devices are on the same network
 2. Check if the host daemon is running (system tray)
-3. Verify the pairing code hasn't expired (5 minutes)
+3. Verify the pairing code hasn't expired (10 minutes)
 4. Try generating a new pairing code
 
 ### Connection is slow?
@@ -127,7 +127,7 @@ Tap the keyboard icon in the toolbar to show the virtual keyboard:
 - **End-to-End Encryption**: All data is encrypted with Noise Protocol
 - **No Cloud Required**: Direct P2P connection when possible
 - **Local Only**: No data stored on external servers
-- **Secure Pairing**: One-time codes expire in 5 minutes
+- **Secure Pairing**: One-time codes expire in 10 minutes
 
 ---
 

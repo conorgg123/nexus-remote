@@ -143,7 +143,7 @@ impl DashboardState {
             pairing_code: String::new(),
             pairing_expires_secs: 0,
             pairing_registered_at: None,
-            pairing_ttl_secs: 300,
+            pairing_ttl_secs: 600,
             device_id,
             device_name,
             local_ip: detect_local_ip(),

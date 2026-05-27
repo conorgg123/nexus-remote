@@ -427,7 +427,7 @@ class _PairingScreenState extends ConsumerState<PairingScreen> {
         setState(() {
           _phase = _PairingPhase.error;
           _errorMessage =
-              'No PC registered with that code. Get a fresh code from the Windows dashboard (http://127.0.0.1:9080) — codes expire after 5 minutes.';
+              'No PC registered with that code. Get a fresh code from the Windows dashboard (http://127.0.0.1:9080) — codes expire after 10 minutes.';
         });
         return;
       }

@@ -22,9 +22,9 @@ async fn test_pairing_flow_complete() {
 /// Test pairing code expiration
 #[tokio::test]
 async fn test_pairing_code_expires() {
-    // Simulate code expiration after 5 minutes
-    let expiry = Duration::from_secs(300);
-    assert_eq!(expiry.as_secs(), 300);
+    // Simulate code expiration after 10 minutes
+    let expiry = Duration::from_secs(600);
+    assert_eq!(expiry.as_secs(), 600);
 }
 
 /// Test invalid pairing code handling

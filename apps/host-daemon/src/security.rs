@@ -23,7 +23,7 @@ const NOISE_PATTERN: &str = "Noise_XX_25519_ChaChaPoly_BLAKE2s";
 const PAIRING_CODE_LENGTH: usize = 6;
 
 /// Pairing code expiry in seconds
-const PAIRING_CODE_EXPIRY_SECS: u64 = 300; // 5 minutes
+const PAIRING_CODE_EXPIRY_SECS: u64 = 600; // 10 minutes
 
 /// Security context managing encryption and identity
 pub struct SecurityContext {
@@ -170,7 +170,7 @@ impl SecurityContext {
     }
 
     /// Generate a new pairing code (Task 018)
-    /// The code is 6 alphanumeric characters and expires after 5 minutes
+    /// The code is 6 alphanumeric characters and expires after 10 minutes
     pub fn generate_pairing_code(&mut self) -> &PairingCode {
         // Use random bytes for the code
         let mut rng_bytes = [0u8; 8];
