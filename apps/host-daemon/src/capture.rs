@@ -366,13 +366,15 @@ pub struct DxgiCapturer {
 #[cfg(target_os = "windows")]
 impl DxgiCapturer {
     pub fn new(monitor_index: usize) -> Result<Self> {
-        let displays = scrap::Display::all().context("Failed to enumerate displays")?;
+        let displays = scrap::Display::all()
+            .map_err(|e| anyhow::anyhow!(diagnose_dxgi_error(&e, "enumerate displays")))?;
         let display = displays
             .into_iter()
             .nth(monitor_index)
             .context("Invalid monitor index")?;
 
-        let inner = scrap::Capturer::new(display).context("Failed to create scrap capturer")?;
+        let inner = scrap::Capturer::new(display)
+            .map_err(|e| anyhow::anyhow!(diagnose_dxgi_error(&e, "create DXGI capturer")))?;
         let width = inner.width() as u32;
         let height = inner.height() as u32;
 
@@ -385,7 +387,10 @@ impl DxgiCapturer {
     }
 
     pub fn capture(&mut self) -> Result<CapturedFrame> {
-        let frame = self.inner.frame().context("Failed to capture frame")?;
+        let frame = self
+            .inner
+            .frame()
+            .map_err(|e| anyhow::anyhow!(diagnose_dxgi_error(&e, "capture frame")))?;
         Ok(CapturedFrame {
             width: self.width,
             height: self.height,
@@ -396,6 +401,47 @@ impl DxgiCapturer {
             cursor_position: None,
             cursor_visible: true,
         })
+    }
+}
+
+/// Convert a scrap (Windows DXGI) `io::Error` into a human-readable diagnostic.
+///
+/// DXGI errors surface as Win32 HRESULT codes via `io::Error::raw_os_error()`. The most
+/// common ones for screen capture are:
+/// - `0x887A0004 DXGI_ERROR_UNSUPPORTED`           — display adapter doesn't support DXGI duplication
+/// - `0x887A0001 DXGI_ERROR_INVALID_CALL`          — invalid args (rare)
+/// - `0x887A0002 DXGI_ERROR_NOT_FOUND`             — adapter / output disappeared
+/// - `0x887A0006 DXGI_ERROR_INVALID_CALL`
+/// - `0x887A0007 DXGI_ERROR_DEVICE_REMOVED`        — GPU driver crash / reset / TDR
+/// - `0x887A0020 DXGI_ERROR_SESSION_DISCONNECTED`  — RDP/UAC secure desktop active
+/// - `0x887A0021 DXGI_ERROR_ACCESS_LOST`           — another app took capture (transient)
+/// - `0x887A0022 DXGI_ERROR_WAIT_TIMEOUT`          — no new frame within timeout (transient)
+/// - `0x887A0026 DXGI_ERROR_ACCESS_DENIED`         — secure desktop / lock screen
+/// - `0x887A0027 DXGI_ERROR_NOT_CURRENTLY_AVAILABLE` — already in use (e.g. OBS, ShadowPlay)
+/// - `0x80070005 E_ACCESSDENIED`                   — admin-only window in foreground
+#[cfg(target_os = "windows")]
+fn diagnose_dxgi_error(err: &std::io::Error, operation: &str) -> String {
+    let hr = err.raw_os_error().unwrap_or(0) as u32;
+    let kind = match hr {
+        0x887A_0004 => "DXGI_ERROR_UNSUPPORTED — adapter doesn't support DXGI duplication (update GPU driver or use the integrated GPU)",
+        0x887A_0002 => "DXGI_ERROR_NOT_FOUND — display adapter / monitor disappeared between enumeration and use",
+        0x887A_0007 => "DXGI_ERROR_DEVICE_REMOVED — GPU driver crashed / TDR (reboot or update driver)",
+        0x887A_0020 => "DXGI_ERROR_SESSION_DISCONNECTED — Windows is on the secure desktop (UAC prompt / Ctrl+Alt+Del / RDP transition)",
+        0x887A_0021 => "DXGI_ERROR_ACCESS_LOST — another app grabbed capture momentarily (transient, will retry)",
+        0x887A_0022 => "DXGI_ERROR_WAIT_TIMEOUT — no new frame yet (transient, will retry)",
+        0x887A_0026 => "DXGI_ERROR_ACCESS_DENIED — Windows is on a secure desktop or lock screen; unlock the host",
+        0x887A_0027 => "DXGI_ERROR_NOT_CURRENTLY_AVAILABLE — another process is using DXGI capture (OBS, NVIDIA ShadowPlay, Steam recorder, Game Bar — close them)",
+        0x8007_0005 => "E_ACCESSDENIED — host doesn't have permission to capture (admin window in foreground, or run host as admin)",
+        _ => "",
+    };
+    if kind.is_empty() {
+        format!(
+            "Failed to {operation}: {err} (hresult=0x{hr:08X}); no specific DXGI mapping. Try: \
+             unlock Windows, close screen recorders (OBS / ShadowPlay / Game Bar / Steam), \
+             update the GPU driver, then restart the host daemon."
+        )
+    } else {
+        format!("Failed to {operation}: {kind} (hresult=0x{hr:08X})")
     }
 }
 
