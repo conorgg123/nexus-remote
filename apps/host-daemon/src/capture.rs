@@ -276,8 +276,12 @@ impl ScreenCapturer {
         Ok(())
     }
 
-    /// Capture a single frame
-    pub fn capture_frame(&mut self) -> Result<CapturedFrame> {
+    /// Capture a single frame.
+    ///
+    /// Returns `Ok(None)` when no new frame is available yet (DXGI duplication
+    /// hasn't queued anything since the last call — this is the normal idle
+    /// state, NOT an error). Returns `Err` only on actual capture failures.
+    pub fn capture_frame(&mut self) -> Result<Option<CapturedFrame>> {
         let capturer = self.capturer.as_mut().context("Capturer not initialized")?;
 
         capturer.capture()
@@ -318,7 +322,7 @@ impl ScreenCapturer {
 
             // Capture frame
             match self.capture_frame() {
-                Ok(frame) => {
+                Ok(Some(frame)) => {
                     error_count = 0;
                     frame_count += 1;
 
@@ -330,6 +334,9 @@ impl ScreenCapturer {
                         warn!("Frame receiver dropped");
                         break;
                     }
+                }
+                Ok(None) => {
+                    // No new frame yet — DXGI duplication idle. Don't count as error.
                 }
                 Err(e) => {
                     error_count += 1;
@@ -386,21 +393,27 @@ impl DxgiCapturer {
         })
     }
 
-    pub fn capture(&mut self) -> Result<CapturedFrame> {
-        let frame = self
-            .inner
-            .frame()
-            .map_err(|e| anyhow::anyhow!(diagnose_dxgi_error(&e, "capture frame")))?;
-        Ok(CapturedFrame {
-            width: self.width,
-            height: self.height,
-            stride: self.width * 4,
-            data: frame.to_vec(),
-            timestamp: std::time::Instant::now(),
-            monitor_index: self.monitor_index,
-            cursor_position: None,
-            cursor_visible: true,
-        })
+    pub fn capture(&mut self) -> Result<Option<CapturedFrame>> {
+        match self.inner.frame() {
+            Ok(frame) => Ok(Some(CapturedFrame {
+                width: self.width,
+                height: self.height,
+                stride: self.width * 4,
+                data: frame.to_vec(),
+                timestamp: std::time::Instant::now(),
+                monitor_index: self.monitor_index,
+                cursor_position: None,
+                cursor_visible: true,
+            })),
+            // DXGI duplication returns WouldBlock when no new frame is queued
+            // since the screen hasn't changed — this is the steady-state idle
+            // path, not a failure.
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(None),
+            // DXGI_ERROR_ACCESS_LOST / WAIT_TIMEOUT come through as transient
+            // errors. We still bubble them up so the loop can retry, but tagged
+            // so the JSON push reads cleanly.
+            Err(e) => Err(anyhow::anyhow!(diagnose_dxgi_error(&e, "capture frame"))),
+        }
     }
 }
 
@@ -421,27 +434,27 @@ impl DxgiCapturer {
 /// - `0x80070005 E_ACCESSDENIED`                   — admin-only window in foreground
 #[cfg(target_os = "windows")]
 fn diagnose_dxgi_error(err: &std::io::Error, operation: &str) -> String {
-    let hr = err.raw_os_error().unwrap_or(0) as u32;
-    let kind = match hr {
-        0x887A_0004 => "DXGI_ERROR_UNSUPPORTED — adapter doesn't support DXGI duplication (update GPU driver or use the integrated GPU)",
-        0x887A_0002 => "DXGI_ERROR_NOT_FOUND — display adapter / monitor disappeared between enumeration and use",
-        0x887A_0007 => "DXGI_ERROR_DEVICE_REMOVED — GPU driver crashed / TDR (reboot or update driver)",
-        0x887A_0020 => "DXGI_ERROR_SESSION_DISCONNECTED — Windows is on the secure desktop (UAC prompt / Ctrl+Alt+Del / RDP transition)",
-        0x887A_0021 => "DXGI_ERROR_ACCESS_LOST — another app grabbed capture momentarily (transient, will retry)",
-        0x887A_0022 => "DXGI_ERROR_WAIT_TIMEOUT — no new frame yet (transient, will retry)",
-        0x887A_0026 => "DXGI_ERROR_ACCESS_DENIED — Windows is on a secure desktop or lock screen; unlock the host",
-        0x887A_0027 => "DXGI_ERROR_NOT_CURRENTLY_AVAILABLE — another process is using DXGI capture (OBS, NVIDIA ShadowPlay, Steam recorder, Game Bar — close them)",
-        0x8007_0005 => "E_ACCESSDENIED — host doesn't have permission to capture (admin window in foreground, or run host as admin)",
-        _ => "",
+    let hr_opt = err.raw_os_error().map(|v| v as u32);
+    let mapped = match hr_opt {
+        Some(0x887A_0004) => Some("DXGI_ERROR_UNSUPPORTED — adapter doesn't support DXGI duplication (update GPU driver or use the integrated GPU)"),
+        Some(0x887A_0002) => Some("DXGI_ERROR_NOT_FOUND — display adapter / monitor disappeared between enumeration and use"),
+        Some(0x887A_0007) => Some("DXGI_ERROR_DEVICE_REMOVED — GPU driver crashed / TDR (reboot or update driver)"),
+        Some(0x887A_0020) => Some("DXGI_ERROR_SESSION_DISCONNECTED — Windows is on the secure desktop (UAC prompt / Ctrl+Alt+Del / RDP transition)"),
+        Some(0x887A_0021) => Some("DXGI_ERROR_ACCESS_LOST — another app grabbed capture momentarily (transient, will retry)"),
+        Some(0x887A_0022) => Some("DXGI_ERROR_WAIT_TIMEOUT — no new frame yet (transient, will retry)"),
+        Some(0x887A_0026) => Some("DXGI_ERROR_ACCESS_DENIED — Windows is on a secure desktop or lock screen; unlock the host"),
+        Some(0x887A_0027) => Some("DXGI_ERROR_NOT_CURRENTLY_AVAILABLE — another process is using DXGI capture (OBS, NVIDIA ShadowPlay, Steam recorder, Game Bar — close them)"),
+        Some(0x8007_0005) => Some("E_ACCESSDENIED — host doesn't have permission to capture (admin window in foreground, or run host as admin)"),
+        _ => None,
     };
-    if kind.is_empty() {
-        format!(
-            "Failed to {operation}: {err} (hresult=0x{hr:08X}); no specific DXGI mapping. Try: \
-             unlock Windows, close screen recorders (OBS / ShadowPlay / Game Bar / Steam), \
-             update the GPU driver, then restart the host daemon."
-        )
-    } else {
-        format!("Failed to {operation}: {kind} (hresult=0x{hr:08X})")
+    match (mapped, hr_opt) {
+        (Some(text), Some(hr)) => format!("Failed to {operation}: {text} (hresult=0x{hr:08X})"),
+        // No HRESULT mapping but we DO have a raw OS code — show that code without
+        // the boilerplate troubleshooting list.
+        (None, Some(hr)) if hr != 0 => format!("Failed to {operation}: {err} (hresult=0x{hr:08X})"),
+        // No raw OS error at all (e.g. transient scrap I/O error). Just show the
+        // underlying error display — don't pretend it's a DXGI failure.
+        _ => format!("Failed to {operation}: {err} ({:?})", err.kind()),
     }
 }
 
@@ -457,8 +470,8 @@ impl GenericCapturer {
         Ok(Self { monitor_index })
     }
 
-    pub fn capture(&mut self) -> Result<CapturedFrame> {
-        Ok(CapturedFrame {
+    pub fn capture(&mut self) -> Result<Option<CapturedFrame>> {
+        Ok(Some(CapturedFrame {
             width: 1920,
             height: 1080,
             stride: 1920 * 4,
@@ -467,7 +480,7 @@ impl GenericCapturer {
             monitor_index: self.monitor_index,
             cursor_position: Some((0, 0)),
             cursor_visible: true,
-        })
+        }))
     }
 }
 

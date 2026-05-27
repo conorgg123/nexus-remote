@@ -376,17 +376,95 @@ class WebRTCSession {
     await connect(afterRelay: _useRelay);
   }
 
+  // NXVJ chunk reassembly buffer. Key = frame_id, value = chunks indexed by
+  // chunk_index. We keep at most _maxPendingFrames in flight; older frames
+  // are dropped if a chunk goes missing (single UDP-style loss is acceptable
+  // for video).
+  static const int _maxPendingFrames = 6;
+  final Map<int, _PendingFrame> _pendingVideoFrames = {};
+
   void _attachVideoChannel(RTCDataChannel channel) {
     _videoChannel = channel;
     channel.onMessage = (message) {
-      if (message.isBinary) {
-        _jpegFrameController.add(message.binary);
-        if (_state != SessionState.connected) {
-          _setState(SessionState.connected);
-          _startStatsCollection();
-        }
+      if (!message.isBinary) return;
+      final frame = _handleVideoBinary(message.binary);
+      if (frame == null) return;
+      _jpegFrameController.add(frame);
+      if (_state != SessionState.connected) {
+        _setState(SessionState.connected);
+        _startStatsCollection();
       }
     };
+  }
+
+  /// Returns a complete JPEG frame if [data] either is a legacy single-message
+  /// frame or finishes assembly of a chunked NXVJ frame. Returns null when more
+  /// chunks are still expected.
+  Uint8List? _handleVideoBinary(Uint8List data) {
+    // Legacy / single-shot path: anything not starting with NXVJ magic is
+    // treated as a full JPEG (back-compat with hosts that haven't been updated).
+    if (data.length < 16 ||
+        data[0] != 0x4E || // 'N'
+        data[1] != 0x58 || // 'X'
+        data[2] != 0x56 || // 'V'
+        data[3] != 0x4A) {
+      // 'J'
+      return data;
+    }
+
+    final frameId = (data[4] << 24) | (data[5] << 16) | (data[6] << 8) | data[7];
+    final chunkIndex = (data[8] << 8) | data[9];
+    final totalChunks = (data[10] << 8) | data[11];
+    final payloadSize =
+        (data[12] << 24) | (data[13] << 16) | (data[14] << 8) | data[15];
+
+    if (totalChunks == 0 || payloadSize <= 0 || 16 + payloadSize > data.length) {
+      return null;
+    }
+
+    // Fast path: single-chunk frame.
+    if (totalChunks == 1) {
+      return Uint8List.sublistView(data, 16, 16 + payloadSize);
+    }
+
+    final pending = _pendingVideoFrames.putIfAbsent(
+      frameId,
+      () => _PendingFrame(totalChunks),
+    );
+    if (chunkIndex >= pending.totalChunks ||
+        pending.chunks[chunkIndex] != null) {
+      return null;
+    }
+    pending.chunks[chunkIndex] = Uint8List.sublistView(
+      data,
+      16,
+      16 + payloadSize,
+    );
+    pending.received++;
+
+    if (pending.received != pending.totalChunks) {
+      // Evict oldest pending frame if we're holding too many incomplete ones
+      // (handles dropped chunks without growing memory).
+      if (_pendingVideoFrames.length > _maxPendingFrames) {
+        final oldest = _pendingVideoFrames.keys.reduce(
+          (a, b) => a < b ? a : b,
+        );
+        _pendingVideoFrames.remove(oldest);
+      }
+      return null;
+    }
+
+    final total =
+        pending.chunks.fold<int>(0, (acc, c) => acc + (c?.length ?? 0));
+    final out = Uint8List(total);
+    var offset = 0;
+    for (var i = 0; i < pending.totalChunks; i++) {
+      final c = pending.chunks[i]!;
+      out.setRange(offset, offset + c.length, c);
+      offset += c.length;
+    }
+    _pendingVideoFrames.remove(frameId);
+    return out;
   }
 
   void _wireDataChannel(RTCDataChannel channel) {
@@ -716,7 +794,16 @@ class WebRTCSession {
     _windowsController.close();
     _hostErrorController.close();
     _reconnectController.close();
+    _pendingVideoFrames.clear();
   }
+}
+
+class _PendingFrame {
+  _PendingFrame(this.totalChunks) : chunks = List.filled(totalChunks, null);
+
+  final int totalChunks;
+  final List<Uint8List?> chunks;
+  int received = 0;
 }
 
 final webRTCSessionProvider =

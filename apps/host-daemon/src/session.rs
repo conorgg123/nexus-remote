@@ -425,6 +425,8 @@ fn stream_video_loop(
 
     let mut sent_first = false;
     let mut consecutive_capture_errors: u32 = 0;
+    let mut frame_id: u32 = 0;
+    let mut logged_send_error_once = false;
     const MAX_CONSECUTIVE_CAPTURE_ERRORS: u32 = 30;
 
     loop {
@@ -456,19 +458,19 @@ fn stream_video_loop(
         };
         let frame_delay = std::time::Duration::from_millis(1000 / fps as u64);
 
-        match session_control
+        let frame_result = session_control
             .lock()
             .unwrap()
             .capturer_mut()
-            .capture_frame()
-        {
-            Ok(frame) => {
+            .capture_frame();
+        match frame_result {
+            Ok(Some(frame)) => {
                 consecutive_capture_errors = 0;
                 if let Ok(jpeg) = frame_to_jpeg(&frame, max_width, quality) {
-                    let dc = video_dc.clone();
+                    frame_id = frame_id.wrapping_add(1);
                     let len = jpeg.len();
-                    match runtime.block_on(async move { dc.send(&Bytes::from(jpeg)).await }) {
-                        Ok(_) => {
+                    match send_jpeg_chunked(&video_dc, &runtime, &jpeg, frame_id) {
+                        Ok(()) => {
                             if !sent_first {
                                 sent_first = true;
                                 info!(
@@ -476,9 +478,18 @@ fn stream_video_loop(
                                 );
                             }
                         }
-                        Err(e) => warn!("Video frame send failed ({len} bytes): {e}"),
+                        Err(e) => {
+                            if !logged_send_error_once {
+                                logged_send_error_once = true;
+                                warn!("Video frame send failed ({len} bytes): {e}");
+                            }
+                        }
                     }
                 }
+            }
+            Ok(None) => {
+                // No new frame yet (DXGI duplication idle). Skip; do NOT count
+                // as an error, do NOT spam the input channel.
             }
             Err(e) => {
                 consecutive_capture_errors += 1;
@@ -500,6 +511,41 @@ fn stream_video_loop(
         std::thread::sleep(frame_delay);
     }
 
+    Ok(())
+}
+
+/// 16-byte header + payload — keeps each binary message comfortably under any
+/// real-world SCTP `max-message-size` (browsers / mobile WebRTC stacks
+/// negotiate anywhere from 16 KB to 256 KB; 14 KB payload is universally safe).
+const NXVJ_MAGIC: &[u8; 4] = b"NXVJ";
+const NXVJ_CHUNK_PAYLOAD: usize = 14 * 1024;
+
+/// Split a JPEG frame into NXVJ-framed binary chunks and send each one over
+/// the video data channel. The mobile client reassembles by `frame_id`.
+fn send_jpeg_chunked(
+    video_dc: &Arc<webrtc::data_channel::RTCDataChannel>,
+    runtime: &tokio::runtime::Handle,
+    jpeg: &[u8],
+    frame_id: u32,
+) -> Result<()> {
+    let total = jpeg.len().div_ceil(NXVJ_CHUNK_PAYLOAD).max(1);
+    if total > u16::MAX as usize {
+        anyhow::bail!("JPEG too large to chunk ({} bytes)", jpeg.len());
+    }
+    let total_u16 = total as u16;
+
+    for (i, chunk) in jpeg.chunks(NXVJ_CHUNK_PAYLOAD).enumerate() {
+        let mut buf = Vec::with_capacity(16 + chunk.len());
+        buf.extend_from_slice(NXVJ_MAGIC);
+        buf.extend_from_slice(&frame_id.to_be_bytes());
+        buf.extend_from_slice(&(i as u16).to_be_bytes());
+        buf.extend_from_slice(&total_u16.to_be_bytes());
+        buf.extend_from_slice(&(chunk.len() as u32).to_be_bytes());
+        buf.extend_from_slice(chunk);
+
+        let dc = video_dc.clone();
+        runtime.block_on(async move { dc.send(&Bytes::from(buf)).await })?;
+    }
     Ok(())
 }
 
