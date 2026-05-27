@@ -13,7 +13,6 @@ use url::Url;
 use webrtc::api::interceptor_registry::register_default_interceptors;
 use webrtc::api::media_engine::MediaEngine;
 use webrtc::api::APIBuilder;
-use webrtc::data_channel::data_channel_init::RTCDataChannelInit;
 use webrtc::data_channel::data_channel_message::DataChannelMessage;
 use webrtc::ice_transport::ice_candidate::{RTCIceCandidate, RTCIceCandidateInit};
 use webrtc::ice_transport::ice_server::RTCIceServer;
@@ -209,9 +208,15 @@ async fn start_session(
     }));
 
     let input_for_dc = input.clone();
+    let capture_for_video = capture_config.clone();
+    let runtime = tokio::runtime::Handle::current();
+    let pc_for_dc = pc.clone();
     pc.on_data_channel(Box::new(move |dc| {
         let label = dc.label().to_string();
         let input_for_dc = input_for_dc.clone();
+        let capture_for_video = capture_for_video.clone();
+        let pc_for_video = pc_for_dc.clone();
+        let runtime = runtime.clone();
         Box::pin(async move {
             if label == "input" || label.is_empty() {
                 dc.on_message(Box::new(move |msg: DataChannelMessage| {
@@ -225,22 +230,22 @@ async fn start_session(
                         }
                     })
                 }));
+            } else if label == "nexus-video" {
+                info!("Video channel negotiated — starting capture stream");
+                let video_dc = dc;
+                let pc_loop = pc_for_video.clone();
+                std::thread::spawn(move || {
+                    if let Err(e) =
+                        stream_video_loop(capture_for_video, video_dc, pc_loop, runtime)
+                    {
+                        error!("Video loop ended: {e:#}");
+                    }
+                });
             }
         })
     }));
 
     pc.set_remote_description(offer).await?;
-
-    // Must exist before create_answer() so nexus-video is negotiated in the SDP.
-    let video_dc = pc
-        .create_data_channel(
-            "nexus-video",
-            Some(RTCDataChannelInit {
-                ordered: Some(true),
-                ..Default::default()
-            }),
-        )
-        .await?;
 
     let answer = pc.create_answer(None).await?;
     pc.set_local_description(answer.clone()).await?;
@@ -279,16 +284,6 @@ async fn start_session(
         })
     }));
 
-    let capturer_loop = capture_config;
-    let video_dc_loop = video_dc.clone();
-    let pc_loop = pc.clone();
-    let runtime = tokio::runtime::Handle::current();
-    std::thread::spawn(move || {
-        if let Err(e) = stream_video_loop(capturer_loop, video_dc_loop, pc_loop, runtime) {
-            error!("Video loop ended: {e:#}");
-        }
-    });
-
     Ok(ActiveSession {
         peer_id: peer_id.to_string(),
         pc,
@@ -305,6 +300,7 @@ fn stream_video_loop(
     capturer.initialize()?;
     let fps = capturer.config().target_fps.max(1);
     let frame_delay = std::time::Duration::from_millis(1000 / fps as u64);
+    let mut sent_first = false;
 
     loop {
         if !matches!(pc.connection_state(), RTCPeerConnectionState::Connected) {
@@ -326,9 +322,18 @@ fn stream_video_loop(
         }
 
         if let Ok(frame) = capturer.capture_frame() {
-            if let Ok(jpeg) = frame_to_jpeg(&frame, 960) {
+            if let Ok(jpeg) = frame_to_jpeg(&frame, 640) {
                 let dc = video_dc.clone();
-                let _ = runtime.block_on(async move { dc.send(&Bytes::from(jpeg)).await });
+                let len = jpeg.len();
+                match runtime.block_on(async move { dc.send(&Bytes::from(jpeg)).await }) {
+                    Ok(_) => {
+                        if !sent_first {
+                            sent_first = true;
+                            info!("Video stream active — first frame sent ({len} bytes)");
+                        }
+                    }
+                    Err(e) => warn!("Video frame send failed ({len} bytes): {e}"),
+                }
             }
         }
 
@@ -364,7 +369,7 @@ fn frame_to_jpeg(frame: &CapturedFrame, max_width: u32) -> Result<Vec<u8>> {
     }
 
     let mut jpeg = Vec::new();
-    Encoder::new(&mut jpeg, 75).encode(&scaled, out_w, out_h, ColorType::Rgb)?;
+    Encoder::new(&mut jpeg, 60).encode(&scaled, out_w, out_h, ColorType::Rgb)?;
     Ok(jpeg)
 }
 

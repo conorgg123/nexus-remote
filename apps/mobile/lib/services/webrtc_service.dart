@@ -44,6 +44,7 @@ class WebRTCSession {
   RTCPeerConnection? _peerConnection;
   RTCVideoRenderer? _remoteRenderer;
   RTCDataChannel? _dataChannel;
+  RTCDataChannel? _videoChannel;
   WebSocketChannel? _signaling;
 
   SessionState _state = SessionState.disconnected;
@@ -145,12 +146,7 @@ class WebRTCSession {
           _dataChannel = channel;
           _setupDataChannel();
         } else if (channel.label == 'nexus-video') {
-          channel.onMessage = (message) {
-            if (message.isBinary) {
-              _jpegFrameController.add(message.binary);
-              _markConnected();
-            }
-          };
+          _attachVideoChannel(channel);
         }
       };
 
@@ -180,6 +176,13 @@ class WebRTCSession {
         RTCDataChannelInit()..ordered = true,
       );
       _setupDataChannel();
+
+      // Offerer-owned video channel — reliably negotiated on iOS WebRTC.
+      _videoChannel = await _peerConnection!.createDataChannel(
+        'nexus-video',
+        RTCDataChannelInit()..ordered = true,
+      );
+      _attachVideoChannel(_videoChannel!);
 
       _peerConnection!.onIceConnectionState = (state) {
         if (state == RTCIceConnectionState.RTCIceConnectionStateConnected ||
@@ -211,8 +214,10 @@ class WebRTCSession {
     _statsTimer?.cancel();
     _statsTimer = null;
     await _dataChannel?.close();
+    await _videoChannel?.close();
     await _peerConnection?.close();
     _dataChannel = null;
+    _videoChannel = null;
     _peerConnection = null;
   }
 
@@ -267,6 +272,16 @@ class WebRTCSession {
 
   void _setupDataChannel() {
     _dataChannel?.onMessage = (message) {};
+  }
+
+  void _attachVideoChannel(RTCDataChannel channel) {
+    _videoChannel = channel;
+    channel.onMessage = (message) {
+      if (message.isBinary) {
+        _jpegFrameController.add(message.binary);
+        _markConnected();
+      }
+    };
   }
 
   void _startStatsCollection() {
@@ -360,11 +375,13 @@ class WebRTCSession {
     _statsTimer?.cancel();
     _statsTimer = null;
     await _dataChannel?.close();
+    await _videoChannel?.close();
     await _peerConnection?.close();
     await _signaling?.sink.close();
 
     _peerConnection = null;
     _dataChannel = null;
+    _videoChannel = null;
     _signaling = null;
 
     _setState(SessionState.disconnected);
