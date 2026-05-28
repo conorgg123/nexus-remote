@@ -283,9 +283,30 @@ class WebRTCSession {
             );
             break;
           case RTCPeerConnectionState.RTCPeerConnectionStateFailed:
+            // Failed often follows Disconnected on simulator↔LAN paths. If we
+            // still haven't received nexus-video, don't tear down immediately —
+            // that kills the session before the host's answer-embedded channel
+            // can deliver frames (same 45s grace as Disconnected).
             _disconnectedRecoveryTimer?.cancel();
             _disconnectedRecoveryTimer = null;
-            unawaited(_handleConnectionFailure());
+            if (_videoChannel == null) {
+              _logDebug(
+                'ICE failed while waiting for video — grace 45s before reconnect',
+              );
+              _disconnectedRecoveryTimer = Timer(
+                const Duration(seconds: 45),
+                () {
+                  if (_peerConnection?.connectionState ==
+                      RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
+                    return;
+                  }
+                  if (_videoChannel != null) return;
+                  unawaited(_handleConnectionFailure());
+                },
+              );
+            } else {
+              unawaited(_handleConnectionFailure());
+            }
             break;
           default:
             break;
