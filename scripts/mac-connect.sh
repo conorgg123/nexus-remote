@@ -9,7 +9,7 @@ set -euo pipefail
 WIN_IP="${1:-10.95.16.165}"
 RENDEZVOUS_PORT="${RENDEZVOUS_PORT:-18080}"
 RELAY_PORT="${RELAY_PORT:-18081}"
-BRANCH="${NEXUS_BRANCH:-cursor/cloud-agent-1779903497182-tu0dl}"
+BRANCH="${NEXUS_BRANCH:-main}"
 REPO_DIR="${NEXUS_REPO:-$HOME/nexus-remote-main}"
 REPO_URL="${NEXUS_REPO_URL:-https://github.com/conorgg123/nexus-remote.git}"
 
