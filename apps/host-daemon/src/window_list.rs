@@ -79,7 +79,7 @@ pub fn focus_window(hwnd: isize) -> Result<()> {
     };
 
     unsafe {
-        let target = HWND(hwnd as *mut std::ffi::c_void);
+        let target = HWND(hwnd);
         let _ = ShowWindow(target, SW_RESTORE);
         let _ = AllowSetForegroundWindow(0xFFFFFFFF);
         SetForegroundWindow(target)

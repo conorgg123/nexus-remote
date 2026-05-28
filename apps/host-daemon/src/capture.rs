@@ -247,11 +247,15 @@ impl ScreenCapturer {
             anyhow::bail!("Invalid monitor index: {}", index);
         }
 
-        self.selected_monitor = index;
-        self.capturer = None; // Reset capturer for new monitor
+        if self.selected_monitor == index && self.capturer.is_some() {
+            return Ok(());
+        }
 
+        self.selected_monitor = index;
         info!("Selected monitor {} for capture", index);
-        Ok(())
+        // Re-open DXGI immediately so the video thread never sees a torn-down
+        // capturer while still trying to capture frames.
+        self.initialize()
     }
 
     /// Drop any active DXGI duplication handle so another session can capture.
@@ -264,17 +268,20 @@ impl ScreenCapturer {
     /// Initialize the capturer for the selected monitor
     #[cfg(target_os = "windows")]
     pub fn initialize(&mut self) -> Result<()> {
-        let monitor = &self.monitors[self.selected_monitor];
+        let (monitor_index, width, height) = {
+            let monitor = &self.monitors[self.selected_monitor];
+            (self.selected_monitor, monitor.width, monitor.height)
+        };
 
         // Release any previous handle before opening a new duplication session.
         self.release_capturer();
 
         // Initialize DXGI Desktop Duplication
-        self.capturer = Some(DxgiCapturer::new(self.selected_monitor)?);
+        self.capturer = Some(DxgiCapturer::new(monitor_index)?);
 
         info!(
             "DXGI capturer initialized for monitor {} ({}x{})",
-            self.selected_monitor, monitor.width, monitor.height
+            monitor_index, width, height
         );
 
         Ok(())
@@ -295,6 +302,10 @@ impl ScreenCapturer {
         let capturer = self.capturer.as_mut().context("Capturer not initialized")?;
 
         capturer.capture()
+    }
+
+    pub fn is_capturer_initialized(&self) -> bool {
+        self.capturer.is_some()
     }
 
     /// Start continuous capture loop

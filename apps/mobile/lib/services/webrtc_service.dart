@@ -262,12 +262,17 @@ class WebRTCSession {
             _markPeerConnected();
             break;
           case RTCPeerConnectionState.RTCPeerConnectionStateDisconnected:
-            _logDebug('ICE disconnected — waiting 15s before reconnect');
-            // ICE Disconnected is often transient (idle screen, brief packet
-            // loss). Don't tear down immediately — give ICE 15s to recover.
+            // ICE Disconnected is often transient. While waiting for the host's
+            // nexus-video data channel (delivered in the answer SDP), allow extra
+            // time before tearing down and reconnecting.
+            final waitingForVideo = _videoChannel == null;
+            final graceSeconds = waitingForVideo ? 45 : 15;
+            _logDebug(
+              'ICE disconnected — waiting ${graceSeconds}s before reconnect',
+            );
             _disconnectedRecoveryTimer?.cancel();
             _disconnectedRecoveryTimer = Timer(
-              const Duration(seconds: 15),
+              Duration(seconds: graceSeconds),
               () {
                 if (_peerConnection?.connectionState ==
                     RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
@@ -308,11 +313,9 @@ class WebRTCSession {
       );
       _wireDataChannel(_dataChannel!);
 
-      _videoChannel = await _peerConnection!.createDataChannel(
-        'nexus-video',
-        RTCDataChannelInit()..ordered = true,
-      );
-      _attachVideoChannel(_videoChannel!);
+      // nexus-video is created by the Windows host in its SDP answer — do not
+      // create it here or SCTP in-band negotiation can miss the mobile reconnect
+      // window and leave the session stuck on "Waiting for desktop video…".
 
       final offer = await _peerConnection!.createOffer({
         'offerToReceiveVideo': false,

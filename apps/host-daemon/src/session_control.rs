@@ -147,3 +147,6 @@ fn bandwidth_quality_factor(mbps: u32) -> f32 {
         _ => 1.0,
     }
 }
+
+unsafe impl Send for SessionControl {}
+unsafe impl Sync for SessionControl {}

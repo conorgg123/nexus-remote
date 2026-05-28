@@ -15,6 +15,7 @@ use webrtc::api::interceptor_registry::register_default_interceptors;
 use webrtc::api::media_engine::MediaEngine;
 use webrtc::api::setting_engine::SettingEngine;
 use webrtc::api::APIBuilder;
+use webrtc::data_channel::data_channel_init::RTCDataChannelInit;
 use webrtc::data_channel::data_channel_message::DataChannelMessage;
 use webrtc::ice_transport::ice_candidate::{RTCIceCandidate, RTCIceCandidateInit};
 use webrtc::ice_transport::ice_server::RTCIceServer;
@@ -232,6 +233,7 @@ async fn start_session(
     }));
 
     let video_cancel = Arc::new(AtomicBool::new(false));
+    let video_loop_started = Arc::new(AtomicBool::new(false));
 
     let session_control = Arc::new(StdMutex::new(SessionControl::new(ScreenCapturer::new(
         capture_config.clone(),
@@ -245,13 +247,18 @@ async fn start_session(
     let session_control_video = session_control.clone();
     let runtime = tokio::runtime::Handle::current();
     let pc_for_dc = pc.clone();
+    let video_cancel_for_dc = video_cancel.clone();
+    let video_loop_started_for_dc = video_loop_started.clone();
     pc.on_data_channel(Box::new(move |dc| {
         let label = dc.label().to_string();
+        info!("Remote data channel received: {label}");
+        let video_cancel_loop = video_cancel_for_dc.clone();
         let input_for_dc = input_for_dc.clone();
         let dc_for_reply = dc.clone();
         let session_control_video = session_control_video.clone();
         let pc_for_video = pc_for_dc.clone();
         let runtime = runtime.clone();
+        let video_loop_started = video_loop_started_for_dc.clone();
         Box::pin(async move {
             if label == "input" || label.is_empty() {
                 // Register the input channel on the handler so the host can push
@@ -308,28 +315,47 @@ async fn start_session(
                     })
                 }));
             } else if label == "nexus-video" {
-                info!("Video channel negotiated — starting capture stream");
-                let video_dc = dc;
-                let pc_loop = pc_for_video.clone();
-                let control_for_loop = session_control_video.clone();
-                let input_err = input_for_dc.clone();
-                let runtime_for_loop = runtime.clone();
-                let video_cancel_loop = video_cancel.clone();
-                std::thread::spawn(move || {
-                    run_video_loop_with_restart(
-                        control_for_loop,
-                        video_dc,
-                        pc_loop,
-                        runtime_for_loop,
-                        input_err,
-                        video_cancel_loop,
-                    );
-                });
+                // Legacy mobile clients created this channel in the offer; prefer the
+                // host-created channel in the answer when both exist.
+                start_video_stream(
+                    &video_loop_started,
+                    session_control_video,
+                    dc,
+                    pc_for_video,
+                    runtime,
+                    input_for_dc,
+                    video_cancel_loop,
+                );
             }
         })
     }));
 
     pc.set_remote_description(offer).await?;
+
+    // Host sends video — create the channel in the answer SDP so mobile receives it
+    // via onDataChannel as soon as the answer is applied (before in-band SCTP
+    // negotiation for a second offerer-created channel can stall or miss the
+    // 15s mobile ICE-disconnected reconnect window).
+    let host_video_dc = pc
+        .create_data_channel(
+            "nexus-video",
+            Some(RTCDataChannelInit {
+                ordered: Some(true),
+                ..Default::default()
+            }),
+        )
+        .await
+        .context("Failed to create nexus-video data channel")?;
+    info!("Host nexus-video data channel created (answer SDP)");
+    start_video_stream(
+        &video_loop_started,
+        session_control.clone(),
+        host_video_dc,
+        pc.clone(),
+        tokio::runtime::Handle::current(),
+        input.clone(),
+        video_cancel.clone(),
+    );
 
     let answer = pc.create_answer(None).await?;
     pc.set_local_description(answer.clone()).await?;
@@ -373,6 +399,34 @@ async fn start_session(
         pc,
         video_cancel,
     })
+}
+
+/// Spawn the capture/send thread once per session (guards against duplicate
+/// channels when legacy mobile clients also offer `nexus-video`).
+fn start_video_stream(
+    video_loop_started: &Arc<AtomicBool>,
+    session_control: Arc<StdMutex<SessionControl>>,
+    video_dc: Arc<webrtc::data_channel::RTCDataChannel>,
+    pc: Arc<RTCPeerConnection>,
+    runtime: tokio::runtime::Handle,
+    input: Arc<Mutex<InputHandler>>,
+    video_cancel: Arc<AtomicBool>,
+) {
+    if video_loop_started.swap(true, Ordering::SeqCst) {
+        debug!("Video stream already started — ignoring duplicate nexus-video channel");
+        return;
+    }
+    info!("Video channel negotiated — starting capture stream");
+    std::thread::spawn(move || {
+        run_video_loop_with_restart(
+            session_control,
+            video_dc,
+            pc,
+            runtime,
+            input,
+            video_cancel,
+        );
+    });
 }
 
 /// Run the video capture/send loop, automatically reinitialising the capturer
@@ -516,6 +570,17 @@ fn stream_video_loop(
         };
         let frame_delay = std::time::Duration::from_millis(1000 / fps as u64);
 
+        {
+            let mut guard = session_control.lock().unwrap();
+            if !guard.capturer_mut().is_capturer_initialized() {
+                if let Err(e) = guard.capturer_mut().initialize() {
+                    warn!("Capturer reinitialize before capture failed: {e:#}");
+                } else {
+                    consecutive_capture_errors = 0;
+                }
+            }
+        }
+
         let frame_result = session_control
             .lock()
             .unwrap()
@@ -568,6 +633,18 @@ fn stream_video_loop(
                 }
             }
             Err(e) => {
+                let err_msg = format!("{e:#}");
+                if err_msg.contains("Capturer not initialized") {
+                    if let Ok(mut guard) = session_control.lock() {
+                        if let Err(init_err) = guard.capturer_mut().initialize() {
+                            warn!("Capturer reinitialize after monitor switch failed: {init_err:#}");
+                        } else {
+                            consecutive_capture_errors = 0;
+                        }
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    continue;
+                }
                 consecutive_capture_errors += 1;
                 if consecutive_capture_errors == 1 || consecutive_capture_errors % 10 == 0 {
                     warn!(
