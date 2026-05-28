@@ -23,7 +23,7 @@
 | CI: Rust + Flutter + Go | Done | `.github/workflows/ci.yml` |
 | E2E smoke script | Done | `scripts/e2e-local.ps1` |
 | Host web dashboard (localhost:9080) | Done | All sidebar pages + settings API |
-| Full LAN session on real device | In progress | iOS simulator LAN validated; host video-loop restart + monitor push added |
+| Full LAN session on real device | In progress | Video black-screen root-caused + fixed: host-owned `nexus-video` channel in answer SDP + dedupe guard + monitor-switch capturer reinit + 45s mobile reconnect grace. Committed `d546b2a`, merged `1b1ae44`. **Pending:** `git push` → Mac `flutter clean` rebuild → on-device verify. See `docs/FIX-VIDEO-CHANNEL-2026-05-28.md`. |
 
 ---
 
