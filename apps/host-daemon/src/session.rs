@@ -654,7 +654,7 @@ mod tests {
 
     #[test]
     fn test_signaling_url() {
-        let url = build_signaling_url("http://127.0.0.1:8080", "abc").unwrap();
+        let url = build_signaling_url("http://127.0.0.1:18080", "abc").unwrap();
         assert!(url.as_str().contains("/api/v1/signaling/abc"));
     }
 }

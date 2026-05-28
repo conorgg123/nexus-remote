@@ -1,6 +1,6 @@
 # Nexus Remote - local E2E smoke test (rendezvous + host registration)
 param(
-    [string]$RendezvousUrl = "http://127.0.0.1:8080"
+    [string]$RendezvousUrl = "http://127.0.0.1:18080"
 )
 
 $ErrorActionPreference = "Stop"

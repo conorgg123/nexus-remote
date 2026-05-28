@@ -20,8 +20,8 @@
 
 | Variable | Default | Used by |
 |----------|---------|---------|
-| `NEXUS_RENDEZVOUS_URL` | `http://127.0.0.1:8080` | Host, mobile (`--dart-define`) |
-| `NEXUS_RELAY_URL` | `http://127.0.0.1:8081` | Host, mobile |
+| `NEXUS_RENDEZVOUS_URL` | `http://127.0.0.1:18080` | Host, mobile (`--dart-define`) |
+| `NEXUS_RELAY_URL` | `http://127.0.0.1:18081` | Host, mobile |
 | `NEXUS_SIGNALING_URL` | derived | Mobile |
 | `NEXUS_DEMO_MODE` | `1` | Host — skips Noise until post-demo |
 

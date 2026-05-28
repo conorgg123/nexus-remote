@@ -15,7 +15,7 @@ class ServerConfig {
     if (fromEnv.isNotEmpty) {
       return fromEnv.endsWith('/api/v1') ? fromEnv : '$fromEnv/api/v1';
     }
-    return 'http://127.0.0.1:8080/api/v1';
+    return 'http://127.0.0.1:18080/api/v1';
   }
 
   static String get relayBaseUrl {
@@ -23,7 +23,7 @@ class ServerConfig {
     if (fromEnv.isNotEmpty) {
       return fromEnv.endsWith('/api/v1') ? fromEnv : '$fromEnv/api/v1';
     }
-    return 'http://127.0.0.1:8081/api/v1';
+    return 'http://127.0.0.1:18081/api/v1';
   }
 
   static String get signalingBaseUrl {

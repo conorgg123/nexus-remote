@@ -31,13 +31,13 @@ class ServerEndpoints {
   static String _compileRendezvous() {
     const fromEnv = String.fromEnvironment('RENDEZVOUS_URL');
     if (fromEnv.isNotEmpty) return fromEnv;
-    return 'http://127.0.0.1:8080';
+    return 'http://127.0.0.1:18080';
   }
 
   static String _compileRelay() {
     const fromEnv = String.fromEnvironment('RELAY_URL');
     if (fromEnv.isNotEmpty) return fromEnv;
-    return 'http://127.0.0.1:8081';
+    return 'http://127.0.0.1:18081';
   }
 
   static ServerEndpoints defaults() => ServerEndpoints(

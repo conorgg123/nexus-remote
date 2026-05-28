@@ -54,5 +54,5 @@
 .\scripts\dev-up.ps1
 cd apps\host-daemon; cargo run
 # Dashboard: http://127.0.0.1:9080
-cd apps\mobile; flutter run --dart-define=RENDEZVOUS_URL=http://<LAN-IP>:8080
+cd apps\mobile; flutter run --dart-define=RENDEZVOUS_URL=http://<LAN-IP>:18080
 ```

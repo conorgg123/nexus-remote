@@ -15,9 +15,9 @@ if [[ "$SKIP_DOCKER" != "1" ]]; then
   docker compose -f docker-compose.dev.yml up -d --build
 fi
 
-export NEXUS_RENDEZVOUS_URL="http://${LAN_IP}:8080"
-export NEXUS_RELAY_URL="http://${LAN_IP}:8081"
-export NEXUS_SIGNALING_URL="ws://${LAN_IP}:8080/api/v1/signaling"
+export NEXUS_RENDEZVOUS_URL="http://${LAN_IP}:18080"
+export NEXUS_RELAY_URL="http://${LAN_IP}:18081"
+export NEXUS_SIGNALING_URL="ws://${LAN_IP}:18080/api/v1/signaling"
 
 echo ""
 echo "Environment:"
@@ -26,4 +26,4 @@ echo "  NEXUS_RELAY_URL=$NEXUS_RELAY_URL"
 echo "  NEXUS_SIGNALING_URL=$NEXUS_SIGNALING_URL"
 echo ""
 echo "Host:  cd apps/host-daemon && cargo run"
-echo "Mobile: cd apps/mobile && flutter run --dart-define=RENDEZVOUS_URL=http://${LAN_IP}:8080 --dart-define=SIGNALING_URL=ws://${LAN_IP}:8080/api/v1/signaling"
+echo "Mobile: cd apps/mobile && flutter run --dart-define=RENDEZVOUS_URL=http://${LAN_IP}:18080 --dart-define=SIGNALING_URL=ws://${LAN_IP}:18080/api/v1/signaling"

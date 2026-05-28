@@ -123,13 +123,13 @@ cd apps/mobile
 open -a Simulator
 flutter devices
 flutter run -d ios \
-  --dart-define=RENDEZVOUS_URL=http://YOUR_WINDOWS_PC_LAN_IP:8080 \
-  --dart-define=RELAY_URL=http://YOUR_WINDOWS_PC_LAN_IP:8081
+  --dart-define=RENDEZVOUS_URL=http://YOUR_WINDOWS_PC_LAN_IP:18080 \
+  --dart-define=RELAY_URL=http://YOUR_WINDOWS_PC_LAN_IP:18081
 ```
 
 Replace `YOUR_WINDOWS_PC_LAN_IP` with the IP shown on the host dashboard (e.g. `192.168.1.45`).
 
-If port 8080 is in use on Windows, use `18080` / `18081` and match the host env vars (`NEXUS_RENDEZVOUS_URL`, `NEXUS_RELAY_URL`).
+These are the default ports. To use different ones, match the host env vars (`NEXUS_RENDEZVOUS_URL`, `NEXUS_RELAY_URL`) and the `PORT` set on each Go server.
 
 ### Physical iPhone
 
@@ -146,18 +146,16 @@ Both machines must reach the same rendezvous server.
 **On Windows (host + servers):**
 
 ```powershell
-# Terminal 1 — rendezvous
+# Terminal 1 — rendezvous (defaults to 18080)
 cd servers/rendezvous
-$env:PORT="8080"; go run .
+go run .
 
-# Terminal 2 — relay
+# Terminal 2 — relay (defaults to 18081)
 cd servers/relay
-$env:PORT="8081"; go run .
+go run .
 
-# Terminal 3 — host daemon
+# Terminal 3 — host daemon (defaults to 18080 / 18081)
 cd apps/host-daemon
-$env:NEXUS_RENDEZVOUS_URL="http://127.0.0.1:8080"
-$env:NEXUS_RELAY_URL="http://127.0.0.1:8081"
 cargo run
 ```
 
@@ -224,7 +222,7 @@ cd apps/mobile/ios && pod install
 ### Cannot reach Windows host from iPhone
 
 - Use LAN IP, not `localhost`
-- Allow Go servers through Windows Firewall (ports 8080, 8081)
+- Allow Go servers through Windows Firewall (ports 18080, 18081)
 - Phone and PC on same Wi‑Fi; disable VPN if needed
 
 ### `flutter_webrtc` build issues

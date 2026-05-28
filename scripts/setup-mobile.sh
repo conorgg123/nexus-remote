@@ -21,5 +21,5 @@ flutter create --platforms=android,ios --org "$ORG" .
 
 echo ""
 echo "Done. Android:"
-echo "  flutter run --dart-define=RENDEZVOUS_URL=http://YOUR_LAN_IP:8080"
+echo "  flutter run --dart-define=RENDEZVOUS_URL=http://YOUR_LAN_IP:18080"
 echo "iOS (Mac): ./scripts/setup-ios.sh"

@@ -63,7 +63,7 @@ Sidebar URLs use hash routes (`#security`, `#network`, etc.) so navigation works
 ## Port conflicts
 
 - **9080** — dashboard (change requires code edit in `dashboard.rs`)
-- **8080** — default rendezvous; often occupied on Windows. Use `$env:PORT="18080"` when running the Go rendezvous server locally.
+- **18080** — default rendezvous (relay defaults to **18081**). Set `$env:PORT` on the Go servers to use a different port.
 
 ## Related docs
 

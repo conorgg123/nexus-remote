@@ -21,4 +21,4 @@ cd ..
 
 echo ""
 echo "Done. Open ios/Runner.xcworkspace in Xcode, or run:"
-echo "  flutter run -d ios --dart-define=RENDEZVOUS_URL=http://YOUR_LAN_IP:8080"
+echo "  flutter run -d ios --dart-define=RENDEZVOUS_URL=http://YOUR_LAN_IP:18080"

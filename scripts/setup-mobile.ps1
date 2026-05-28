@@ -22,6 +22,6 @@ flutter create --platforms=android,ios --org $Org .
 
 Write-Host ""
 Write-Host "Done. Run Android:" -ForegroundColor Green
-Write-Host "  flutter run --dart-define=RENDEZVOUS_URL=http://YOUR_LAN_IP:8080"
+Write-Host "  flutter run --dart-define=RENDEZVOUS_URL=http://YOUR_LAN_IP:18080"
 Write-Host ""
 Write-Host "For iOS on Mac, also run: ./scripts/setup-ios.sh" -ForegroundColor Green

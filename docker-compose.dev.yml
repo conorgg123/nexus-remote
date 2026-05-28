@@ -4,11 +4,11 @@ services:
       context: .
       dockerfile: docker/Dockerfile.rendezvous
     ports:
-      - "8080:8080"
+      - "18080:18080"
     environment:
-      PORT: "8080"
+      PORT: "18080"
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:8080/health"]
+      test: ["CMD", "wget", "-qO-", "http://localhost:18080/health"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -18,14 +18,14 @@ services:
       context: .
       dockerfile: docker/Dockerfile.relay
     ports:
-      - "8081:8081"
+      - "18081:18081"
       - "8082:8082"
     environment:
-      PORT: "8081"
+      PORT: "18081"
       RELAY_TCP_PORT: "8082"
       RELAY_TOKEN_SECRET: "dev-secret-change-in-production"
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:8081/health"]
+      test: ["CMD", "wget", "-qO-", "http://localhost:18081/health"]
       interval: 10s
       timeout: 3s
       retries: 3

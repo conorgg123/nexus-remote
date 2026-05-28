@@ -110,6 +110,6 @@ Before deleting files, backup to `/recovery/[filename]_[timestamp].backup`
 Create `.env.local` (gitignored):
 ```env
 NEXUS_LOG_LEVEL=debug
-NEXUS_RENDEZVOUS_URL=http://localhost:8080
-NEXUS_RELAY_URL=http://localhost:8081
+NEXUS_RENDEZVOUS_URL=http://localhost:18080
+NEXUS_RELAY_URL=http://localhost:18081
 ```

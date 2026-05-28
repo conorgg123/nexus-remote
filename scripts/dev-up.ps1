@@ -20,9 +20,9 @@ if (-not $SkipDocker) {
     }
 }
 
-$env:NEXUS_RENDEZVOUS_URL = "http://${LanIp}:8080"
-$env:NEXUS_RELAY_URL = "http://${LanIp}:8081"
-$env:NEXUS_SIGNALING_URL = "ws://${LanIp}:8080/api/v1/signaling"
+$env:NEXUS_RENDEZVOUS_URL = "http://${LanIp}:18080"
+$env:NEXUS_RELAY_URL = "http://${LanIp}:18081"
+$env:NEXUS_SIGNALING_URL = "ws://${LanIp}:18080/api/v1/signaling"
 
 Write-Host ""
 Write-Host "Environment:" -ForegroundColor Green
@@ -36,5 +36,5 @@ Write-Host "  cargo run"
 Write-Host ""
 Write-Host "Mobile client (Android device on same LAN):" -ForegroundColor Green
 Write-Host "  cd apps/mobile"
-Write-Host "  flutter run --dart-define=RENDEZVOUS_URL=http://${LanIp}:8080 --dart-define=SIGNALING_URL=ws://${LanIp}:8080/api/v1/signaling"
+    Write-Host "  flutter run --dart-define=RENDEZVOUS_URL=http://${LanIp}:18080 --dart-define=SIGNALING_URL=ws://${LanIp}:18080/api/v1/signaling"
 Write-Host ""

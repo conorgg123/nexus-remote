@@ -5,9 +5,9 @@ info:
   description: Rendezvous and relay server contracts shared by host daemon and mobile client.
 
 servers:
-  - url: http://localhost:8080/api/v1
+  - url: http://localhost:18080/api/v1
     description: Local rendezvous
-  - url: http://localhost:8081/api/v1
+  - url: http://localhost:18081/api/v1
     description: Local relay
 
 paths:
@@ -92,7 +92,7 @@ paths:
   /relay/token:
     post:
       servers:
-        - url: http://localhost:8081/api/v1
+        - url: http://localhost:18081/api/v1
       summary: Request relay fallback token
       requestBody:
         content:

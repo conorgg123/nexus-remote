@@ -5,9 +5,9 @@ services:
       dockerfile: docker/Dockerfile.rendezvous
     restart: unless-stopped
     ports:
-      - "8080:8080"
+      - "18080:18080"
     environment:
-      PORT: "8080"
+      PORT: "18080"
 
   relay:
     build:
@@ -15,9 +15,9 @@ services:
       dockerfile: docker/Dockerfile.relay
     restart: unless-stopped
     ports:
-      - "8081:8081"
+      - "18081:18081"
       - "8082:8082"
     environment:
-      PORT: "8081"
+      PORT: "18081"
       RELAY_TCP_PORT: "8082"
       RELAY_TOKEN_SECRET: "${RELAY_TOKEN_SECRET:-change-me-in-production}"

@@ -350,7 +350,7 @@ var startTime = time.Now()
 
 func main() {
 	config := Config{
-		Port:           8081,
+		Port:           18081,
 		MaxConnections: 1000,
 		TokenSecret:    os.Getenv("RELAY_TOKEN_SECRET"),
 	}

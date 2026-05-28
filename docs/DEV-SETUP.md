@@ -85,7 +85,7 @@ cargo build
 
 # Run with logging (opens dashboard at http://127.0.0.1:9080)
 $env:RUST_LOG="nexus_host_daemon=debug"
-$env:NEXUS_RENDEZVOUS_URL="http://127.0.0.1:18080"   # if :8080 is in use
+$env:NEXUS_RENDEZVOUS_URL="http://127.0.0.1:18080"   # default ports
 $env:NEXUS_RELAY_URL="http://127.0.0.1:18081"
 cargo run
 ```
@@ -122,7 +122,7 @@ iOS builds require macOS, Xcode, and CocoaPods. See **[IOS-BUILD.md](IOS-BUILD.m
 ```bash
 ./scripts/setup-ios.sh
 cd apps/mobile
-flutter run -d ios --dart-define=RENDEZVOUS_URL=http://YOUR_PC_LAN_IP:8080
+flutter run -d ios --dart-define=RENDEZVOUS_URL=http://YOUR_PC_LAN_IP:18080
 ```
 
 ### Servers (Go)
@@ -155,9 +155,8 @@ Create a `.env.local` file in the project root (never commit this):
 ```env
 # Development settings
 NEXUS_LOG_LEVEL=debug
-NEXUS_RENDEZVOUS_URL=http://localhost:8080
-NEXUS_RELAY_URL=http://localhost:8081
-# Use 18080/18081 if port 8080 is already taken on your machine
+NEXUS_RENDEZVOUS_URL=http://localhost:18080
+NEXUS_RELAY_URL=http://localhost:18081
 ```
 
 ## Running Tests
@@ -197,25 +196,25 @@ flutter config --android-sdk path/to/android/sdk
 
 ### Port already in use
 
-Port **8080** is commonly used by other services on Windows. Use alternate ports for local dev:
+Nexus defaults to ports **18080** (rendezvous) and **18081** (relay) to avoid clashing with other services (port 8080 is commonly used on Windows). The Go servers, host daemon, and mobile client all use these by default:
 
 ```powershell
 cd servers/rendezvous
-$env:PORT="18080"; go run .
+go run .            # listens on 18080 by default
 
 cd servers/relay
-$env:PORT="18081"; go run .
+go run .            # listens on 18081 by default
 
 cd apps/host-daemon
-$env:NEXUS_RENDEZVOUS_URL="http://127.0.0.1:18080"
-$env:NEXUS_RELAY_URL="http://127.0.0.1:18081"
-cargo run
+cargo run           # defaults to http://127.0.0.1:18080 / :18081
 ```
+
+To use different ports, set `PORT` on the servers and `NEXUS_RENDEZVOUS_URL` / `NEXUS_RELAY_URL` on the host daemon.
 
 Check what's using a port:
 
 ```powershell
-netstat -ano | findstr :8080
+netstat -ano | findstr :18080
 ```
 
 The host **dashboard** binds to **9080** (http://127.0.0.1:9080).

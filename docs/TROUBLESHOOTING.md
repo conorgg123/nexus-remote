@@ -93,13 +93,13 @@ The dashboard is **localhost-only** — it is not reachable from other devices o
 3. Verify rendezvous server is running (see **Network** → Infrastructure probe)
 4. If registration failed, set `NEXUS_RENDEZVOUS_URL` to your rendezvous URL and restart
 
-### Port 8080 already in use (rendezvous)
+### Port 18080 already in use (rendezvous)
 
-**Cause**: Another service (IIS, Apache, etc.) uses port 8080.
+**Cause**: Another service uses Nexus's default rendezvous port 18080.
 
 **Solutions**:
-1. Run rendezvous on an alternate port: `$env:PORT="18080"; go run .`
-2. Point the host at it: `$env:NEXUS_RENDEZVOUS_URL="http://127.0.0.1:18080"`
+1. Run rendezvous on an alternate port: `$env:PORT="28080"; go run .`
+2. Point the host at it: `$env:NEXUS_RENDEZVOUS_URL="http://127.0.0.1:28080"`
 3. See [DEV-SETUP.md](DEV-SETUP.md) and [HOST-DASHBOARD.md](HOST-DASHBOARD.md)
 
 ### Daemon not starting

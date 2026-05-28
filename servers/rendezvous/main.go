@@ -332,7 +332,7 @@ var startTime = time.Now()
 
 func main() {
 	config := Config{
-		Port:            8080,
+		Port:            18080,
 		PairingCodeTTL:  10 * time.Minute,
 		CleanupInterval: 30 * time.Second,
 	}

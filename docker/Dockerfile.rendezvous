@@ -9,6 +9,6 @@ FROM alpine:3.19
 RUN apk add --no-cache ca-certificates
 WORKDIR /app
 COPY --from=builder /rendezvous .
-ENV PORT=8080
-EXPOSE 8080
+ENV PORT=18080
+EXPOSE 18080
 CMD ["./rendezvous"]
