@@ -586,11 +586,28 @@ fn send_jpeg_chunked(
     }
 
     let dc = video_dc.clone();
+    // Cap how long one frame may block the (single-threaded) video loop. The
+    // chunks are driven with `block_on`, so a stalled SCTP send — a congested
+    // path or a full send buffer — would otherwise hang the capture thread
+    // indefinitely, freezing video with no way to recover. On timeout we drop
+    // this frame and return an error; the caller logs it and moves on to the
+    // next capture, and the connection-state checks still tear things down if
+    // the peer is genuinely gone.
+    const SEND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
     runtime.block_on(async move {
-        for buf in chunk_bufs {
-            dc.send(&buf).await?;
+        match tokio::time::timeout(SEND_TIMEOUT, async {
+            for buf in chunk_bufs {
+                dc.send(&buf).await?;
+            }
+            Ok::<(), webrtc::Error>(())
+        })
+        .await
+        {
+            Ok(inner) => inner.map_err(anyhow::Error::from),
+            Err(_elapsed) => Err(anyhow::anyhow!(
+                "video frame send timed out after {SEND_TIMEOUT:?}"
+            )),
         }
-        Ok::<(), webrtc::Error>(())
     })?;
     Ok(())
 }
