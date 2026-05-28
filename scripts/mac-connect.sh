@@ -43,7 +43,13 @@ fi
 echo "==> Rendezvous OK"
 
 cd apps/mobile
+flutter config --no-enable-swift-package-manager
+flutter clean
 flutter pub get
+echo "==> Installing iOS CocoaPods (flutter_webrtc requires Pods, not SPM)..."
+cd ios
+pod install --repo-update
+cd ..
 
 ARGS=(
   run
