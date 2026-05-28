@@ -647,6 +647,12 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
       content = Image.memory(
         _jpegFrame!,
         fit: scalingMode == 'fill' ? BoxFit.cover : BoxFit.contain,
+        // Keep the previous frame visible until the next one finishes
+        // decoding. Without this, Image.memory blanks to empty between byte
+        // swaps, which reads as a blink/reset every time the host pushes a
+        // new (or idle-refresh) frame.
+        gaplessPlayback: true,
+        filterQuality: FilterQuality.low,
       );
     } else if (renderer != null) {
       content = RTCVideoView(renderer,
