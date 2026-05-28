@@ -308,12 +308,6 @@ class WebRTCSession {
       );
       _wireDataChannel(_dataChannel!);
 
-      _videoChannel = await _peerConnection!.createDataChannel(
-        'nexus-video',
-        RTCDataChannelInit()..ordered = true,
-      );
-      _attachVideoChannel(_videoChannel!);
-
       final offer = await _peerConnection!.createOffer({
         'offerToReceiveVideo': false,
         'offerToReceiveAudio': false,

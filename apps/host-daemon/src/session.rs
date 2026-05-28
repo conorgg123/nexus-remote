@@ -15,6 +15,7 @@ use webrtc::api::interceptor_registry::register_default_interceptors;
 use webrtc::api::media_engine::MediaEngine;
 use webrtc::api::setting_engine::SettingEngine;
 use webrtc::api::APIBuilder;
+use webrtc::data_channel::data_channel_init::RTCDataChannelInit;
 use webrtc::data_channel::data_channel_message::DataChannelMessage;
 use webrtc::ice_transport::ice_candidate::{RTCIceCandidate, RTCIceCandidateInit};
 use webrtc::ice_transport::ice_server::RTCIceServer;
@@ -308,7 +309,9 @@ async fn start_session(
                     })
                 }));
             } else if label == "nexus-video" {
-                info!("Video channel negotiated — starting capture stream");
+                // Legacy path: older mobile clients offered nexus-video in the SDP.
+                // Current clients receive the channel from the host answer instead.
+                info!("Video channel negotiated (mobile-offered) — starting capture stream");
                 let video_dc = dc;
                 let pc_loop = pc_for_video.clone();
                 let control_for_loop = session_control_video.clone();
@@ -330,6 +333,38 @@ async fn start_session(
     }));
 
     pc.set_remote_description(offer).await?;
+
+    // Must exist before create_answer() so nexus-video is negotiated in the SDP answer.
+    let video_dc = Arc::new(
+        pc.create_data_channel(
+            "nexus-video",
+            Some(RTCDataChannelInit {
+                ordered: Some(true),
+                ..Default::default()
+            }),
+        )
+        .await?,
+    );
+    info!("Host nexus-video data channel created (answer SDP)");
+
+    {
+        let video_dc_loop = video_dc.clone();
+        let pc_loop = pc.clone();
+        let control_for_loop = session_control.clone();
+        let input_err = input.clone();
+        let runtime_for_loop = runtime.clone();
+        let video_cancel_loop = video_cancel.clone();
+        std::thread::spawn(move || {
+            run_video_loop_with_restart(
+                control_for_loop,
+                video_dc_loop,
+                pc_loop,
+                runtime_for_loop,
+                input_err,
+                video_cancel_loop,
+            );
+        });
+    }
 
     let answer = pc.create_answer(None).await?;
     pc.set_local_description(answer.clone()).await?;
