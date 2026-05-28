@@ -387,6 +387,7 @@ impl SecurityContext {
             // Set restrictive permissions on Unix
             #[cfg(unix)]
             {
+                use std::io::Write;
                 use std::os::unix::fs::OpenOptionsExt;
                 std::fs::OpenOptions::new()
                     .write(true)
