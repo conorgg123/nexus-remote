@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -51,7 +52,10 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
   StreamSubscription<List<RemoteMonitor>>? _monitorsSub;
   StreamSubscription<String>? _clipboardSub;
   StreamSubscription<String>? _hostErrorSub;
+  StreamSubscription<String>? _debugLogSub;
   String? _hostError;
+  bool _showDebugLog = false;
+  final List<String> _debugLines = [];
 
   @override
   void initState() {
@@ -104,6 +108,17 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
       if (mounted) setState(() => _hostError = message);
     });
 
+    if (kDebugMode) {
+      _debugLines.addAll(session.debugLogLines);
+      _debugLogSub = session.debugLogStream.listen((line) {
+        if (!mounted) return;
+        setState(() {
+          _debugLines.add(line);
+          if (_debugLines.length > 80) _debugLines.removeAt(0);
+        });
+      });
+    }
+
     await session.initialize();
     await session.connect(
       options: SessionConnectOptions.fromSettings(
@@ -121,6 +136,7 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
     _monitorsSub?.cancel();
     _clipboardSub?.cancel();
     _hostErrorSub?.cancel();
+    _debugLogSub?.cancel();
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     _session?.disconnect();
     super.dispose();
@@ -376,15 +392,32 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
         Positioned(
           top: MediaQuery.paddingOf(context).top + 8,
           right: 12,
-          child: IconButton(
-            style: IconButton.styleFrom(
-              backgroundColor: NexusTheme.surface.withValues(alpha: 0.85),
-            ),
-            icon: Icon(_showToolbar ? Icons.visibility_off : Icons.visibility),
-            color: NexusTheme.textPrimary,
-            onPressed: () => setState(() => _showToolbar = !_showToolbar),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (kDebugMode)
+                IconButton(
+                  style: IconButton.styleFrom(
+                    backgroundColor: NexusTheme.surface.withValues(alpha: 0.85),
+                  ),
+                  icon: Icon(
+                    _showDebugLog ? Icons.bug_report : Icons.bug_report_outlined,
+                    color: _showDebugLog ? NexusTheme.primary : NexusTheme.textPrimary,
+                  ),
+                  onPressed: () => setState(() => _showDebugLog = !_showDebugLog),
+                ),
+              IconButton(
+                style: IconButton.styleFrom(
+                  backgroundColor: NexusTheme.surface.withValues(alpha: 0.85),
+                ),
+                icon: Icon(_showToolbar ? Icons.visibility_off : Icons.visibility),
+                color: NexusTheme.textPrimary,
+                onPressed: () => setState(() => _showToolbar = !_showToolbar),
+              ),
+            ],
           ),
         ),
+        if (kDebugMode && _showDebugLog) _buildDebugLogPanel(),
         if (_showToolbar)
           Positioned(
             top: 0,
@@ -462,7 +495,57 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
           error: (e, _) => _buildErrorOverlay(e.toString()),
         ),
         if (waitingForVideo) _buildWaitingForVideoOverlay(),
+        if (kDebugMode && _showDebugLog)
+          Positioned(
+            left: 6,
+            right: 6,
+            bottom: 6,
+            child: _buildDebugLogPanelContent(maxHeight: 120),
+          ),
       ],
+    );
+  }
+
+  Widget _buildDebugLogPanelContent({double maxHeight = 180}) {
+    return Material(
+      color: Colors.black.withValues(alpha: 0.82),
+      borderRadius: BorderRadius.circular(8),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: maxHeight),
+        child: Padding(
+          padding: const EdgeInsets.all(8),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Session log (debug)',
+                style: TextStyle(
+                  color: Color(0xFFBB86FC),
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Expanded(
+                child: SingleChildScrollView(
+                  reverse: true,
+                  child: SelectableText(
+                    _debugLines.isEmpty
+                        ? 'Waiting for events…'
+                        : _debugLines.join('\n'),
+                    style: const TextStyle(
+                      color: Color(0xFFB0BEC5),
+                      fontSize: 10,
+                      fontFamily: 'Menlo',
+                      height: 1.35,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
@@ -625,6 +708,18 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
                 _cycleScaling();
               },
             ),
+            if (kDebugMode)
+              ListTile(
+                leading: Icon(
+                  _showDebugLog ? Icons.bug_report : Icons.bug_report_outlined,
+                  color: NexusTheme.primary,
+                ),
+                title: Text(_showDebugLog ? 'Hide session log' : 'Show session log'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  setState(() => _showDebugLog = !_showDebugLog);
+                },
+              ),
             ListTile(
               leading: const Icon(Icons.call_end, color: NexusTheme.error),
               title: const Text('Disconnect'),
@@ -898,6 +993,15 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
           ),
         ),
       ),
+    );
+  }
+
+  Widget _buildDebugLogPanel() {
+    return Positioned(
+      left: 8,
+      right: 8,
+      bottom: MediaQuery.paddingOf(context).bottom + 96,
+      child: _buildDebugLogPanelContent(),
     );
   }
 

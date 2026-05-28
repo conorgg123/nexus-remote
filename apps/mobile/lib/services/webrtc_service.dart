@@ -3,6 +3,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
@@ -111,6 +112,9 @@ class WebRTCSession {
   final _hostClipboardController = StreamController<String>.broadcast();
   final _windowsController = StreamController<List<RemoteWindow>>.broadcast();
   final _hostErrorController = StreamController<String>.broadcast();
+  final _debugLogController = StreamController<String>.broadcast();
+  final List<String> _debugLogLines = [];
+  static const _maxDebugLogLines = 80;
 
   WebRTCSession({
     required this.hostDeviceId,
@@ -133,6 +137,8 @@ class WebRTCSession {
   Stream<String> get hostClipboardStream => _hostClipboardController.stream;
   Stream<List<RemoteWindow>> get windowsStream => _windowsController.stream;
   Stream<String> get hostErrorStream => _hostErrorController.stream;
+  Stream<String> get debugLogStream => _debugLogController.stream;
+  List<String> get debugLogLines => List.unmodifiable(_debugLogLines);
   Stream<int> get reconnectAttemptStream => _reconnectController.stream;
   SessionState get state => _state;
   int get reconnectAttempt => _reconnectAttempt;
@@ -144,7 +150,23 @@ class WebRTCSession {
   void _setState(SessionState newState, {String? reason}) {
     _state = newState;
     if (reason != null) _failureReason = reason;
+    _logDebug('state → ${newState.name}${reason != null ? ' ($reason)' : ''}');
     _stateController.add(newState);
+  }
+
+  void _logDebug(String message) {
+    final stamp = DateTime.now().toIso8601String().substring(11, 19);
+    final line = '$stamp $message';
+    _debugLogLines.add(line);
+    if (_debugLogLines.length > _maxDebugLogLines) {
+      _debugLogLines.removeAt(0);
+    }
+    if (!_debugLogController.isClosed) {
+      _debugLogController.add(line);
+    }
+    if (kDebugMode) {
+      debugPrint('[nexus] $line');
+    }
   }
 
   void _markPeerConnected() {
@@ -231,6 +253,7 @@ class WebRTCSession {
       };
 
       _peerConnection!.onConnectionState = (state) {
+        _logDebug('peerConnection → ${state.name}');
         switch (state) {
           case RTCPeerConnectionState.RTCPeerConnectionStateConnected:
             // Cancel any pending recovery — we're back.
@@ -239,6 +262,7 @@ class WebRTCSession {
             _markPeerConnected();
             break;
           case RTCPeerConnectionState.RTCPeerConnectionStateDisconnected:
+            _logDebug('ICE disconnected — waiting 15s before reconnect');
             // ICE Disconnected is often transient (idle screen, brief packet
             // loss). Don't tear down immediately — give ICE 15s to recover.
             _disconnectedRecoveryTimer?.cancel();
@@ -403,10 +427,16 @@ class WebRTCSession {
 
   void _attachVideoChannel(RTCDataChannel channel) {
     _videoChannel = channel;
+    _logDebug('nexus-video channel attached (${channel.state?.name ?? 'unknown'})');
+    var loggedFirstFrame = false;
     channel.onMessage = (message) {
       if (!message.isBinary) return;
       final frame = _handleVideoBinary(message.binary);
       if (frame == null) return;
+      if (!loggedFirstFrame) {
+        loggedFirstFrame = true;
+        _logDebug('first JPEG frame (${frame.length} bytes)');
+      }
       _jpegFrameController.add(frame);
       if (_state != SessionState.connected) {
         _setState(SessionState.connected);
@@ -515,6 +545,7 @@ class WebRTCSession {
         } else if (type == 'host_error') {
           final message = map['message'] as String?;
           if (message != null && message.isNotEmpty) {
+            _logDebug('host_error: $message');
             _hostErrorController.add(message);
           }
         } else if (type == 'clipboard') {
@@ -814,6 +845,7 @@ class WebRTCSession {
     _hostClipboardController.close();
     _windowsController.close();
     _hostErrorController.close();
+    _debugLogController.close();
     _reconnectController.close();
     _pendingVideoFrames.clear();
   }

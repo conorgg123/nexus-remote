@@ -4,6 +4,7 @@ use anyhow::{Context, Result};
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use tokio::sync::{Mutex, RwLock};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
@@ -52,6 +53,9 @@ struct OutgoingSignaling {
 struct ActiveSession {
     peer_id: String,
     pc: Arc<RTCPeerConnection>,
+    /// Set when this session is superseded or torn down so the video thread
+    /// releases its DXGI handle before the next session tries to capture.
+    video_cancel: Arc<AtomicBool>,
 }
 
 pub async fn run_session_loop(
@@ -105,7 +109,11 @@ pub async fn run_session_loop(
                     let mut guard = active.lock().await;
                     if let Some(prev) = guard.take() {
                         let peer = prev.peer_id.clone();
+                        prev.video_cancel.store(true, Ordering::SeqCst);
                         prev.pc.close().await;
+                        // Give the old video thread a moment to drop DXGI before
+                        // the replacement session opens a new duplication handle.
+                        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
                         if let Some(dash) = &dashboard {
                             dash.write().await.record_session_end(&peer);
                         }
@@ -223,6 +231,8 @@ async fn start_session(
         })
     }));
 
+    let video_cancel = Arc::new(AtomicBool::new(false));
+
     let session_control = Arc::new(StdMutex::new(SessionControl::new(ScreenCapturer::new(
         capture_config.clone(),
     )?)));
@@ -304,6 +314,7 @@ async fn start_session(
                 let control_for_loop = session_control_video.clone();
                 let input_err = input_for_dc.clone();
                 let runtime_for_loop = runtime.clone();
+                let video_cancel_loop = video_cancel.clone();
                 std::thread::spawn(move || {
                     run_video_loop_with_restart(
                         control_for_loop,
@@ -311,6 +322,7 @@ async fn start_session(
                         pc_loop,
                         runtime_for_loop,
                         input_err,
+                        video_cancel_loop,
                     );
                 });
             }
@@ -359,6 +371,7 @@ async fn start_session(
     Ok(ActiveSession {
         peer_id: peer_id.to_string(),
         pc,
+        video_cancel,
     })
 }
 
@@ -372,14 +385,21 @@ fn run_video_loop_with_restart(
     pc: Arc<RTCPeerConnection>,
     runtime: tokio::runtime::Handle,
     input: Arc<Mutex<InputHandler>>,
+    video_cancel: Arc<AtomicBool>,
 ) {
     let mut attempt: u32 = 0;
     loop {
+        if video_cancel.load(Ordering::SeqCst) {
+            debug!("Video loop cancelled (session replaced)");
+            break;
+        }
+
         match stream_video_loop(
             session_control.clone(),
             video_dc.clone(),
             pc.clone(),
             runtime.clone(),
+            video_cancel.clone(),
         ) {
             Ok(_) => {
                 debug!("Video loop ended cleanly (peer closed)");
@@ -390,10 +410,12 @@ fn run_video_loop_with_restart(
                 error!("Video loop error (attempt {attempt}): {e:#}");
                 push_error_to_input(&runtime, &input, "video_loop", &format!("{e:#}"));
 
-                if matches!(
-                    pc.connection_state(),
-                    RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed
-                ) {
+                if video_cancel.load(Ordering::SeqCst)
+                    || matches!(
+                        pc.connection_state(),
+                        RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed
+                    )
+                {
                     break;
                 }
 
@@ -402,6 +424,12 @@ fn run_video_loop_with_restart(
             }
         }
     }
+
+    session_control
+        .lock()
+        .unwrap()
+        .capturer_mut()
+        .release_capturer();
 }
 
 /// Send a structured error onto the input data channel so the mobile client
@@ -432,7 +460,12 @@ fn stream_video_loop(
     video_dc: Arc<webrtc::data_channel::RTCDataChannel>,
     pc: Arc<RTCPeerConnection>,
     runtime: tokio::runtime::Handle,
+    video_cancel: Arc<AtomicBool>,
 ) -> Result<()> {
+    if video_cancel.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+
     {
         let mut guard = session_control.lock().unwrap();
         guard.capturer_mut().initialize()?;
@@ -450,11 +483,16 @@ fn stream_video_loop(
     const IDLE_REFRESH: std::time::Duration = std::time::Duration::from_secs(2);
 
     loop {
+        if video_cancel.load(Ordering::SeqCst) {
+            break;
+        }
+
         if !matches!(pc.connection_state(), RTCPeerConnectionState::Connected) {
             if matches!(
                 pc.connection_state(),
                 RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed
-            ) {
+            ) || video_cancel.load(Ordering::SeqCst)
+            {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(100));

@@ -254,10 +254,20 @@ impl ScreenCapturer {
         Ok(())
     }
 
+    /// Drop any active DXGI duplication handle so another session can capture.
+    pub fn release_capturer(&mut self) {
+        if self.capturer.take().is_some() {
+            debug!("DXGI capturer released");
+        }
+    }
+
     /// Initialize the capturer for the selected monitor
     #[cfg(target_os = "windows")]
     pub fn initialize(&mut self) -> Result<()> {
         let monitor = &self.monitors[self.selected_monitor];
+
+        // Release any previous handle before opening a new duplication session.
+        self.release_capturer();
 
         // Initialize DXGI Desktop Duplication
         self.capturer = Some(DxgiCapturer::new(self.selected_monitor)?);
@@ -454,6 +464,10 @@ fn diagnose_dxgi_error(err: &std::io::Error, operation: &str) -> String {
         (None, Some(hr)) if hr != 0 => format!("Failed to {operation}: {err} (hresult=0x{hr:08X})"),
         // No raw OS error at all (e.g. transient scrap I/O error). Just show the
         // underlying error display — don't pretend it's a DXGI failure.
+        _ if err.kind() == std::io::ErrorKind::Other => format!(
+            "Failed to {operation}: {err} ({:?}) — DXGI output may already be in use by a previous session; wait a moment and reconnect",
+            err.kind()
+        ),
         _ => format!("Failed to {operation}: {err} ({:?})", err.kind()),
     }
 }
