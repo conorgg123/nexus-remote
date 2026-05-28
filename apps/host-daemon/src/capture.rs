@@ -247,24 +247,41 @@ impl ScreenCapturer {
             anyhow::bail!("Invalid monitor index: {}", index);
         }
 
-        self.selected_monitor = index;
-        self.capturer = None; // Reset capturer for new monitor
+        if self.selected_monitor == index && self.capturer.is_some() {
+            return Ok(());
+        }
 
+        self.selected_monitor = index;
         info!("Selected monitor {} for capture", index);
-        Ok(())
+        // Re-open DXGI immediately so the video thread never sees a torn-down
+        // capturer while still trying to capture frames.
+        self.initialize()
+    }
+
+    /// Drop any active DXGI duplication handle so another session can capture.
+    pub fn release_capturer(&mut self) {
+        if self.capturer.take().is_some() {
+            debug!("DXGI capturer released");
+        }
     }
 
     /// Initialize the capturer for the selected monitor
     #[cfg(target_os = "windows")]
     pub fn initialize(&mut self) -> Result<()> {
-        let monitor = &self.monitors[self.selected_monitor];
+        let (monitor_index, width, height) = {
+            let monitor = &self.monitors[self.selected_monitor];
+            (self.selected_monitor, monitor.width, monitor.height)
+        };
+
+        // Release any previous handle before opening a new duplication session.
+        self.release_capturer();
 
         // Initialize DXGI Desktop Duplication
-        self.capturer = Some(DxgiCapturer::new(self.selected_monitor)?);
+        self.capturer = Some(DxgiCapturer::new(monitor_index)?);
 
         info!(
             "DXGI capturer initialized for monitor {} ({}x{})",
-            self.selected_monitor, monitor.width, monitor.height
+            monitor_index, width, height
         );
 
         Ok(())
@@ -285,6 +302,10 @@ impl ScreenCapturer {
         let capturer = self.capturer.as_mut().context("Capturer not initialized")?;
 
         capturer.capture()
+    }
+
+    pub fn is_capturer_initialized(&self) -> bool {
+        self.capturer.is_some()
     }
 
     /// Start continuous capture loop
@@ -454,6 +475,10 @@ fn diagnose_dxgi_error(err: &std::io::Error, operation: &str) -> String {
         (None, Some(hr)) if hr != 0 => format!("Failed to {operation}: {err} (hresult=0x{hr:08X})"),
         // No raw OS error at all (e.g. transient scrap I/O error). Just show the
         // underlying error display — don't pretend it's a DXGI failure.
+        _ if err.kind() == std::io::ErrorKind::Other => format!(
+            "Failed to {operation}: {err} ({:?}) — DXGI output may already be in use by a previous session; wait a moment and reconnect",
+            err.kind()
+        ),
         _ => format!("Failed to {operation}: {err} ({:?})", err.kind()),
     }
 }

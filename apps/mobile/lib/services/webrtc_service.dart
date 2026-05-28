@@ -3,6 +3,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
@@ -111,6 +112,9 @@ class WebRTCSession {
   final _hostClipboardController = StreamController<String>.broadcast();
   final _windowsController = StreamController<List<RemoteWindow>>.broadcast();
   final _hostErrorController = StreamController<String>.broadcast();
+  final _debugLogController = StreamController<String>.broadcast();
+  final List<String> _debugLogLines = [];
+  static const _maxDebugLogLines = 80;
 
   WebRTCSession({
     required this.hostDeviceId,
@@ -133,6 +137,8 @@ class WebRTCSession {
   Stream<String> get hostClipboardStream => _hostClipboardController.stream;
   Stream<List<RemoteWindow>> get windowsStream => _windowsController.stream;
   Stream<String> get hostErrorStream => _hostErrorController.stream;
+  Stream<String> get debugLogStream => _debugLogController.stream;
+  List<String> get debugLogLines => List.unmodifiable(_debugLogLines);
   Stream<int> get reconnectAttemptStream => _reconnectController.stream;
   SessionState get state => _state;
   int get reconnectAttempt => _reconnectAttempt;
@@ -144,7 +150,23 @@ class WebRTCSession {
   void _setState(SessionState newState, {String? reason}) {
     _state = newState;
     if (reason != null) _failureReason = reason;
+    _logDebug('state → ${newState.name}${reason != null ? ' ($reason)' : ''}');
     _stateController.add(newState);
+  }
+
+  void _logDebug(String message) {
+    final stamp = DateTime.now().toIso8601String().substring(11, 19);
+    final line = '$stamp $message';
+    _debugLogLines.add(line);
+    if (_debugLogLines.length > _maxDebugLogLines) {
+      _debugLogLines.removeAt(0);
+    }
+    if (!_debugLogController.isClosed) {
+      _debugLogController.add(line);
+    }
+    if (kDebugMode) {
+      debugPrint('[nexus] $line');
+    }
   }
 
   void _markPeerConnected() {
@@ -231,6 +253,7 @@ class WebRTCSession {
       };
 
       _peerConnection!.onConnectionState = (state) {
+        _logDebug('peerConnection → ${state.name}');
         switch (state) {
           case RTCPeerConnectionState.RTCPeerConnectionStateConnected:
             // Cancel any pending recovery — we're back.
@@ -239,11 +262,17 @@ class WebRTCSession {
             _markPeerConnected();
             break;
           case RTCPeerConnectionState.RTCPeerConnectionStateDisconnected:
-            // ICE Disconnected is often transient (idle screen, brief packet
-            // loss). Don't tear down immediately — give ICE 15s to recover.
+            // ICE Disconnected is often transient. While waiting for the host's
+            // nexus-video data channel (delivered in the answer SDP), allow extra
+            // time before tearing down and reconnecting.
+            final waitingForVideo = _videoChannel == null;
+            final graceSeconds = waitingForVideo ? 45 : 15;
+            _logDebug(
+              'ICE disconnected — waiting ${graceSeconds}s before reconnect',
+            );
             _disconnectedRecoveryTimer?.cancel();
             _disconnectedRecoveryTimer = Timer(
-              const Duration(seconds: 15),
+              Duration(seconds: graceSeconds),
               () {
                 if (_peerConnection?.connectionState ==
                     RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
@@ -254,9 +283,30 @@ class WebRTCSession {
             );
             break;
           case RTCPeerConnectionState.RTCPeerConnectionStateFailed:
+            // Failed often follows Disconnected on simulator↔LAN paths. If we
+            // still haven't received nexus-video, don't tear down immediately —
+            // that kills the session before the host's answer-embedded channel
+            // can deliver frames (same 45s grace as Disconnected).
             _disconnectedRecoveryTimer?.cancel();
             _disconnectedRecoveryTimer = null;
-            unawaited(_handleConnectionFailure());
+            if (_videoChannel == null) {
+              _logDebug(
+                'ICE failed while waiting for video — grace 45s before reconnect',
+              );
+              _disconnectedRecoveryTimer = Timer(
+                const Duration(seconds: 45),
+                () {
+                  if (_peerConnection?.connectionState ==
+                      RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
+                    return;
+                  }
+                  if (_videoChannel != null) return;
+                  unawaited(_handleConnectionFailure());
+                },
+              );
+            } else {
+              unawaited(_handleConnectionFailure());
+            }
             break;
           default:
             break;
@@ -284,11 +334,9 @@ class WebRTCSession {
       );
       _wireDataChannel(_dataChannel!);
 
-      _videoChannel = await _peerConnection!.createDataChannel(
-        'nexus-video',
-        RTCDataChannelInit()..ordered = true,
-      );
-      _attachVideoChannel(_videoChannel!);
+      // nexus-video is created by the Windows host in its SDP answer — do not
+      // create it here or SCTP in-band negotiation can miss the mobile reconnect
+      // window and leave the session stuck on "Waiting for desktop video…".
 
       final offer = await _peerConnection!.createOffer({
         'offerToReceiveVideo': false,
@@ -403,10 +451,16 @@ class WebRTCSession {
 
   void _attachVideoChannel(RTCDataChannel channel) {
     _videoChannel = channel;
+    _logDebug('nexus-video channel attached (${channel.state?.name ?? 'unknown'})');
+    var loggedFirstFrame = false;
     channel.onMessage = (message) {
       if (!message.isBinary) return;
       final frame = _handleVideoBinary(message.binary);
       if (frame == null) return;
+      if (!loggedFirstFrame) {
+        loggedFirstFrame = true;
+        _logDebug('first JPEG frame (${frame.length} bytes)');
+      }
       _jpegFrameController.add(frame);
       if (_state != SessionState.connected) {
         _setState(SessionState.connected);
@@ -515,6 +569,7 @@ class WebRTCSession {
         } else if (type == 'host_error') {
           final message = map['message'] as String?;
           if (message != null && message.isNotEmpty) {
+            _logDebug('host_error: $message');
             _hostErrorController.add(message);
           }
         } else if (type == 'clipboard') {
@@ -814,6 +869,7 @@ class WebRTCSession {
     _hostClipboardController.close();
     _windowsController.close();
     _hostErrorController.close();
+    _debugLogController.close();
     _reconnectController.close();
     _pendingVideoFrames.clear();
   }
