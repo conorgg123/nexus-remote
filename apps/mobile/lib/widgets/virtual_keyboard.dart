@@ -28,11 +28,11 @@ class _VirtualKeyboardState extends State<VirtualKeyboard> {
   bool _showDevLayout = false;
 
   Map<String, bool> get _modifiers => {
-    'ctrl': _ctrlPressed,
-    'alt': _altPressed,
-    'shift': _shiftPressed,
-    'meta': _metaPressed,
-  };
+        'ctrl': _ctrlPressed,
+        'alt': _altPressed,
+        'shift': _shiftPressed,
+        'meta': _metaPressed,
+      };
 
   void _sendKey(String key) {
     HapticFeedback.selectionClick();
@@ -65,7 +65,7 @@ class _VirtualKeyboardState extends State<VirtualKeyboard> {
       margin: const EdgeInsets.symmetric(horizontal: 8),
       padding: const EdgeInsets.all(8),
       decoration: BoxDecoration(
-        color: Colors.black.withOpacity(0.9),
+        color: Colors.black.withValues(alpha: 0.9),
         borderRadius: BorderRadius.circular(12),
         border: Border.all(color: Colors.white24),
       ),
@@ -75,7 +75,7 @@ class _VirtualKeyboardState extends State<VirtualKeyboard> {
           // Modifier row (Task 090)
           _buildModifierRow(),
           const SizedBox(height: 8),
-          
+
           // Layout toggle
           Row(
             mainAxisAlignment: MainAxisAlignment.center,
@@ -85,7 +85,9 @@ class _VirtualKeyboardState extends State<VirtualKeyboard> {
                 child: Text(
                   'Standard',
                   style: TextStyle(
-                    color: !_showDevLayout ? NexusTheme.primary : NexusTheme.textSecondary,
+                    color: !_showDevLayout
+                        ? NexusTheme.primary
+                        : NexusTheme.textSecondary,
                   ),
                 ),
               ),
@@ -94,14 +96,16 @@ class _VirtualKeyboardState extends State<VirtualKeyboard> {
                 child: Text(
                   'Developer',
                   style: TextStyle(
-                    color: _showDevLayout ? NexusTheme.primary : NexusTheme.textSecondary,
+                    color: _showDevLayout
+                        ? NexusTheme.primary
+                        : NexusTheme.textSecondary,
                   ),
                 ),
               ),
             ],
           ),
           const SizedBox(height: 8),
-          
+
           // Main keyboard
           if (_showDevLayout)
             _buildDevKeyboard() // Task 092
@@ -165,33 +169,39 @@ class _VirtualKeyboardState extends State<VirtualKeyboard> {
           ],
         ),
         const SizedBox(height: 8),
-        
+
         // Function keys row
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-          children: List.generate(6, (i) => 
-            _KeyButton('F${i + 1}', onPressed: () => _sendKey('F${i + 1}'), small: true),
+          children: List.generate(
+            6,
+            (i) => _KeyButton('F${i + 1}',
+                onPressed: () => _sendKey('F${i + 1}'), small: true),
           ),
         ),
         const SizedBox(height: 8),
-        
+
         // More function keys
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-          children: List.generate(6, (i) => 
-            _KeyButton('F${i + 7}', onPressed: () => _sendKey('F${i + 7}'), small: true),
+          children: List.generate(
+            6,
+            (i) => _KeyButton('F${i + 7}',
+                onPressed: () => _sendKey('F${i + 7}'), small: true),
           ),
         ),
         const SizedBox(height: 8),
-        
+
         // Navigation keys
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceEvenly,
           children: [
             _KeyButton('Home', onPressed: () => _sendKey('Home'), small: true),
             _KeyButton('End', onPressed: () => _sendKey('End'), small: true),
-            _KeyButton('PgUp', onPressed: () => _sendKey('PageUp'), small: true),
-            _KeyButton('PgDn', onPressed: () => _sendKey('PageDown'), small: true),
+            _KeyButton('PgUp',
+                onPressed: () => _sendKey('PageUp'), small: true),
+            _KeyButton('PgDn',
+                onPressed: () => _sendKey('PageDown'), small: true),
             _KeyButton('Ins', onPressed: () => _sendKey('Insert'), small: true),
             _KeyButton('Del', onPressed: () => _sendKey('Delete'), small: true),
           ],
@@ -236,7 +246,7 @@ class _VirtualKeyboardState extends State<VirtualKeyboard> {
           ],
         ),
         const SizedBox(height: 8),
-        
+
         // Common dev keys row 2
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceEvenly,
@@ -250,7 +260,7 @@ class _VirtualKeyboardState extends State<VirtualKeyboard> {
           ],
         ),
         const SizedBox(height: 8),
-        
+
         // Operators
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceEvenly,
@@ -264,7 +274,7 @@ class _VirtualKeyboardState extends State<VirtualKeyboard> {
           ],
         ),
         const SizedBox(height: 8),
-        
+
         // Special chars
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceEvenly,
@@ -278,7 +288,7 @@ class _VirtualKeyboardState extends State<VirtualKeyboard> {
           ],
         ),
         const SizedBox(height: 8),
-        
+
         // More special
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceEvenly,

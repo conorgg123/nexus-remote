@@ -89,7 +89,8 @@ class DeviceCard extends StatelessWidget {
               SizedBox(
                 width: double.infinity,
                 child: FilledButton.icon(
-                  onPressed: device.status != DeviceStatus.offline ? onTap : null,
+                  onPressed:
+                      device.status != DeviceStatus.offline ? onTap : null,
                   icon: const Icon(Icons.bolt, size: 16),
                   label: const Text('ACCESS'),
                   style: FilledButton.styleFrom(
@@ -154,9 +155,9 @@ class DeviceCard extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
       decoration: BoxDecoration(
-        color: color.withOpacity(0.1),
+        color: color.withValues(alpha: 0.1),
         borderRadius: BorderRadius.circular(4),
-        border: Border.all(color: color.withOpacity(0.3)),
+        border: Border.all(color: color.withValues(alpha: 0.3)),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,

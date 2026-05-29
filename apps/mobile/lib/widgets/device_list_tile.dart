@@ -46,13 +46,14 @@ class DeviceListTile extends StatelessWidget {
                   borderRadius: BorderRadius.circular(12),
                   border: Border.all(
                     color: isOnline
-                        ? NexusTheme.success.withOpacity(0.4)
+                        ? NexusTheme.success.withValues(alpha: 0.4)
                         : NexusTheme.border,
                   ),
                 ),
                 child: Icon(
                   Icons.desktop_windows_outlined,
-                  color: isOnline ? NexusTheme.primary : NexusTheme.textSecondary,
+                  color:
+                      isOnline ? NexusTheme.primary : NexusTheme.textSecondary,
                 ),
               ),
               const SizedBox(width: 14),
@@ -93,7 +94,8 @@ class DeviceListTile extends StatelessWidget {
                         ),
                         if (latencyMs != null && isOnline) ...[
                           const SizedBox(width: 12),
-                          Icon(Icons.speed, size: 14, color: NexusTheme.textSecondary),
+                          Icon(Icons.speed,
+                              size: 14, color: NexusTheme.textSecondary),
                           const SizedBox(width: 4),
                           Text(
                             '${latencyMs}ms',
@@ -118,7 +120,8 @@ class DeviceListTile extends StatelessWidget {
                 style: FilledButton.styleFrom(
                   backgroundColor: NexusTheme.primary,
                   disabledBackgroundColor: NexusTheme.border,
-                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
                   minimumSize: Size.zero,
                 ),
                 child: const Text('Connect'),

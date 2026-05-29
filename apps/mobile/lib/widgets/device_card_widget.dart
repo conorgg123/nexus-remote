@@ -60,13 +60,15 @@ class DeviceCardWidget extends StatelessWidget {
                 _chip('P2P MESH', Icons.hub_outlined, NexusTheme.primary),
                 _chip('AES-256', Icons.lock_outline, NexusTheme.success),
                 if (latencyMs != null && _isOnline)
-                  _chip('${latencyMs}ms', Icons.speed, NexusTheme.textSecondary),
+                  _chip(
+                      '${latencyMs}ms', Icons.speed, NexusTheme.textSecondary),
               ],
             ),
             const SizedBox(height: 10),
             Text(
               _subtitleLine(),
-              style: const TextStyle(fontSize: 12, color: NexusTheme.textSecondary),
+              style: const TextStyle(
+                  fontSize: 12, color: NexusTheme.textSecondary),
             ),
             const SizedBox(height: 14),
             Row(
@@ -152,24 +154,38 @@ class DeviceCardWidget extends StatelessWidget {
         borderRadius: BorderRadius.circular(12),
         border: Border.all(
           color: _isOnline
-              ? NexusTheme.success.withOpacity(0.35)
+              ? NexusTheme.success.withValues(alpha: 0.35)
               : _isAway
-                  ? NexusTheme.warning.withOpacity(0.35)
+                  ? NexusTheme.warning.withValues(alpha: 0.35)
                   : NexusTheme.border,
         ),
       ),
       child: Icon(
         icon,
-        color: _isOnline || _isAway ? NexusTheme.primary : NexusTheme.textSecondary,
+        color: _isOnline || _isAway
+            ? NexusTheme.primary
+            : NexusTheme.textSecondary,
       ),
     );
   }
 
   Widget _statusBadge() {
     final (label, color, bg) = switch (device.status) {
-      DeviceStatus.online => ('ONLINE', NexusTheme.success, NexusTheme.success.withOpacity(0.15)),
-      DeviceStatus.away => ('AWAY', NexusTheme.warning, NexusTheme.warning.withOpacity(0.15)),
-      DeviceStatus.offline => ('OFFLINE', NexusTheme.textSecondary, NexusTheme.border.withOpacity(0.4)),
+      DeviceStatus.online => (
+          'ONLINE',
+          NexusTheme.success,
+          NexusTheme.success.withValues(alpha: 0.15)
+        ),
+      DeviceStatus.away => (
+          'AWAY',
+          NexusTheme.warning,
+          NexusTheme.warning.withValues(alpha: 0.15)
+        ),
+      DeviceStatus.offline => (
+          'OFFLINE',
+          NexusTheme.textSecondary,
+          NexusTheme.border.withValues(alpha: 0.4)
+        ),
     };
 
     return Container(
@@ -177,7 +193,7 @@ class DeviceCardWidget extends StatelessWidget {
       decoration: BoxDecoration(
         color: bg,
         borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: color.withOpacity(0.35)),
+        border: Border.all(color: color.withValues(alpha: 0.35)),
       ),
       child: Text(
         label,
@@ -195,9 +211,9 @@ class DeviceCardWidget extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       decoration: BoxDecoration(
-        color: color.withOpacity(0.1),
+        color: color.withValues(alpha: 0.1),
         borderRadius: BorderRadius.circular(6),
-        border: Border.all(color: color.withOpacity(0.25)),
+        border: Border.all(color: color.withValues(alpha: 0.25)),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -206,7 +222,8 @@ class DeviceCardWidget extends StatelessWidget {
           const SizedBox(width: 4),
           Text(
             label,
-            style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: color),
+            style: TextStyle(
+                fontSize: 10, fontWeight: FontWeight.w600, color: color),
           ),
         ],
       ),
@@ -325,7 +342,9 @@ class _InfraPill extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(label, style: const TextStyle(fontSize: 10, color: NexusTheme.textSecondary)),
+        Text(label,
+            style:
+                const TextStyle(fontSize: 10, color: NexusTheme.textSecondary)),
         Row(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -337,7 +356,8 @@ class _InfraPill extends StatelessWidget {
             const SizedBox(width: 4),
             Text(
               value,
-              style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: color),
+              style: TextStyle(
+                  fontSize: 11, fontWeight: FontWeight.w600, color: color),
             ),
           ],
         ),

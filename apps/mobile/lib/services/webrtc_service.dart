@@ -2,7 +2,6 @@
 
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -82,7 +81,6 @@ class WebRTCSession {
   RTCPeerConnection? _peerConnection;
   RTCVideoRenderer? _remoteRenderer;
   RTCDataChannel? _dataChannel;
-  RTCDataChannel? _videoChannel;
   WebSocketChannel? _signaling;
   StreamSubscription? _signalingSub;
 
@@ -90,7 +88,6 @@ class WebRTCSession {
   String? _failureReason;
   final _stateController = StreamController<SessionState>.broadcast();
   final _qualityController = StreamController<ConnectionQuality>.broadcast();
-  final _jpegFrameController = StreamController<Uint8List>.broadcast();
 
   Timer? _statsTimer;
   Timer? _answerTimeout;
@@ -132,7 +129,6 @@ class WebRTCSession {
 
   Stream<SessionState> get stateStream => _stateController.stream;
   Stream<ConnectionQuality> get qualityStream => _qualityController.stream;
-  Stream<Uint8List> get jpegFrameStream => _jpegFrameController.stream;
   Stream<List<RemoteMonitor>> get monitorsStream => _monitorsController.stream;
   Stream<String> get hostClipboardStream => _hostClipboardController.stream;
   Stream<List<RemoteWindow>> get windowsStream => _windowsController.stream;
@@ -211,6 +207,8 @@ class WebRTCSession {
     await _tearDownPeer();
 
     try {
+      _iceServers = await _iceServersWithTurn();
+
       _signaling = WebSocketChannel.connect(
         Uri.parse('$signalingUrl/$clientId'),
       );
@@ -233,6 +231,7 @@ class WebRTCSession {
       _peerConnection!.onTrack = (event) {
         if (event.track.kind == 'video' && event.streams.isNotEmpty) {
           _remoteRenderer?.srcObject = event.streams[0];
+          _markPeerConnected();
         }
       };
 
@@ -240,8 +239,6 @@ class WebRTCSession {
         if (channel.label == 'input' || (channel.label?.isEmpty ?? true)) {
           _dataChannel = channel;
           _wireDataChannel(channel);
-        } else if (channel.label == 'nexus-video') {
-          _attachVideoChannel(channel);
         }
       };
 
@@ -262,11 +259,7 @@ class WebRTCSession {
             _markPeerConnected();
             break;
           case RTCPeerConnectionState.RTCPeerConnectionStateDisconnected:
-            // ICE Disconnected is often transient. While waiting for the host's
-            // nexus-video data channel (delivered in the answer SDP), allow extra
-            // time before tearing down and reconnecting.
-            final waitingForVideo = _videoChannel == null;
-            final graceSeconds = waitingForVideo ? 45 : 15;
+            const graceSeconds = 15;
             _logDebug(
               'ICE disconnected — waiting ${graceSeconds}s before reconnect',
             );
@@ -283,30 +276,9 @@ class WebRTCSession {
             );
             break;
           case RTCPeerConnectionState.RTCPeerConnectionStateFailed:
-            // Failed often follows Disconnected on simulator↔LAN paths. If we
-            // still haven't received nexus-video, don't tear down immediately —
-            // that kills the session before the host's answer-embedded channel
-            // can deliver frames (same 45s grace as Disconnected).
             _disconnectedRecoveryTimer?.cancel();
             _disconnectedRecoveryTimer = null;
-            if (_videoChannel == null) {
-              _logDebug(
-                'ICE failed while waiting for video — grace 45s before reconnect',
-              );
-              _disconnectedRecoveryTimer = Timer(
-                const Duration(seconds: 45),
-                () {
-                  if (_peerConnection?.connectionState ==
-                      RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
-                    return;
-                  }
-                  if (_videoChannel != null) return;
-                  unawaited(_handleConnectionFailure());
-                },
-              );
-            } else {
-              unawaited(_handleConnectionFailure());
-            }
+            unawaited(_handleConnectionFailure());
             break;
           default:
             break;
@@ -334,14 +306,14 @@ class WebRTCSession {
       );
       _wireDataChannel(_dataChannel!);
 
-      // nexus-video is created by the Windows host in its SDP answer — do not
-      // create it here or SCTP in-band negotiation can miss the mobile reconnect
-      // window and leave the session stuck on "Waiting for desktop video…".
+      await _peerConnection!.addTransceiver(
+        kind: RTCRtpMediaType.RTCRtpMediaTypeVideo,
+        init: RTCRtpTransceiverInit(
+          direction: TransceiverDirection.RecvOnly,
+        ),
+      );
 
-      final offer = await _peerConnection!.createOffer({
-        'offerToReceiveVideo': false,
-        'offerToReceiveAudio': false,
-      });
+      final offer = await _peerConnection!.createOffer({});
 
       await _peerConnection!.setLocalDescription(offer);
 
@@ -389,33 +361,44 @@ class WebRTCSession {
     );
   }
 
+  Future<List<Map<String, dynamic>>> _iceServersWithTurn() async {
+    final tokenData =
+        await deviceService.requestRelayToken(hostDeviceId, clientId);
+    final fromRelay =
+        tokenData == null ? null : _iceServersFromRelayToken(tokenData);
+    if (fromRelay != null) return fromRelay;
+    return _defaultIceServers();
+  }
+
+  List<Map<String, dynamic>>? _iceServersFromRelayToken(
+    Map<String, dynamic> tokenData,
+  ) {
+    final urls = tokenData['urls'];
+    if (urls is! List) return null;
+
+    final turnUrls =
+        urls.whereType<String>().where((url) => url.isNotEmpty).toList();
+    if (turnUrls.isEmpty) return null;
+
+    return [
+      ..._defaultIceServers(),
+      {
+        'urls': turnUrls,
+        'username': tokenData['username'],
+        'credential': tokenData['credential'],
+      },
+    ];
+  }
+
   Future<bool> _tryRelayFallback() async {
     if (_useRelay || _connectOptions.preferredTransport == 'p2p') return false;
 
-    final tokenData = await deviceService.requestRelayToken(hostDeviceId, clientId);
+    final tokenData =
+        await deviceService.requestRelayToken(hostDeviceId, clientId);
     if (tokenData == null) return false;
-
-    final relayUrl = tokenData['relay_url'] as String?;
-    final token = tokenData['token'] as String?;
-      if (relayUrl != null && token != null) {
-        final servers = [..._defaultIceServers()];
-        if (relayUrl.startsWith('turn:') || relayUrl.startsWith('turns:')) {
-          servers.add({
-            'urls': relayUrl,
-            'username': token,
-            'credential': token,
-          });
-        }
-        final stunUrls = tokenData['stun_urls'];
-        if (stunUrls is List) {
-          for (final url in stunUrls) {
-            if (url is String && url.isNotEmpty) {
-              servers.add({'urls': url});
-            }
-          }
-        }
-        _iceServers = servers;
-      }
+    final servers = _iceServersFromRelayToken(tokenData);
+    if (servers == null) return false;
+    _iceServers = servers;
 
     _useRelay = true;
     _setState(SessionState.reconnecting, reason: 'Trying relay connection…');
@@ -442,103 +425,6 @@ class WebRTCSession {
     await connect(afterRelay: _useRelay);
   }
 
-  // NXVJ chunk reassembly buffer. Key = frame_id, value = chunks indexed by
-  // chunk_index. We keep at most _maxPendingFrames in flight; older frames
-  // are dropped if a chunk goes missing (single UDP-style loss is acceptable
-  // for video).
-  static const int _maxPendingFrames = 6;
-  final Map<int, _PendingFrame> _pendingVideoFrames = {};
-
-  void _attachVideoChannel(RTCDataChannel channel) {
-    _videoChannel = channel;
-    _logDebug('nexus-video channel attached (${channel.state?.name ?? 'unknown'})');
-    var loggedFirstFrame = false;
-    channel.onMessage = (message) {
-      if (!message.isBinary) return;
-      final frame = _handleVideoBinary(message.binary);
-      if (frame == null) return;
-      if (!loggedFirstFrame) {
-        loggedFirstFrame = true;
-        _logDebug('first JPEG frame (${frame.length} bytes)');
-      }
-      _jpegFrameController.add(frame);
-      if (_state != SessionState.connected) {
-        _setState(SessionState.connected);
-        _startStatsCollection();
-      }
-    };
-  }
-
-  /// Returns a complete JPEG frame if [data] either is a legacy single-message
-  /// frame or finishes assembly of a chunked NXVJ frame. Returns null when more
-  /// chunks are still expected.
-  Uint8List? _handleVideoBinary(Uint8List data) {
-    // Legacy / single-shot path: anything not starting with NXVJ magic is
-    // treated as a full JPEG (back-compat with hosts that haven't been updated).
-    if (data.length < 16 ||
-        data[0] != 0x4E || // 'N'
-        data[1] != 0x58 || // 'X'
-        data[2] != 0x56 || // 'V'
-        data[3] != 0x4A) {
-      // 'J'
-      return data;
-    }
-
-    final frameId = (data[4] << 24) | (data[5] << 16) | (data[6] << 8) | data[7];
-    final chunkIndex = (data[8] << 8) | data[9];
-    final totalChunks = (data[10] << 8) | data[11];
-    final payloadSize =
-        (data[12] << 24) | (data[13] << 16) | (data[14] << 8) | data[15];
-
-    if (totalChunks == 0 || payloadSize <= 0 || 16 + payloadSize > data.length) {
-      return null;
-    }
-
-    // Fast path: single-chunk frame.
-    if (totalChunks == 1) {
-      return Uint8List.sublistView(data, 16, 16 + payloadSize);
-    }
-
-    final pending = _pendingVideoFrames.putIfAbsent(
-      frameId,
-      () => _PendingFrame(totalChunks),
-    );
-    if (chunkIndex >= pending.totalChunks ||
-        pending.chunks[chunkIndex] != null) {
-      return null;
-    }
-    pending.chunks[chunkIndex] = Uint8List.sublistView(
-      data,
-      16,
-      16 + payloadSize,
-    );
-    pending.received++;
-
-    if (pending.received != pending.totalChunks) {
-      // Evict oldest pending frame if we're holding too many incomplete ones
-      // (handles dropped chunks without growing memory).
-      if (_pendingVideoFrames.length > _maxPendingFrames) {
-        final oldest = _pendingVideoFrames.keys.reduce(
-          (a, b) => a < b ? a : b,
-        );
-        _pendingVideoFrames.remove(oldest);
-      }
-      return null;
-    }
-
-    final total =
-        pending.chunks.fold<int>(0, (acc, c) => acc + (c?.length ?? 0));
-    final out = Uint8List(total);
-    var offset = 0;
-    for (var i = 0; i < pending.totalChunks; i++) {
-      final c = pending.chunks[i]!;
-      out.setRange(offset, offset + c.length, c);
-      offset += c.length;
-    }
-    _pendingVideoFrames.remove(frameId);
-    return out;
-  }
-
   void _wireDataChannel(RTCDataChannel channel) {
     channel.onDataChannelState = (state) {
       if (state == RTCDataChannelState.RTCDataChannelOpen) {
@@ -560,7 +446,8 @@ class WebRTCSession {
           if (raw is List) {
             final monitors = raw
                 .whereType<Map>()
-                .map((m) => RemoteMonitor.fromJson(Map<String, dynamic>.from(m)))
+                .map(
+                    (m) => RemoteMonitor.fromJson(Map<String, dynamic>.from(m)))
                 .toList();
             _monitorsController.add(monitors);
             final selected = map['selected'];
@@ -729,13 +616,11 @@ class WebRTCSession {
     await _signalingSub?.cancel();
     _signalingSub = null;
     await _dataChannel?.close();
-    await _videoChannel?.close();
     await _peerConnection?.close();
     try {
       await _signaling?.sink.close();
     } catch (_) {}
     _dataChannel = null;
-    _videoChannel = null;
     _peerConnection = null;
     _signaling = null;
     _remoteDescriptionSet = false;
@@ -759,7 +644,8 @@ class WebRTCSession {
             final rtt = report.values['currentRoundTripTime'];
             if (rtt != null) latency = (rtt * 1000).round();
           }
-          if (report.type == 'inbound-rtp' && report.values['kind'] == 'video') {
+          if (report.type == 'inbound-rtp' &&
+              report.values['kind'] == 'video') {
             packetLoss = report.values['packetsLost'] ?? 0;
             bitrate = (report.values['bytesReceived'] ?? 0) ~/ 1024;
           }
@@ -769,7 +655,8 @@ class WebRTCSession {
           latencyMs: latency,
           packetLoss: packetLoss,
           bitrate: bitrate,
-          status: latency < 50 ? 'excellent' : (latency < 100 ? 'good' : 'poor'),
+          status:
+              latency < 50 ? 'excellent' : (latency < 100 ? 'good' : 'poor'),
         ));
       } catch (_) {}
     });
@@ -864,29 +751,20 @@ class WebRTCSession {
     _remoteRenderer = null;
     _stateController.close();
     _qualityController.close();
-    _jpegFrameController.close();
     _monitorsController.close();
     _hostClipboardController.close();
     _windowsController.close();
     _hostErrorController.close();
     _debugLogController.close();
     _reconnectController.close();
-    _pendingVideoFrames.clear();
   }
-}
-
-class _PendingFrame {
-  _PendingFrame(this.totalChunks) : chunks = List.filled(totalChunks, null);
-
-  final int totalChunks;
-  final List<Uint8List?> chunks;
-  int received = 0;
 }
 
 final webRTCSessionProvider =
     Provider.family<WebRTCSession, String>((ref, hostDeviceId) {
   final deviceService = ref.read(deviceServiceProvider);
-  final clientId = ref.watch(mobileClientIdProvider).valueOrNull ?? 'mobile-pending';
+  final clientId =
+      ref.watch(mobileClientIdProvider).valueOrNull ?? 'mobile-pending';
 
   final session = WebRTCSession(
     hostDeviceId: hostDeviceId,
@@ -910,7 +788,8 @@ final connectionQualityProvider =
   return session.qualityStream;
 });
 
-final sessionFailureProvider = Provider.family<String?, String>((ref, hostDeviceId) {
+final sessionFailureProvider =
+    Provider.family<String?, String>((ref, hostDeviceId) {
   final session = ref.watch(webRTCSessionProvider(hostDeviceId));
   return session.failureReason;
 });

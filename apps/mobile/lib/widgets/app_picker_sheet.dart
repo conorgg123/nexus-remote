@@ -76,9 +76,7 @@ class _AppPickerSheetState extends State<AppPickerSheet> {
     final query = _searchQuery.trim().toLowerCase();
     final filtered = query.isEmpty
         ? _windows
-        : _windows
-            .where((w) => w.title.toLowerCase().contains(query))
-            .toList();
+        : _windows.where((w) => w.title.toLowerCase().contains(query)).toList();
 
     return SafeArea(
       child: DraggableScrollableSheet(
@@ -118,7 +116,8 @@ class _AppPickerSheetState extends State<AppPickerSheet> {
                 ),
               ),
               Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                 child: Wrap(
                   spacing: 8,
                   runSpacing: 8,
@@ -212,14 +211,17 @@ class _AppPickerSheetState extends State<AppPickerSheet> {
                         itemBuilder: (context, index) {
                           final window = filtered[index];
                           return ListTile(
-                            leading: const Icon(Icons.app_shortcut, color: NexusTheme.primary),
+                            leading: const Icon(Icons.app_shortcut,
+                                color: NexusTheme.primary),
                             title: Text(
                               window.title,
                               maxLines: 2,
                               overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(color: NexusTheme.textPrimary),
+                              style: const TextStyle(
+                                  color: NexusTheme.textPrimary),
                             ),
-                            onTap: () => _run(() => session.focusWindow(window.hwnd)),
+                            onTap: () =>
+                                _run(() => session.focusWindow(window.hwnd)),
                           );
                         },
                       ),

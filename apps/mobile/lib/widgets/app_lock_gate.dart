@@ -78,13 +78,14 @@ class _AppLockGateState extends ConsumerState<AppLockGate>
         widget.child,
         Positioned.fill(
           child: ColoredBox(
-            color: NexusTheme.background.withOpacity(0.96),
+            color: NexusTheme.background.withValues(alpha: 0.96),
             child: Center(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Icon(Icons.fingerprint,
-                      size: 64, color: NexusTheme.primary.withOpacity(0.8)),
+                      size: 64,
+                      color: NexusTheme.primary.withValues(alpha: 0.8)),
                   const SizedBox(height: 16),
                   const Text(
                     'Nexus Remote is locked',

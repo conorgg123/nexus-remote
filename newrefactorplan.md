@@ -61,6 +61,15 @@ mobile renders `RTCVideoView`. The `input` DataChannel (JSON) is unchanged.
       Windows and use the real LAN adapter (the `10.95.16.x` one), NOT a
       Hyper-V/WSL/VMware adapter.
 
+### Codex progress ledger
+
+- 2026-05-28: Mac workspace clean on `cursor/cloud-agent-1779903497182-tu0dl`.
+- 2026-05-28: Mac working branch created: `feature/h264-video-track`.
+- 2026-05-28: Windows branch/status/IP checks remain pending; they require the
+  Windows host.
+- 2026-05-28: Codex auto-compact preference already present in
+  `/Users/conorg/.codex/config.toml`.
+
 ---
 
 ## Phase 0 — Real TURN server (Go, `servers/relay`)  [Windows machine builds it]
@@ -71,12 +80,12 @@ the transport foundation; everything else points at it.
 
 ### Tasks
 
-- [ ] **0.1** Add the dependency:
+- [x] **0.1** Add the dependency:
   ```powershell
   cd D:\nexus-remote-main\nexus-remote-main\servers\relay
   go get github.com/pion/turn/v4@latest
   ```
-- [ ] **0.2** Add a TURN listener to `servers/relay/main.go`. Keep the existing
+- [x] **0.2** Add a TURN listener to `servers/relay/main.go`. Keep the existing
       HTTP router/health, but **replace the token + relay handlers**. Use the
       coturn-compatible "REST API" ephemeral credential scheme so any standards
       client (webrtc-rs, flutter_webrtc) works:
@@ -104,7 +113,7 @@ the transport foundation; everything else points at it.
         }},
     })
     ```
-- [ ] **0.3** Rewrite `RequestRelayToken` (keep route `POST /api/v1/relay/token`)
+- [x] **0.3** Rewrite `RequestRelayToken` (keep route `POST /api/v1/relay/token`)
       to return **ICE-server JSON** instead of `ws://`:
   ```go
   // username = fmt.Sprintf("%d:%s", time.Now().Add(10*time.Minute).Unix(), deviceID)
@@ -118,10 +127,10 @@ the transport foundation; everything else points at it.
   ```
   `longTermCredential(username, secret)` = `base64.StdEncoding(hmac-sha1(secret, username))`.
   Use the **same function** in the AuthHandler and the token endpoint so they agree.
-- [ ] **0.4** Delete the now-dead WebSocket relay machinery (`RelayConnect`,
+- [x] **0.4** Delete the now-dead WebSocket relay machinery (`RelayConnect`,
       `RelaySession`, `TCPRelay`, `pending`/`sessions` maps) — the TURN server
       replaces all of it. Keep `/health` and `/api/v1/relay/status`.
-- [ ] **0.5** Build:
+- [x] **0.5** Build:
   ```powershell
   cd D:\nexus-remote-main\nexus-remote-main\servers\relay
   go build -o relay.exe .
@@ -148,6 +157,12 @@ the transport foundation; everything else points at it.
   ```
   Expect successful allocation, no auth error.
 
+**Codex local verification 2026-05-28:** `go build -o relay .` and
+`GOOS=windows GOARCH=amd64 go build -o relay.exe .` passed on Mac. Local relay
+run with `NEXUS_PUBLIC_IP=127.0.0.1` returned ICE JSON and a Pion TURN client
+created an allocation; server logged `Allocation created`. The Windows
+`<HOST_LAN_IP>` run remains pending for the Windows host.
+
 ---
 
 ## Phase 1 — Host emits H.264 video track (Windows, Rust `apps/host-daemon`)
@@ -166,7 +181,7 @@ config; filter junk ICE candidates. **Do not touch the `input` channel.**
   ffmpeg -hide_banner -encoders | findstr /i "nvenc qsv amf libx264"
   ```
   Note which hardware encoder appears (`h264_nvenc` / `h264_qsv` / `h264_amf`).
-- [ ] **1.2** In `apps/host-daemon/src/session.rs`, **add the video track to the
+- [x] **1.2** In `apps/host-daemon/src/session.rs`, **add the video track to the
       peer connection BEFORE `create_answer()`** (replace the `nexus-video`
       DataChannel creation at the current lines ~339–366):
   ```rust
@@ -194,7 +209,7 @@ config; filter junk ICE candidates. **Do not touch the `input` channel.**
       while let Ok((_n, _)) = rtp_sender.read(&mut buf).await {}
   });
   ```
-- [ ] **1.3** Create a new module `apps/host-daemon/src/encoder.rs` that owns the
+- [x] **1.3** Create a new module `apps/host-daemon/src/encoder.rs` that owns the
       ffmpeg subprocess. Public API:
   ```rust
   pub struct H264Encoder { /* child, stdin, AU receiver */ }
@@ -234,7 +249,7 @@ config; filter junk ICE candidates. **Do not touch the `input` channel.**
     stdout into a channel. `submit_bgra` is non-blocking (drop frame if stdin
     pipe is full — real-time prefers freshness). `next_access_unit` pops the
     channel.
-- [ ] **1.4** Rewrite the capture→send loop in `session.rs`
+- [x] **1.4** Rewrite the capture→send loop in `session.rs`
       (`run_video_loop_with_restart` / `stream_video_loop`) to:
   1. Start `H264Encoder` at session start (size = selected monitor; fps/bitrate
      from `session_control` / `session_config`).
@@ -244,7 +259,7 @@ config; filter junk ICE candidates. **Do not touch the `input` channel.**
      `video_track.write_sample(&Sample { data: au.into(), duration: Duration::from_secs_f64(1.0/fps), ..Default::default() }).await`.
   4. `info!("video track: first sample written ({} bytes)")` once.
   5. Honor `video_cancel` for teardown; kill the ffmpeg child on cancel.
-- [ ] **1.5** Add TURN to the host's ICE config in `session.rs` (`RTCConfiguration`
+- [x] **1.5** Add TURN to the host's ICE config in `session.rs` (`RTCConfiguration`
       currently only has the Google STUN URL). At session start, fetch ephemeral
       creds from the relay token endpoint (host already has `reqwest`):
   ```rust
@@ -256,7 +271,7 @@ config; filter junk ICE candidates. **Do not touch the `input` channel.**
   ```
   Relay base comes from config (`config.relay_server` or equivalent; if absent,
   add it — default `http://<HOST_LAN_IP>:18081`).
-- [ ] **1.6** Add ICE candidate filtering in `session.rs` `SettingEngine` (next to
+- [x] **1.6** Add ICE candidate filtering in `session.rs` `SettingEngine` (next to
       the existing `set_ice_timeouts`):
   ```rust
   setting_engine.set_interface_filter(Box::new(|name: &str| {
@@ -275,7 +290,7 @@ config; filter junk ICE candidates. **Do not touch the `input` channel.**
   ```
   (If your real LAN is itself `172.x`, allowlist `10.95.16.0/24` instead — adjust
   to keep `<HOST_LAN_IP>`.)
-- [ ] **1.7** Delete the dead JPEG path: `frame_to_jpeg`, `send_jpeg_chunked`,
+- [x] **1.7** Delete the dead JPEG path: `frame_to_jpeg`, `send_jpeg_chunked`,
       `NXVJ_*` consts, `MAX_BUFFERED_BYTES`, the idle-refresh logic, and the
       `nexus-video` branch in `on_data_channel` (the host no longer receives a
       video channel). Remove `jpeg-encoder` from `Cargo.toml`. Keep `capture.rs`
@@ -309,6 +324,12 @@ config; filter junk ICE candidates. **Do not touch the `input` channel.**
       ffmpeg command from 1.3 by hand piping `-f lavfi -i testsrc` to a file and
       confirm it produces playable H.264. (Optional but recommended.)
 
+**Codex local verification 2026-05-28:** Host code changes 1.2-1.7 are applied
+in the Mac workspace. `ffmpeg -version` is present on Mac and a `testsrc` →
+libx264 H.264 smoke command produced a non-empty `.h264` stream. `cargo` is not
+installed on this Mac, so Windows `cargo build --release`, `cargo clippy`, host
+startup logs, and firewall rules remain pending for the Windows host.
+
 ---
 
 ## Phase 2 — Mobile renders the video track (Mac, Flutter `apps/mobile`)
@@ -319,14 +340,14 @@ wired — this is mostly deletion + a widget swap.
 
 ### Tasks
 
-- [ ] **2.1** `git pull` the branch on Mac so it has the host/relay changes
+- [x] **2.1** `git pull` the branch on Mac so it has the host/relay changes
       context (relay endpoint shape changed):
   ```bash
   cd ~/nexus-remote-main
   git fetch && git checkout feature/h264-video-track && git pull
   cd apps/mobile && flutter pub get
   ```
-- [ ] **2.2** In `lib/services/webrtc_service.dart` `connect()`, **request video**.
+- [x] **2.2** In `lib/services/webrtc_service.dart` `connect()`, **request video**.
       Replace `createOffer({'offerToReceiveVideo': false, ...})` with an explicit
       recvonly transceiver before creating the offer:
   ```dart
@@ -337,7 +358,7 @@ wired — this is mostly deletion + a widget swap.
   // keep the input data channel creation as-is
   final offer = await _peerConnection!.createOffer({});
   ```
-- [ ] **2.3** Add TURN to `_iceServers` from the start of every connect (not just
+- [x] **2.3** Add TURN to `_iceServers` from the start of every connect (not just
       on fallback). Update `requestRelayToken` parsing to the new shape
       (`urls`/`username`/`credential`) and merge into `_iceServers`:
   ```dart
@@ -353,7 +374,7 @@ wired — this is mostly deletion + a widget swap.
     ];
   }
   ```
-- [ ] **2.4** Confirm `onTrack` sets the renderer (already at the current
+- [x] **2.4** Confirm `onTrack` sets the renderer (already at the current
       lines ~233–237 — keep it):
   ```dart
   _peerConnection!.onTrack = (event) {
@@ -363,7 +384,7 @@ wired — this is mostly deletion + a widget swap.
     }
   };
   ```
-- [ ] **2.5** In `lib/screens/session_screen.dart`, replace the JPEG
+- [x] **2.5** In `lib/screens/session_screen.dart`, replace the JPEG
       `Image.memory(...)` widget with:
   ```dart
   RTCVideoView(
@@ -373,20 +394,28 @@ wired — this is mostly deletion + a widget swap.
   ```
   Gate it on `session.remoteRenderer != null && renderer.renderVideo`. Keep the
   "Waiting for desktop video…" placeholder only until the first frame renders.
-- [ ] **2.6** Delete the JPEG plumbing from `webrtc_service.dart`:
+- [x] **2.6** Delete the JPEG plumbing from `webrtc_service.dart`:
       `_handleVideoBinary`, `_PendingFrame`, `_attachVideoChannel`,
       `_jpegFrameController` / `jpegFrameStream`, `_pendingVideoFrames`,
       `_maxPendingFrames`, and the `nexus-video` branch in `onDataChannel`.
       Remove the 45s "waiting for video" special-case in the `Disconnected`
       handler (a plain 15s grace is fine now that TURN keeps the path alive).
-- [ ] **2.7** `flutter analyze` — fix any issues from the deletions.
+- [x] **2.7** `flutter analyze` — fix any issues from the deletions.
 
 ### ✅ VERIFICATION GATE 2
 
-- [ ] `flutter analyze` clean.
-- [ ] App builds and launches on the simulator (`flutter run` — see Phase 3 for
+- [x] `flutter analyze` clean.
+- [x] App builds and launches on the simulator (`flutter run` — see Phase 3 for
       the full command). No render errors; the session screen shows the
       `RTCVideoView` placeholder before connecting.
+
+**Codex local verification 2026-05-28:** Step 2.1 is satisfied by this
+single-repo setup on branch `feature/h264-video-track`; `flutter pub get` passed,
+`flutter analyze` passed with no issues, `flutter test` passed 12/12 tests, and
+`flutter run -d "iPhone 13 Pro Max"` with the plan's dart-defines built,
+installed, and launched on the simulator. The simulator rendered the app without
+startup render errors; full session placeholder/video verification still depends
+on the Windows host services.
 
 ---
 
@@ -432,6 +461,10 @@ wired — this is mostly deletion + a widget swap.
 - [ ] **TURN path proven:** in `flutter run` logs / WebRTC stats, confirm the
       selected candidate pair; force the TURN path once by temporarily blocking
       the direct UDP rule and confirm video still flows via `relay` candidates.
+
+**Codex status 2026-05-28:** Gate 3 is pending because it requires the Windows
+host services, Windows dashboard pairing code, and live Windows desktop stream.
+Mac-side simulator launch with the Phase 3 dart-defines succeeded.
 
 ### Cleanup tasks (only after Gate 3 passes)
 

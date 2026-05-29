@@ -6,6 +6,7 @@
 mod capture;
 mod config;
 mod dashboard;
+mod encoder;
 mod input;
 mod network;
 mod security;

@@ -35,7 +35,6 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
   WebRTCSession? _session;
   bool _showToolbar = true;
   bool _showKeyboard = false;
-  Uint8List? _jpegFrame;
   Device? _device;
 
   final Map<int, Offset> _pointers = {};
@@ -56,6 +55,7 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
   String? _hostError;
   bool _showDebugLog = false;
   final List<String> _debugLines = [];
+  VoidCallback? _rendererListener;
 
   @override
   void initState() {
@@ -81,15 +81,6 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
 
     final session = ref.read(webRTCSessionProvider(widget.deviceId));
     _session = session;
-
-    session.jpegFrameStream.listen((frame) {
-      if (mounted) {
-        setState(() {
-          _jpegFrame = frame;
-          _hostError = null;
-        });
-      }
-    });
 
     _monitorsSub = session.monitorsStream.listen((monitors) {
       if (mounted) setState(() => _monitors = monitors);
@@ -120,6 +111,16 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
     }
 
     await session.initialize();
+    final renderer = session.remoteRenderer;
+    if (renderer != null) {
+      _rendererListener = () {
+        if (!mounted) return;
+        setState(() {
+          if (renderer.renderVideo) _hostError = null;
+        });
+      };
+      renderer.addListener(_rendererListener!);
+    }
     await session.connect(
       options: SessionConnectOptions.fromSettings(
         ref.read(settingsProvider),
@@ -137,6 +138,11 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
     _clipboardSub?.cancel();
     _hostErrorSub?.cancel();
     _debugLogSub?.cancel();
+    final renderer = _session?.remoteRenderer;
+    final rendererListener = _rendererListener;
+    if (renderer != null && rendererListener != null) {
+      renderer.removeListener(rendererListener);
+    }
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     _session?.disconnect();
     super.dispose();
@@ -401,16 +407,22 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
                     backgroundColor: NexusTheme.surface.withValues(alpha: 0.85),
                   ),
                   icon: Icon(
-                    _showDebugLog ? Icons.bug_report : Icons.bug_report_outlined,
-                    color: _showDebugLog ? NexusTheme.primary : NexusTheme.textPrimary,
+                    _showDebugLog
+                        ? Icons.bug_report
+                        : Icons.bug_report_outlined,
+                    color: _showDebugLog
+                        ? NexusTheme.primary
+                        : NexusTheme.textPrimary,
                   ),
-                  onPressed: () => setState(() => _showDebugLog = !_showDebugLog),
+                  onPressed: () =>
+                      setState(() => _showDebugLog = !_showDebugLog),
                 ),
               IconButton(
                 style: IconButton.styleFrom(
                   backgroundColor: NexusTheme.surface.withValues(alpha: 0.85),
                 ),
-                icon: Icon(_showToolbar ? Icons.visibility_off : Icons.visibility),
+                icon: Icon(
+                    _showToolbar ? Icons.visibility_off : Icons.visibility),
                 color: NexusTheme.textPrimary,
                 onPressed: () => setState(() => _showToolbar = !_showToolbar),
               ),
@@ -481,7 +493,9 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
     String scalingMode,
   ) {
     final connected = sessionState.valueOrNull == SessionState.connected;
-    final waitingForVideo = connected && _jpegFrame == null;
+    final renderer = session.remoteRenderer;
+    final waitingForVideo =
+        connected && (renderer == null || !renderer.renderVideo);
 
     return Stack(
       children: [
@@ -714,7 +728,8 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
                   _showDebugLog ? Icons.bug_report : Icons.bug_report_outlined,
                   color: NexusTheme.primary,
                 ),
-                title: Text(_showDebugLog ? 'Hide session log' : 'Show session log'),
+                title: Text(
+                    _showDebugLog ? 'Hide session log' : 'Show session log'),
                 onTap: () {
                   Navigator.pop(ctx);
                   setState(() => _showDebugLog = !_showDebugLog);
@@ -738,25 +753,17 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
     final renderer = session.remoteRenderer;
 
     Widget? content;
-    if (_jpegFrame != null) {
-      content = Image.memory(
-        _jpegFrame!,
-        fit: scalingMode == 'fill' ? BoxFit.cover : BoxFit.contain,
-        // Keep the previous frame visible until the next one finishes
-        // decoding. Without this, Image.memory blanks to empty between byte
-        // swaps, which reads as a blink/reset every time the host pushes a
-        // new (or idle-refresh) frame.
-        gaplessPlayback: true,
-        filterQuality: FilterQuality.low,
+    if (renderer != null) {
+      content = RTCVideoView(
+        renderer,
+        objectFit: _getObjectFit(scalingMode),
+        mirror: false,
       );
-    } else if (renderer != null) {
-      content = RTCVideoView(renderer,
-          objectFit: _getObjectFit(scalingMode), mirror: false);
     }
 
     content ??= const Center(
-      child: Icon(Icons.desktop_windows_outlined,
-          size: 72, color: Colors.white24),
+      child:
+          Icon(Icons.desktop_windows_outlined, size: 72, color: Colors.white24),
     );
 
     if (scalingMode == 'readable') {
@@ -1043,8 +1050,9 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
               const Padding(
                 padding: EdgeInsets.symmetric(horizontal: 28),
                 child: Text(
-                  'WebRTC is up, but no frames yet. Rebuild the Windows host and check logs for “Video channel negotiated” and “first frame sent”.',
-                  style: TextStyle(color: NexusTheme.textSecondary, fontSize: 13),
+                  'WebRTC is up, but no frames yet. Rebuild the Windows host and check logs for “add_track” and “video track: first sample written”.',
+                  style:
+                      TextStyle(color: NexusTheme.textSecondary, fontSize: 13),
                   textAlign: TextAlign.center,
                 ),
               ),

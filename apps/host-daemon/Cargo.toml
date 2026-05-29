@@ -26,8 +26,7 @@ tokio-tungstenite = { version = "0.21", features = ["native-tls"] }
 futures-util = "0.3"
 url = "2"
 
-# JPEG frame encoding for demo video stream
-jpeg-encoder = "0.6"
+# Encoded media samples for WebRTC tracks
 bytes = "1"
 
 # Serialization

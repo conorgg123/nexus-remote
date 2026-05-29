@@ -1,8 +1,8 @@
 # Nexus Remote - Progress Tracker
 
-## Current Phase: E2E Integration (Honest Status)
+## Current Phase: H.264 Video Track + TURN Rewrite (Honest Status)
 
-**Last Updated:** 2026-05-27
+**Last Updated:** 2026-05-28 @ 7:25 PM CDT
 
 ---
 
@@ -23,7 +23,18 @@
 | CI: Rust + Flutter + Go | Done | `.github/workflows/ci.yml` |
 | E2E smoke script | Done | `scripts/e2e-local.ps1` |
 | Host web dashboard (localhost:9080) | Done | All sidebar pages + settings API |
-| Full LAN session on real device | In progress | Video black-screen root-caused + fixed: host-owned `nexus-video` channel in answer SDP + dedupe guard + monitor-switch capturer reinit + 45s mobile reconnect grace. Committed `d546b2a`, merged `1b1ae44`. **Pending:** `git push` → Mac `flutter clean` rebuild → on-device verify. See `docs/FIX-VIDEO-CHANNEL-2026-05-28.md`. |
+| Full LAN session on real device | In progress | Replaced the JPEG-over-DataChannel design with TURN + H.264 WebRTC track code in the Mac workspace. Local relay TURN allocation, `flutter analyze`, `flutter test`, and iPhone 13 Pro Max simulator launch pass. **Pending:** Windows host `cargo build --release`, `cargo clippy`, firewall rules, Windows service startup, and full Gate 3 live desktop verification. |
+
+---
+
+## Video Rewrite Progress (REFACTOR-VIDEO-2026-05-28)
+
+| Phase | Status | Notes |
+|-------|--------|-------|
+| Phase 0 — TURN relay | Local code complete | `servers/relay` now embeds `pion/turn`, returns standard ICE JSON, and passed local token + TURN allocation smoke tests on Mac. Windows `<HOST_LAN_IP>` runtime check remains pending. |
+| Phase 1 — Host H.264 producer | Code complete, Windows verification pending | Added ffmpeg-backed H.264 encoder module, host video track, TURN ICE config, ICE filtering, and removed JPEG/NXVJ send code. Mac has no `cargo`, so Windows build/clippy/startup verification remains pending. |
+| Phase 2 — Mobile video consumer | Complete locally | Mobile now offers recvonly video, parses TURN credentials, renders `RTCVideoView`, and has no JPEG/NXVJ receive path. `flutter analyze`, `flutter test`, and simulator build/run passed. |
+| Phase 3 — E2E bring-up | Pending Windows host | Requires Windows rendezvous/relay/host startup, pairing code, live desktop video, input regression, and TURN-forced candidate proof. |
 
 ---
 
@@ -31,9 +42,9 @@
 
 | Component | Estimate | Blocker |
 |-----------|----------|---------|
-| Host daemon | ~75% | VP8/H264 encoder for production video track |
-| Mobile client | ~80% | Real-device LAN validation |
-| Go servers | ~75% | Persistence, TLS, rate limits |
+| Host daemon | ~82% | Windows build/runtime verification for H.264 track |
+| Mobile client | ~86% | Real-device LAN validation with live H.264 track |
+| Go servers | ~82% | Production TLS/rate limits; Windows TURN runtime verification |
 | Infrastructure | ~60% | Production deploy templates added |
 
 ---

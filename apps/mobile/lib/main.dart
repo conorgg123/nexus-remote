@@ -43,7 +43,8 @@ class NexusMobileApp extends ConsumerWidget {
         routes: [
           GoRoute(path: '/', builder: (_, __) => const DevicesScreen()),
           GoRoute(path: '/recent', builder: (_, __) => const RecentScreen()),
-          GoRoute(path: '/settings', builder: (_, __) => const SettingsScreen()),
+          GoRoute(
+              path: '/settings', builder: (_, __) => const SettingsScreen()),
         ],
       ),
       GoRoute(

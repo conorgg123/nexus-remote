@@ -60,8 +60,7 @@ class RecentDevicesNotifier extends StateNotifier<List<RecentEntry>> {
   }
 
   Future<void> recordConnection(Device device) async {
-    final filtered =
-        state.where((e) => e.deviceId != device.id).toList();
+    final filtered = state.where((e) => e.deviceId != device.id).toList();
     final entry = RecentEntry(
       deviceId: device.id,
       deviceName: device.name,

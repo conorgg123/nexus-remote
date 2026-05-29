@@ -53,10 +53,12 @@ class SettingsScreen extends ConsumerWidget {
                 ),
                 _toggleTile(
                   label: 'Adjust for network conditions',
-                  subtitle: 'Dynamically optimize quality for smooth performance.',
+                  subtitle:
+                      'Dynamically optimize quality for smooth performance.',
                   value: settings.adjustForNetwork,
-                  onChanged: (v) =>
-                      ref.read(settingsProvider.notifier).setAdjustForNetwork(v),
+                  onChanged: (v) => ref
+                      .read(settingsProvider.notifier)
+                      .setAdjustForNetwork(v),
                 ),
               ],
             ),
@@ -174,7 +176,7 @@ class SettingsScreen extends ConsumerWidget {
               Container(
                 padding: const EdgeInsets.all(10),
                 decoration: BoxDecoration(
-                  color: NexusTheme.success.withOpacity(0.15),
+                  color: NexusTheme.success.withValues(alpha: 0.15),
                   borderRadius: BorderRadius.circular(12),
                 ),
                 child: const Icon(Icons.shield, color: NexusTheme.success),
@@ -190,7 +192,8 @@ class SettingsScreen extends ConsumerWidget {
                             fontSize: 16,
                             color: NexusTheme.textPrimary)),
                     Text('E2EE Active',
-                        style: TextStyle(color: NexusTheme.success, fontSize: 13)),
+                        style:
+                            TextStyle(color: NexusTheme.success, fontSize: 13)),
                   ],
                 ),
               ),
@@ -198,9 +201,10 @@ class SettingsScreen extends ConsumerWidget {
                 padding:
                     const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                 decoration: BoxDecoration(
-                  color: NexusTheme.success.withOpacity(0.15),
+                  color: NexusTheme.success.withValues(alpha: 0.15),
                   borderRadius: BorderRadius.circular(20),
-                  border: Border.all(color: NexusTheme.success.withOpacity(0.4)),
+                  border: Border.all(
+                      color: NexusTheme.success.withValues(alpha: 0.4)),
                 ),
                 child: const Row(
                   mainAxisSize: MainAxisSize.min,
@@ -251,7 +255,8 @@ class SettingsScreen extends ConsumerWidget {
                       Clipboard.setData(ClipboardData(text: fingerprint));
                     },
                   ),
-                  const Icon(Icons.chevron_right, color: NexusTheme.textSecondary),
+                  const Icon(Icons.chevron_right,
+                      color: NexusTheme.textSecondary),
                 ],
               ),
             ),
@@ -307,13 +312,23 @@ class SettingsScreen extends ConsumerWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const Text('Scaling mode',
-              style: TextStyle(color: NexusTheme.textPrimary, fontWeight: FontWeight.w500)),
+              style: TextStyle(
+                  color: NexusTheme.textPrimary, fontWeight: FontWeight.w500)),
           const SizedBox(height: 12),
           SegmentedButton<String>(
             segments: const [
-              ButtonSegment(value: 'fit', label: Text('Fit'), icon: Icon(Icons.fit_screen, size: 16)),
-              ButtonSegment(value: 'readable', label: Text('Readable'), icon: Icon(Icons.text_fields, size: 16)),
-              ButtonSegment(value: 'pixel', label: Text('Pixel'), icon: Icon(Icons.grid_4x4, size: 16)),
+              ButtonSegment(
+                  value: 'fit',
+                  label: Text('Fit'),
+                  icon: Icon(Icons.fit_screen, size: 16)),
+              ButtonSegment(
+                  value: 'readable',
+                  label: Text('Readable'),
+                  icon: Icon(Icons.text_fields, size: 16)),
+              ButtonSegment(
+                  value: 'pixel',
+                  label: Text('Pixel'),
+                  icon: Icon(Icons.grid_4x4, size: 16)),
             ],
             selected: {settings.scalingMode},
             onSelectionChanged: (s) =>
@@ -350,7 +365,9 @@ class SettingsScreen extends ConsumerWidget {
   }) {
     return SwitchListTile(
       title: Text(label, style: const TextStyle(color: NexusTheme.textPrimary)),
-      subtitle: Text(subtitle, style: const TextStyle(color: NexusTheme.textSecondary, fontSize: 12)),
+      subtitle: Text(subtitle,
+          style:
+              const TextStyle(color: NexusTheme.textSecondary, fontSize: 12)),
       value: value,
       onChanged: onChanged,
     );
@@ -374,10 +391,15 @@ class SettingsScreen extends ConsumerWidget {
               Expanded(
                   child: Text(label,
                       style: const TextStyle(color: NexusTheme.textPrimary))),
-              Text(display, style: const TextStyle(color: NexusTheme.textSecondary)),
+              Text(display,
+                  style: const TextStyle(color: NexusTheme.textSecondary)),
             ],
           ),
-          Slider(value: value.clamp(min, max), min: min, max: max, onChanged: onChanged),
+          Slider(
+              value: value.clamp(min, max),
+              min: min,
+              max: max,
+              onChanged: onChanged),
         ],
       ),
     );
@@ -399,11 +421,16 @@ class SettingsScreen extends ConsumerWidget {
       minutes == 0 ? 'Never' : 'After $minutes minutes of inactivity';
 
   void _pickColorDepth(BuildContext context, WidgetRef ref, AppSettings s) {
-    _showPicker(context, 'Color depth', [
-      ('high', 'High (32-bit)'),
-      ('medium', 'Medium (16-bit)'),
-      ('low', 'Low (8-bit)'),
-    ], s.colorDepth, (v) => ref.read(settingsProvider.notifier).setColorDepth(v));
+    _showPicker(
+        context,
+        'Color depth',
+        [
+          ('high', 'High (32-bit)'),
+          ('medium', 'Medium (16-bit)'),
+          ('low', 'Low (8-bit)'),
+        ],
+        s.colorDepth,
+        (v) => ref.read(settingsProvider.notifier).setColorDepth(v));
   }
 
   String _streamResolutionLabel(String v) => switch (v) {
@@ -413,40 +440,61 @@ class SettingsScreen extends ConsumerWidget {
         _ => 'Balanced (960p)',
       };
 
-  void _pickStreamResolution(BuildContext context, WidgetRef ref, AppSettings s) {
-    _showPicker(context, 'Stream resolution', [
-      ('low', 'Low (640p) — less data'),
-      ('balanced', 'Balanced (960p)'),
-      ('high', 'High (1280p)'),
-      ('ultra', 'Ultra (native width)'),
-    ], s.streamResolution,
+  void _pickStreamResolution(
+      BuildContext context, WidgetRef ref, AppSettings s) {
+    _showPicker(
+        context,
+        'Stream resolution',
+        [
+          ('low', 'Low (640p) — less data'),
+          ('balanced', 'Balanced (960p)'),
+          ('high', 'High (1280p)'),
+          ('ultra', 'Ultra (native width)'),
+        ],
+        s.streamResolution,
         (v) => ref.read(settingsProvider.notifier).setStreamResolution(v));
   }
 
   void _pickFps(BuildContext context, WidgetRef ref, AppSettings s) {
-    _showPicker(context, 'Frame rate', [
-      ('30', '30 FPS'),
-      ('60', '60 FPS'),
-      ('120', '120 FPS'),
-    ], '${s.targetFps}', (v) => ref.read(settingsProvider.notifier).setTargetFps(int.parse(v)));
+    _showPicker(
+        context,
+        'Frame rate',
+        [
+          ('30', '30 FPS'),
+          ('60', '60 FPS'),
+          ('120', '120 FPS'),
+        ],
+        '${s.targetFps}',
+        (v) => ref.read(settingsProvider.notifier).setTargetFps(int.parse(v)));
   }
 
   void _pickTransport(BuildContext context, WidgetRef ref, AppSettings s) {
-    _showPicker(context, 'Preferred transport', [
-      ('auto', 'Auto (P2P first)'),
-      ('p2p', 'P2P only'),
-      ('relay', 'Relay only'),
-    ], s.preferredTransport, (v) => ref.read(settingsProvider.notifier).setPreferredTransport(v));
+    _showPicker(
+        context,
+        'Preferred transport',
+        [
+          ('auto', 'Auto (P2P first)'),
+          ('p2p', 'P2P only'),
+          ('relay', 'Relay only'),
+        ],
+        s.preferredTransport,
+        (v) => ref.read(settingsProvider.notifier).setPreferredTransport(v));
   }
 
   void _pickTimeout(BuildContext context, WidgetRef ref, AppSettings s) {
-    _showPicker(context, 'Session lock timeout', [
-      ('1', 'After 1 minute'),
-      ('5', 'After 5 minutes'),
-      ('15', 'After 15 minutes'),
-      ('0', 'Never'),
-    ], '${s.sessionLockMinutes}', (v) =>
-        ref.read(settingsProvider.notifier).setSessionLockMinutes(int.parse(v)));
+    _showPicker(
+        context,
+        'Session lock timeout',
+        [
+          ('1', 'After 1 minute'),
+          ('5', 'After 5 minutes'),
+          ('15', 'After 15 minutes'),
+          ('0', 'Never'),
+        ],
+        '${s.sessionLockMinutes}',
+        (v) => ref
+            .read(settingsProvider.notifier)
+            .setSessionLockMinutes(int.parse(v)));
   }
 
   void _showPicker(

@@ -17,7 +17,8 @@ class QualityIndicator extends ConsumerWidget {
     return quality.when(
       data: (q) => _buildIndicator(q),
       loading: () => _buildIndicator(const ConnectionQuality()),
-      error: (_, __) => _buildIndicator(const ConnectionQuality(status: 'error')),
+      error: (_, __) =>
+          _buildIndicator(const ConnectionQuality(status: 'error')),
     );
   }
 
@@ -28,9 +29,9 @@ class QualityIndicator extends ConsumerWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
       decoration: BoxDecoration(
-        color: Colors.black.withOpacity(0.7),
+        color: Colors.black.withValues(alpha: 0.7),
         borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: color.withOpacity(0.5)),
+        border: Border.all(color: color.withValues(alpha: 0.5)),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -58,7 +59,9 @@ class QualityIndicator extends ConsumerWidget {
 
   IconData _getIcon(ConnectionQuality quality) {
     if (quality.isGood) return Icons.signal_wifi_4_bar;
-    if (quality.isFair) return Icons.signal_wifi_statusbar_connected_no_internet_4;
+    if (quality.isFair) {
+      return Icons.signal_wifi_statusbar_connected_no_internet_4;
+    }
     return Icons.signal_wifi_bad;
   }
 }

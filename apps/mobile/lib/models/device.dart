@@ -22,7 +22,8 @@ class Device {
     return Device(
       id: json['id'] as String,
       name: (json['name'] as String?) ?? 'Remote PC',
-      platform: DevicePlatform.fromString(json['platform'] as String? ?? 'windows'),
+      platform:
+          DevicePlatform.fromString(json['platform'] as String? ?? 'windows'),
       status: DeviceStatus.fromString(json['status'] as String? ?? 'online'),
       localIp: (json['local_ip'] as String?) ?? '',
       lastSeen: json['last_seen'] != null

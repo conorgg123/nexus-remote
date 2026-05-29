@@ -55,19 +55,19 @@ class RecentScreen extends ConsumerWidget {
                   ? Center(
                       child: Column(
                         mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
+                        children: const [
                           Icon(Icons.history,
                               size: 64, color: NexusTheme.textSecondary),
-                          const SizedBox(height: 16),
-                          const Text(
+                          SizedBox(height: 16),
+                          Text(
                             'No recent connections',
                             style: TextStyle(
                               fontSize: 18,
                               color: NexusTheme.textPrimary,
                             ),
                           ),
-                          const SizedBox(height: 8),
-                          const Text(
+                          SizedBox(height: 8),
+                          Text(
                             'Devices you connect to appear here',
                             style: TextStyle(color: NexusTheme.textSecondary),
                           ),
@@ -97,10 +97,11 @@ class RecentScreen extends ConsumerWidget {
                             alignment: Alignment.centerRight,
                             padding: const EdgeInsets.only(right: 20),
                             decoration: BoxDecoration(
-                              color: NexusTheme.error.withOpacity(0.2),
+                              color: NexusTheme.error.withValues(alpha: 0.2),
                               borderRadius: BorderRadius.circular(16),
                             ),
-                            child: const Icon(Icons.delete, color: NexusTheme.error),
+                            child: const Icon(Icons.delete,
+                                color: NexusTheme.error),
                           ),
                           onDismissed: (_) => ref
                               .read(recentDevicesProvider.notifier)

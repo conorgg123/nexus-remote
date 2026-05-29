@@ -30,7 +30,9 @@ class ServerConfig {
     const fromEnv = String.fromEnvironment('SIGNALING_URL');
     if (fromEnv.isNotEmpty) return fromEnv;
     final base = rendezvousBaseUrl.replaceFirst('/api/v1', '');
-    final wsBase = base.replaceFirst('https://', 'wss://').replaceFirst('http://', 'ws://');
+    final wsBase = base
+        .replaceFirst('https://', 'wss://')
+        .replaceFirst('http://', 'ws://');
     return '$wsBase/api/v1/signaling';
   }
 
@@ -64,7 +66,8 @@ class DeviceService {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getStringList(_devicesStorageKey) ?? [];
     return raw
-        .map((entry) => Device.fromJson(jsonDecode(entry) as Map<String, dynamic>))
+        .map((entry) =>
+            Device.fromJson(jsonDecode(entry) as Map<String, dynamic>))
         .toList();
   }
 
@@ -181,7 +184,8 @@ class PairingCodeExpiredException implements Exception {
 
 final deviceServiceProvider = Provider((ref) => DeviceService());
 
-final devicesProvider = StateNotifierProvider<DevicesNotifier, AsyncValue<List<Device>>>((ref) {
+final devicesProvider =
+    StateNotifierProvider<DevicesNotifier, AsyncValue<List<Device>>>((ref) {
   return DevicesNotifier(ref.read(deviceServiceProvider));
 });
 
@@ -191,7 +195,8 @@ class DevicesNotifier extends StateNotifier<AsyncValue<List<Device>>> {
 
   DevicesNotifier(this._service) : super(const AsyncValue.loading()) {
     _load();
-    _refreshTimer = Timer.periodic(const Duration(seconds: 30), (_) => refreshDevices());
+    _refreshTimer =
+        Timer.periodic(const Duration(seconds: 30), (_) => refreshDevices());
   }
 
   @override

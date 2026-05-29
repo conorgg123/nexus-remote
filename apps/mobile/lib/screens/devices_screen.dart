@@ -86,7 +86,8 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
                     Expanded(
                       child: TextField(
                         controller: _searchController,
-                        onChanged: (value) => setState(() => _searchQuery = value),
+                        onChanged: (value) =>
+                            setState(() => _searchQuery = value),
                         decoration: const InputDecoration(
                           hintText: 'Filter nodes...',
                           prefixIcon: Icon(Icons.search),
@@ -131,7 +132,8 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
                         return DeviceCardWidget(
                           device: device,
                           latencyMs: online ? _estimateLatency(device) : null,
-                          onConnect: () => context.push('/session/${device.id}'),
+                          onConnect: () =>
+                              context.push('/session/${device.id}'),
                           onMenu: () => _showDeviceMenu(context, device),
                         );
                       },
@@ -237,16 +239,21 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
           mainAxisSize: MainAxisSize.min,
           children: [
             ListTile(
-              leading: const Icon(Icons.info_outline, color: NexusTheme.primary),
+              leading:
+                  const Icon(Icons.info_outline, color: NexusTheme.primary),
               title: Text(device.name),
-              subtitle: Text('${device.localIp} · ${device.id.substring(0, 8)}…'),
+              subtitle:
+                  Text('${device.localIp} · ${device.id.substring(0, 8)}…'),
             ),
             ListTile(
-              leading: const Icon(Icons.delete_outline, color: NexusTheme.error),
+              leading:
+                  const Icon(Icons.delete_outline, color: NexusTheme.error),
               title: const Text('Remove device'),
               onTap: () async {
                 Navigator.pop(ctx);
-                await ref.read(devicesProvider.notifier).removeDevice(device.id);
+                await ref
+                    .read(devicesProvider.notifier)
+                    .removeDevice(device.id);
               },
             ),
           ],

@@ -1,74 +1,160 @@
 // Nexus Remote - Relay Server
-// Tasks 024-025: Relay server skeleton with authentication
 //
-// This server provides:
-// - Fallback relay when P2P fails (symmetric NAT)
-// - Authenticated connections
-// - Encrypted relay (E2EE passthrough)
+// Provides a real TURN relay for WebRTC ICE fallback plus the HTTP endpoints
+// used by the host and mobile clients to mint ephemeral ICE credentials.
 
 package main
 
 import (
-	"crypto/rand"
-	"encoding/hex"
+	"crypto/hmac"
+	"crypto/sha1"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log"
 	"net"
 	"net/http"
 	"os"
-	"sync"
+	"strconv"
+	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/mux"
-	"github.com/gorilla/websocket"
+	"github.com/pion/logging"
+	"github.com/pion/turn/v4"
 )
 
-// Config holds relay server configuration
+const (
+	turnRealm       = "nexus"
+	turnPort        = 3478
+	tokenTTLSeconds = 600
+	devTURNSecret   = "dev-secret-change-me"
+	defaultHTTPPort = 18081
+	defaultPublicIP = "127.0.0.1"
+)
+
+// Config holds relay server configuration.
 type Config struct {
-	Port           int    `json:"port"`
-	MaxConnections int    `json:"max_connections"`
-	TokenSecret    string `json:"token_secret"`
+	Port       int
+	PublicIP   string
+	TURNSecret string
 }
 
-// RelaySession represents an active relay session between two peers
-type RelaySession struct {
-	ID        string
-	PeerA     string
-	PeerB     string
-	ConnA     *websocket.Conn
-	ConnB     *websocket.Conn
-	CreatedAt time.Time
-	BytesA2B  int64
-	BytesB2A  int64
-	mu        sync.Mutex
-}
-
-// RelayServer is the main relay server
+// RelayServer is the HTTP facade for the embedded TURN server.
 type RelayServer struct {
-	config    Config
-	sessions  map[string]*RelaySession
-	pending   map[string]*websocket.Conn // Waiting for peer
-	tokens    map[string]time.Time       // Valid auth tokens
-	mu        sync.RWMutex
-	upgrader  websocket.Upgrader
+	config            Config
+	turnServer        *turn.Server
+	activeAllocations atomic.Int64
+	totalAllocations  atomic.Int64
 }
 
-// NewRelayServer creates a new relay server
+// NewRelayServer creates a new relay server.
 func NewRelayServer(config Config) *RelayServer {
-	return &RelayServer{
-		config:   config,
-		sessions: make(map[string]*RelaySession),
-		pending:  make(map[string]*websocket.Conn),
-		tokens:   make(map[string]time.Time),
-		upgrader: websocket.Upgrader{
-			CheckOrigin: func(r *http.Request) bool { return true },
-		},
-	}
+	return &RelayServer{config: config}
 }
 
-// RequestRelayToken generates an auth token for relay access (Task 025)
+func longTermCredential(username, secret string) string {
+	mac := hmac.New(sha1.New, []byte(secret))
+	_, _ = mac.Write([]byte(username))
+	return base64.StdEncoding.EncodeToString(mac.Sum(nil))
+}
+
+func authKey(username, realm, secret string) ([]byte, bool) {
+	expiry, _, ok := strings.Cut(username, ":")
+	if !ok {
+		return nil, false
+	}
+
+	expiresAt, err := strconv.ParseInt(expiry, 10, 64)
+	if err != nil || expiresAt < time.Now().Unix() {
+		return nil, false
+	}
+
+	credential := longTermCredential(username, secret)
+	return turn.GenerateAuthKey(username, realm, credential), true
+}
+
+func safeDeviceID(deviceID string) string {
+	if deviceID == "" {
+		return "unknown"
+	}
+	if len(deviceID) <= 8 {
+		return deviceID
+	}
+	return deviceID[:8]
+}
+
+// StartTURN starts UDP and TCP TURN listeners on :3478.
+func (s *RelayServer) StartTURN() error {
+	publicIP := net.ParseIP(s.config.PublicIP)
+	if publicIP == nil {
+		return fmt.Errorf("invalid NEXUS_PUBLIC_IP %q", s.config.PublicIP)
+	}
+
+	udpListener, err := net.ListenPacket("udp4", fmt.Sprintf("0.0.0.0:%d", turnPort))
+	if err != nil {
+		return fmt.Errorf("listen TURN UDP: %w", err)
+	}
+
+	tcpListener, err := net.Listen("tcp4", fmt.Sprintf("0.0.0.0:%d", turnPort))
+	if err != nil {
+		_ = udpListener.Close()
+		return fmt.Errorf("listen TURN TCP: %w", err)
+	}
+
+	generator := &turn.RelayAddressGeneratorStatic{
+		RelayAddress: publicIP,
+		Address:      "0.0.0.0",
+	}
+
+	turnServer, err := turn.NewServer(turn.ServerConfig{
+		Realm:         turnRealm,
+		LoggerFactory: logging.NewDefaultLoggerFactory(),
+		AuthHandler: func(username, realm string, srcAddr net.Addr) ([]byte, bool) {
+			key, ok := authKey(username, realm, s.config.TURNSecret)
+			if !ok {
+				log.Printf("TURN auth rejected: user=%s realm=%s src=%s", username, realm, srcAddr)
+			}
+			return key, ok
+		},
+		PacketConnConfigs: []turn.PacketConnConfig{{
+			PacketConn:            udpListener,
+			RelayAddressGenerator: generator,
+		}},
+		ListenerConfigs: []turn.ListenerConfig{{
+			Listener:              tcpListener,
+			RelayAddressGenerator: generator,
+		}},
+		EventHandler: turn.EventHandler{
+			OnAllocationCreated: func(srcAddr, dstAddr net.Addr, protocol, username, realm string, relayAddr net.Addr, requestedPort int) {
+				s.activeAllocations.Add(1)
+				s.totalAllocations.Add(1)
+				log.Printf("Allocation created: protocol=%s user=%s relay=%s src=%s", protocol, username, relayAddr, srcAddr)
+			},
+			OnAllocationDeleted: func(srcAddr, dstAddr net.Addr, protocol, username, realm string) {
+				s.activeAllocations.Add(-1)
+				log.Printf("Allocation deleted: protocol=%s user=%s src=%s", protocol, username, srcAddr)
+			},
+			OnAuth: func(srcAddr, dstAddr net.Addr, protocol, username, realm string, method string, verdict bool) {
+				if !verdict {
+					log.Printf("TURN auth failed: protocol=%s method=%s user=%s src=%s", protocol, method, username, srcAddr)
+				}
+			},
+		},
+	})
+	if err != nil {
+		_ = udpListener.Close()
+		_ = tcpListener.Close()
+		return fmt.Errorf("start TURN server: %w", err)
+	}
+
+	s.turnServer = turnServer
+	log.Printf("TURN server listening on UDP/TCP :%d, realm=%s, public_ip=%s", turnPort, turnRealm, s.config.PublicIP)
+	return nil
+}
+
+// RequestRelayToken returns standards-compatible ICE server credentials.
 func (s *RelayServer) RequestRelayToken(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		DeviceID  string `json:"device_id"`
@@ -80,298 +166,75 @@ func (s *RelayServer) RequestRelayToken(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// Generate token
-	tokenBytes := make([]byte, 32)
-	rand.Read(tokenBytes)
-	token := hex.EncodeToString(tokenBytes)
+	deviceID := req.DeviceID
+	if deviceID == "" {
+		deviceID = "anonymous"
+	}
 
-	// Store token with expiry
-	s.mu.Lock()
-	s.tokens[token] = time.Now().Add(5 * time.Minute)
-	s.mu.Unlock()
+	username := fmt.Sprintf("%d:%s", time.Now().Add(tokenTTLSeconds*time.Second).Unix(), deviceID)
+	credential := longTermCredential(username, s.config.TURNSecret)
 
-	log.Printf("Relay token issued for device: %s", req.DeviceID[:8])
+	log.Printf("TURN credentials issued for device: %s", safeDeviceID(req.DeviceID))
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]interface{}{
-		"token":      token,
-		"expires_in": 300,
-		"relay_url":  fmt.Sprintf("ws://localhost:%d/relay", s.config.Port),
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"urls":       []string{fmt.Sprintf("turn:%s:%d?transport=udp", s.config.PublicIP, turnPort)},
+		"username":   username,
+		"credential": credential,
+		"ttl":        tokenTTLSeconds,
 	})
 }
 
-// ValidateToken checks if a token is valid
-func (s *RelayServer) ValidateToken(token string) bool {
-	s.mu.RLock()
-	expiry, exists := s.tokens[token]
-	s.mu.RUnlock()
-
-	if !exists {
-		return false
-	}
-
-	if time.Now().After(expiry) {
-		s.mu.Lock()
-		delete(s.tokens, token)
-		s.mu.Unlock()
-		return false
-	}
-
-	return true
-}
-
-// RelayConnect handles WebSocket relay connections (Task 024)
-func (s *RelayServer) RelayConnect(w http.ResponseWriter, r *http.Request) {
-	// Validate token
-	token := r.URL.Query().Get("token")
-	if !s.ValidateToken(token) {
-		http.Error(w, "Invalid or expired token", http.StatusUnauthorized)
-		return
-	}
-
-	sessionID := r.URL.Query().Get("session")
-	peerID := r.URL.Query().Get("peer")
-
-	if sessionID == "" || peerID == "" {
-		http.Error(w, "session and peer parameters required", http.StatusBadRequest)
-		return
-	}
-
-	conn, err := s.upgrader.Upgrade(w, r, nil)
-	if err != nil {
-		log.Printf("WebSocket upgrade failed: %v", err)
-		return
-	}
-
-	s.mu.Lock()
-	session, exists := s.sessions[sessionID]
-
-	if !exists {
-		// First peer - create session and wait for second
-		session = &RelaySession{
-			ID:        sessionID,
-			PeerA:     peerID,
-			ConnA:     conn,
-			CreatedAt: time.Now(),
-		}
-		s.sessions[sessionID] = session
-		s.pending[sessionID] = conn
-		s.mu.Unlock()
-
-		log.Printf("Relay session created: %s (peer A: %s)", sessionID[:8], peerID[:8])
-
-		// Wait for peer B (with timeout)
-		timeout := time.After(30 * time.Second)
-		ticker := time.NewTicker(100 * time.Millisecond)
-		defer ticker.Stop()
-
-		for {
-			select {
-			case <-timeout:
-				conn.Close()
-				s.mu.Lock()
-				delete(s.sessions, sessionID)
-				delete(s.pending, sessionID)
-				s.mu.Unlock()
-				log.Printf("Relay session timeout: %s", sessionID[:8])
-				return
-			case <-ticker.C:
-				s.mu.RLock()
-				sess := s.sessions[sessionID]
-				hasBoth := sess != nil && sess.ConnB != nil
-				s.mu.RUnlock()
-				if hasBoth {
-					goto startRelay
-				}
-			}
-		}
-	} else {
-		// Second peer - complete session
-		session.PeerB = peerID
-		session.ConnB = conn
-		delete(s.pending, sessionID)
-		s.mu.Unlock()
-
-		log.Printf("Relay session complete: %s (peer B: %s)", sessionID[:8], peerID[:8])
-	}
-
-startRelay:
-	// Start relaying data between peers
-	s.mu.RLock()
-	session = s.sessions[sessionID]
-	s.mu.RUnlock()
-
-	if session == nil || session.ConnA == nil || session.ConnB == nil {
-		log.Printf("Invalid session state: %s", sessionID[:8])
-		return
-	}
-
-	// Determine which peer we are
-	var localConn, remoteConn *websocket.Conn
-	if peerID == session.PeerA {
-		localConn = session.ConnA
-		remoteConn = session.ConnB
-	} else {
-		localConn = session.ConnB
-		remoteConn = session.ConnA
-	}
-
-	// Relay loop
-	for {
-		messageType, data, err := localConn.ReadMessage()
-		if err != nil {
-			if websocket.IsUnexpectedCloseError(err, websocket.CloseGoingAway, websocket.CloseAbnormalClosure) {
-				log.Printf("Relay read error: %v", err)
-			}
-			break
-		}
-
-		session.mu.Lock()
-		if peerID == session.PeerA {
-			session.BytesA2B += int64(len(data))
-		} else {
-			session.BytesB2A += int64(len(data))
-		}
-		session.mu.Unlock()
-
-		if err := remoteConn.WriteMessage(messageType, data); err != nil {
-			log.Printf("Relay write error: %v", err)
-			break
-		}
-	}
-
-	// Cleanup
-	localConn.Close()
-	remoteConn.Close()
-
-	s.mu.Lock()
-	delete(s.sessions, sessionID)
-	s.mu.Unlock()
-
-	log.Printf("Relay session ended: %s (A2B: %d bytes, B2A: %d bytes)",
-		sessionID[:8], session.BytesA2B, session.BytesB2A)
-}
-
-// TCPRelay for raw TCP relay (alternative to WebSocket)
-func (s *RelayServer) TCPRelay(listener net.Listener) {
-	pending := make(map[string]net.Conn)
-	var mu sync.Mutex
-
-	for {
-		conn, err := listener.Accept()
-		if err != nil {
-			log.Printf("TCP accept error: %v", err)
-			continue
-		}
-
-		go func(c net.Conn) {
-			// Read session ID (first 36 bytes = UUID)
-			sessionID := make([]byte, 36)
-			if _, err := io.ReadFull(c, sessionID); err != nil {
-				c.Close()
-				return
-			}
-
-			sid := string(sessionID)
-
-			mu.Lock()
-			peer, exists := pending[sid]
-			if exists {
-				delete(pending, sid)
-				mu.Unlock()
-
-				// Start bidirectional relay
-				go io.Copy(peer, c)
-				io.Copy(c, peer)
-				c.Close()
-				peer.Close()
-			} else {
-				pending[sid] = c
-				mu.Unlock()
-
-				// Wait for peer with timeout
-				time.AfterFunc(30*time.Second, func() {
-					mu.Lock()
-					if p, ok := pending[sid]; ok && p == c {
-						delete(pending, sid)
-						c.Close()
-					}
-					mu.Unlock()
-				})
-			}
-		}(conn)
-	}
-}
-
-// Status returns relay server status
+// Status returns relay server status.
 func (s *RelayServer) Status(w http.ResponseWriter, r *http.Request) {
-	s.mu.RLock()
-	sessionCount := len(s.sessions)
-	pendingCount := len(s.pending)
-	s.mu.RUnlock()
-
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]interface{}{
-		"status":          "active",
-		"active_sessions": sessionCount,
-		"pending":         pendingCount,
-		"uptime":          time.Since(startTime).String(),
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"status":             "active",
+		"turn_realm":         turnRealm,
+		"turn_public_ip":     s.config.PublicIP,
+		"turn_port":          turnPort,
+		"active_allocations": s.activeAllocations.Load(),
+		"total_allocations":  s.totalAllocations.Load(),
+		"uptime":             time.Since(startTime).String(),
 	})
-}
-
-// Cleanup removes expired tokens and stale sessions
-func (s *RelayServer) Cleanup() {
-	ticker := time.NewTicker(time.Minute)
-	for range ticker.C {
-		now := time.Now()
-
-		s.mu.Lock()
-		// Clean expired tokens
-		for token, expiry := range s.tokens {
-			if now.After(expiry) {
-				delete(s.tokens, token)
-			}
-		}
-
-		// Clean stale pending connections
-		for sid, conn := range s.pending {
-			session := s.sessions[sid]
-			if session != nil && now.Sub(session.CreatedAt) > time.Minute {
-				conn.Close()
-				delete(s.pending, sid)
-				delete(s.sessions, sid)
-			}
-		}
-		s.mu.Unlock()
-	}
 }
 
 var startTime = time.Now()
 
 func main() {
 	config := Config{
-		Port:           18081,
-		MaxConnections: 1000,
-		TokenSecret:    os.Getenv("RELAY_TOKEN_SECRET"),
+		Port:       defaultHTTPPort,
+		PublicIP:   os.Getenv("NEXUS_PUBLIC_IP"),
+		TURNSecret: os.Getenv("NEXUS_TURN_SECRET"),
 	}
 
 	if port := os.Getenv("PORT"); port != "" {
-		fmt.Sscanf(port, "%d", &config.Port)
+		if parsed, err := strconv.Atoi(port); err == nil {
+			config.Port = parsed
+		} else {
+			log.Fatalf("Invalid PORT %q: %v", port, err)
+		}
 	}
 
-	if config.TokenSecret == "" {
-		log.Printf("WARNING: RELAY_TOKEN_SECRET not set — use a strong secret in production")
+	if config.PublicIP == "" {
+		config.PublicIP = defaultPublicIP
+		log.Printf("WARNING: NEXUS_PUBLIC_IP not set; using %s for local development", config.PublicIP)
+	}
+
+	if config.TURNSecret == "" {
+		config.TURNSecret = devTURNSecret
+		log.Printf("WARNING: NEXUS_TURN_SECRET not set; using dev fallback secret")
 	}
 
 	server := NewRelayServer(config)
-	go server.Cleanup()
-
-	// Optional TCP relay
-	tcpPort := config.Port + 1
-	if listener, err := net.Listen("tcp", fmt.Sprintf(":%d", tcpPort)); err == nil {
-		log.Printf("TCP relay listening on :%d", tcpPort)
-		go server.TCPRelay(listener)
+	if err := server.StartTURN(); err != nil {
+		log.Fatalf("TURN startup failed: %v", err)
 	}
+	defer func() {
+		if server.turnServer != nil {
+			_ = server.turnServer.Close()
+		}
+	}()
 
 	router := mux.NewRouter()
 
@@ -379,13 +242,12 @@ func main() {
 	api.HandleFunc("/relay/token", server.RequestRelayToken).Methods("POST")
 	api.HandleFunc("/relay/status", server.Status).Methods("GET")
 
-	router.HandleFunc("/relay", server.RelayConnect)
 	router.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
 
 	addr := fmt.Sprintf(":%d", config.Port)
-	log.Printf("Relay server starting on %s", addr)
+	log.Printf("Relay HTTP server starting on %s", addr)
 
 	if err := http.ListenAndServe(addr, router); err != nil {
 		log.Fatalf("Server failed: %v", err)

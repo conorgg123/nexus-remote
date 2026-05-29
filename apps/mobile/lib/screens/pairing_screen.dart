@@ -60,8 +60,7 @@ class _PairingScreenState extends ConsumerState<PairingScreen> {
     super.dispose();
   }
 
-  String get _code =>
-      _digitControllers.map((c) => c.text.toUpperCase()).join();
+  String get _code => _digitControllers.map((c) => c.text.toUpperCase()).join();
 
   @override
   Widget build(BuildContext context) {
@@ -121,7 +120,9 @@ class _PairingScreenState extends ConsumerState<PairingScreen> {
           duration: const Duration(milliseconds: 200),
           padding: const EdgeInsets.symmetric(vertical: 12),
           decoration: BoxDecoration(
-            color: selected ? NexusTheme.primary.withOpacity(0.2) : Colors.transparent,
+            color: selected
+                ? NexusTheme.primary.withValues(alpha: 0.2)
+                : Colors.transparent,
             borderRadius: BorderRadius.circular(10),
           ),
           child: Row(
@@ -129,13 +130,15 @@ class _PairingScreenState extends ConsumerState<PairingScreen> {
             children: [
               Icon(icon,
                   size: 18,
-                  color: selected ? NexusTheme.primary : NexusTheme.textSecondary),
+                  color:
+                      selected ? NexusTheme.primary : NexusTheme.textSecondary),
               const SizedBox(width: 8),
               Text(
                 label,
                 style: TextStyle(
                   fontWeight: FontWeight.w600,
-                  color: selected ? NexusTheme.primary : NexusTheme.textSecondary,
+                  color:
+                      selected ? NexusTheme.primary : NexusTheme.textSecondary,
                 ),
               ),
             ],
@@ -153,7 +156,8 @@ class _PairingScreenState extends ConsumerState<PairingScreen> {
           decoration: BoxDecoration(
             color: NexusTheme.surface,
             borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: NexusTheme.primary.withOpacity(0.5), width: 2),
+            border: Border.all(
+                color: NexusTheme.primary.withValues(alpha: 0.5), width: 2),
           ),
           clipBehavior: Clip.hardEdge,
           child: Stack(
@@ -223,7 +227,8 @@ class _PairingScreenState extends ConsumerState<PairingScreen> {
             minimumSize: const Size(double.infinity, 52),
             backgroundColor: NexusTheme.primary,
           ),
-          child: const Text('Pair', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+          child: const Text('Pair',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
         ),
       ],
     );
@@ -259,8 +264,8 @@ class _PairingScreenState extends ConsumerState<PairingScreen> {
         ),
         inputFormatters: [
           FilteringTextInputFormatter.allow(RegExp(r'[A-Za-z0-9]')),
-          TextInputFormatter.withFunction((old, neu) =>
-              TextEditingValue(text: neu.text.toUpperCase(), selection: neu.selection)),
+          TextInputFormatter.withFunction((old, neu) => TextEditingValue(
+              text: neu.text.toUpperCase(), selection: neu.selection)),
         ],
         onChanged: (value) {
           if (value.isNotEmpty && index < 5) {
@@ -343,7 +348,8 @@ class _PairingScreenState extends ConsumerState<PairingScreen> {
               children: [
                 Text(title,
                     style: const TextStyle(
-                        fontWeight: FontWeight.w600, color: NexusTheme.textPrimary)),
+                        fontWeight: FontWeight.w600,
+                        color: NexusTheme.textPrimary)),
                 Text(subtitle, style: TextStyle(fontSize: 13, color: color)),
               ],
             ),
@@ -361,9 +367,9 @@ class _PairingScreenState extends ConsumerState<PairingScreen> {
   Widget _buildE2EEFooter() {
     return Row(
       mainAxisAlignment: MainAxisAlignment.center,
-      children: [
+      children: const [
         Icon(Icons.lock, size: 14, color: NexusTheme.success),
-        const SizedBox(width: 6),
+        SizedBox(width: 6),
         Text(
           'End-to-end encrypted · Keys never leave your devices',
           style: TextStyle(fontSize: 12, color: NexusTheme.textSecondary),

@@ -82,7 +82,8 @@ class NexusAppHeader extends StatelessWidget {
               gradient: NexusTheme.primaryGradient,
               borderRadius: BorderRadius.circular(12),
             ),
-            child: const Icon(Icons.shield_outlined, color: Colors.white, size: 22),
+            child: const Icon(Icons.shield_outlined,
+                color: Colors.white, size: 22),
           ),
           const SizedBox(width: 12),
           Expanded(
@@ -102,9 +103,9 @@ class NexusAppHeader extends StatelessWidget {
                   ),
                 ),
                 Row(
-                  children: [
+                  children: const [
                     Icon(Icons.lock, size: 12, color: NexusTheme.success),
-                    const SizedBox(width: 4),
+                    SizedBox(width: 4),
                     Text(
                       'E2EE Secured',
                       style: TextStyle(
@@ -132,7 +133,8 @@ class NexusAppHeader extends StatelessWidget {
               style: OutlinedButton.styleFrom(
                 foregroundColor: NexusTheme.primary,
                 side: const BorderSide(color: NexusTheme.primary),
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               ),
             ),
         ],

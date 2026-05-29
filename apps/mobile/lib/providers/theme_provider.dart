@@ -21,6 +21,7 @@ class AppSettings {
   final int sessionLockMinutes;
   final bool clipboardSync;
   final bool auditLogging;
+
   /// low | balanced | high | ultra — sent to host as stream_resolution
   final String streamResolution;
 
@@ -179,8 +180,7 @@ class SettingsNotifier extends StateNotifier<AppSettings> {
                 parts.length > 14 ? int.tryParse(parts[14]) ?? 5 : 5,
             clipboardSync: parts.length > 15 ? parts[15] == '1' : true,
             auditLogging: parts.length > 16 ? parts[16] == '1' : false,
-            streamResolution:
-                parts.length > 17 ? parts[17] : 'balanced',
+            streamResolution: parts.length > 17 ? parts[17] : 'balanced',
           );
         }
       } catch (_) {}
