@@ -1,7 +1,7 @@
 # Nexus Remote — Video Path Rewrite Plan (H.264 Track + TURN)
 
 **Document ID:** REFACTOR-VIDEO-2026-05-28
-**Status:** In progress — Phase 0 Gate 0 and Phase 1 Gate 1 passed on Windows. Task 1.9 remains unchecked for the human-run elevated firewall commands. Phase 2 mobile/Mac changes are pending in this Windows worktree until the Mac work is uploaded; Phase 3 end-to-end verification is still pending.
+**Status:** In progress — **Windows side fully ready.** Phase 0 Gate 0 and Phase 1 Gate 1 passed; Task 1.9 firewall rules created+verified (elevated). Phase 0/1 committed as `30b02c2 feat(host,relay): H.264 WebRTC video track + pion TURN relay (Phase 0-1)` and **pushed** to `origin/feature/h264-video-track` (HEAD == origin) — Mac can pull it. Live Windows services confirmed: relay `turn_addr=10.95.16.165:3478`, host `signaling/stun/relay/capture/input=true`, `local_ip=10.95.16.165`. **Phase 2 DONE on Mac** (Gate 2 passed: analyze clean, 12/12 tests, simulator launches). **Both sides ready for Phase 3 E2E.** ⚠️ Known: Mac worked on a divergent local `feature/h264-video-track` (its own Phase 0/1 edits; never pulled `30b02c2`) — this does NOT block Phase 3 (Windows runs all backend, Mac runs only Flutter) but must be reconciled at PR time (Task 3.6): Windows Go/Rust is source of truth, take only Mac's Flutter Phase 2 changes.
 **Author:** Generated for Nexus Remote, 28 May 2026
 **Revision:** rev 2 — 28 May 2026. Synced Phase 0 to the as-built `main.go` (EventHandler allocation logging + dual udp/tcp TURN URLs) and added a stale-port pre-flight. See the IDE/agent directive immediately below.
 
@@ -356,7 +356,7 @@ config; filter junk ICE candidates. **Do not touch the `input` channel.**
   cargo build --release
   cargo clippy -- -D warnings
   ```
-- [ ] **1.9** Add Windows Firewall inbound rules (run PowerShell **as
+- [x] **1.9** Add Windows Firewall inbound rules (run PowerShell **as
       Administrator**). Confirm the exe name first:
   ```powershell
   Get-ChildItem D:\nexus-remote-main\nexus-remote-main\apps\host-daemon\target\release\*.exe
@@ -365,13 +365,15 @@ config; filter junk ICE candidates. **Do not touch the `input` channel.**
   New-NetFirewallRule -DisplayName "Nexus TURN TCP 3478" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 3478
   ```
 
-  - **Progress 2026-05-29 (Windows):** Not completed because this Codex shell is
-    not elevated (`Administrator=False`). `Get-NetFirewallRule` found no existing
-    `Nexus Host UDP In`, `Nexus TURN UDP 3478`, or `Nexus TURN TCP 3478` rules.
-    The release exe path was confirmed:
-    `D:\nexus-remote-main\nexus-remote-main\apps\host-daemon\target\release\nexus-host-daemon.exe`.
-    Refresh 2026-05-29 (Windows): rechecked and still not elevated
-    (`Administrator=False`); the three Nexus firewall rules are still absent.
+  - **Progress 2026-05-29 (Windows):** ✅ DONE. All three rules created via an
+    elevated (UAC) PowerShell session and verified present with
+    `Get-NetFirewallRule`:
+    - `Nexus Host UDP In` — Inbound / Allow / UDP / program-scoped to
+      `D:\nexus-remote-main\nexus-remote-main\apps\host-daemon\target\release\nexus-host-daemon.exe`
+    - `Nexus TURN UDP 3478` — Inbound / Allow / UDP / LocalPort 3478
+    - `Nexus TURN TCP 3478` — Inbound / Allow / TCP / LocalPort 3478
+    All three are Enabled=True. (Earlier note: the non-elevated Codex shell could
+    not create them; that blocker is now resolved.)
 
 ### ✅ VERIFICATION GATE 1 (must pass before Phase 2)
 
@@ -433,10 +435,26 @@ config; filter junk ICE candidates. **Do not touch the `input` channel.**
 creds to ICE, delete the JPEG plumbing. `onTrack` + `_remoteRenderer` are already
 wired — this is mostly deletion + a widget swap.
 
-- **Progress 2026-05-29 (Windows):** Phase 2 is marked Mac/Flutter in this plan
-  and was not executed from this Windows-only run. The mobile code still needs
-  the Phase 2 changes and `flutter analyze` on the Mac before Gate 2 can be
-  checked.
+- **Progress 2026-05-29 (Windows note):** Phase 2 is Mac/Flutter and was not run
+  from Windows.
+- **✅ Phase 2 DONE on Mac (per `newrefactorplan_MACPROGRESS.md`, 2026-05-28):**
+  Tasks 2.1–2.7 complete and **Gate 2 passed** — `flutter analyze` clean,
+  `flutter test` 12/12, `flutter run -d "iPhone 13 Pro Max"` with the Phase 3
+  dart-defines built/installed/launched on the simulator with no render errors.
+  Recvonly video transceiver added, TURN creds merged into `_iceServers`,
+  `RTCVideoView` swapped in for `Image.memory`, JPEG plumbing deleted.
+- **⚠️ BRANCH DIVERGENCE — reconcile before the PR (Task 3.6), NOT before Phase 3:**
+  The Mac worked on its **own locally-created** `feature/h264-video-track` and did
+  its own Phase 0 (Go relay) and Phase 1 (Rust host) edits there; it never pulled
+  Windows' pushed `30b02c2`. Two independent branches now exist. This does **not**
+  block Phase 3: in the E2E test Windows runs ALL backend services (rendezvous +
+  relay/TURN + host daemon) from its own hardware-verified build, and the Mac runs
+  ONLY `flutter run`, so the Mac's local Go/Rust copies are never executed. The
+  token shape the Mac parses (`urls`/`username`/`credential`) matches what the
+  Windows relay emits. **At PR time:** Windows Go/Rust (`30b02c2`, incl. relay
+  `EventHandler` + dual udp/tcp URLs) is the source of truth; take ONLY the Mac's
+  Flutter Phase 2 changes (`webrtc_service.dart`, `session_screen.dart`) on top of
+  origin — do not let the Mac's divergent Go/Rust overwrite the Windows build.
 
 ### Tasks
 
