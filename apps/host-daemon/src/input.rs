@@ -364,7 +364,7 @@ impl InputHandler {
             "focus_window" => {
                 let hwnd = value["hwnd"].as_i64().unwrap_or(0);
                 if hwnd != 0 {
-                    crate::window_list::focus_window(hwnd)?;
+                    crate::window_list::focus_window(hwnd as isize)?;
                 }
                 Ok(None)
             }

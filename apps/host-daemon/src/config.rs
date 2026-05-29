@@ -81,7 +81,7 @@ impl Default for Config {
             ],
             relay_server: Some(
                 std::env::var("NEXUS_RELAY_URL")
-                    .unwrap_or_else(|_| "http://127.0.0.1:8081".to_string()),
+                    .unwrap_or_else(|_| "http://127.0.0.1:18081".to_string()),
             ),
             display: DisplayConfig::default(),
             network: NetworkConfig::default(),

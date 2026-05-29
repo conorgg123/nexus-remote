@@ -41,7 +41,7 @@ pub fn list_visible_windows() -> Vec<WindowEntry> {
             }
             if let Ok(mut list) = COLLECT.lock() {
                 list.push(WindowEntry {
-                    hwnd: hwnd.0 as isize,
+                    hwnd: hwnd.0,
                     title,
                 });
             }
@@ -79,7 +79,7 @@ pub fn focus_window(hwnd: isize) -> Result<()> {
     };
 
     unsafe {
-        let target = HWND(hwnd as *mut std::ffi::c_void);
+        let target = HWND(hwnd);
         let _ = ShowWindow(target, SW_RESTORE);
         let _ = AllowSetForegroundWindow(0xFFFFFFFF);
         SetForegroundWindow(target)

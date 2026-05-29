@@ -4,28 +4,36 @@ use anyhow::{Context, Result};
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex as StdMutex};
+use std::time::Duration;
 use tokio::sync::{Mutex, RwLock};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 use tracing::{debug, error, info, warn};
 use url::Url;
 
 use webrtc::api::interceptor_registry::register_default_interceptors;
-use webrtc::api::media_engine::MediaEngine;
+use webrtc::api::media_engine::{MediaEngine, MIME_TYPE_H264};
 use webrtc::api::setting_engine::SettingEngine;
 use webrtc::api::APIBuilder;
 use webrtc::data_channel::data_channel_message::DataChannelMessage;
 use webrtc::ice_transport::ice_candidate::{RTCIceCandidate, RTCIceCandidateInit};
+use webrtc::ice_transport::ice_credential_type::RTCIceCredentialType;
 use webrtc::ice_transport::ice_server::RTCIceServer;
 use webrtc::interceptor::registry::Registry;
+use webrtc::media::Sample;
 use webrtc::peer_connection::configuration::RTCConfiguration;
 use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState;
 use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
 use webrtc::peer_connection::RTCPeerConnection;
+use webrtc::rtp_transceiver::rtp_codec::RTCRtpCodecCapability;
+use webrtc::track::track_local::track_local_static_sample::TrackLocalStaticSample;
+use webrtc::track::track_local::TrackLocal;
 
-use crate::capture::{CaptureConfig, CapturedFrame, ScreenCapturer};
+use crate::capture::{CaptureConfig, ScreenCapturer};
 use crate::config::Config;
 use crate::dashboard::DashboardState;
+use crate::encoder::H264Encoder;
 use crate::input::InputHandler;
 use crate::security::SecurityContext;
 use crate::session_control::SessionControl;
@@ -47,6 +55,15 @@ struct OutgoingSignaling {
     msg_type: String,
     to: String,
     payload: serde_json::Value,
+}
+
+#[derive(Debug, Deserialize)]
+struct RelayIceToken {
+    urls: Vec<String>,
+    username: String,
+    credential: String,
+    #[allow(dead_code)]
+    ttl: Option<u64>,
 }
 
 struct ActiveSession {
@@ -105,7 +122,7 @@ pub async fn run_session_loop(
                     let mut guard = active.lock().await;
                     if let Some(prev) = guard.take() {
                         let peer = prev.peer_id.clone();
-                        prev.pc.close().await;
+                        let _ = prev.pc.close().await;
                         if let Some(dash) = &dashboard {
                             dash.write().await.record_session_end(&peer);
                         }
@@ -115,6 +132,8 @@ pub async fn run_session_loop(
                 match start_session(
                     &parsed.payload,
                     &peer_id,
+                    config.clone(),
+                    device_id.clone(),
                     write.clone(),
                     capture_config.clone(),
                     input.clone(),
@@ -143,9 +162,12 @@ pub async fn run_session_loop(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn start_session(
     offer_payload: &serde_json::Value,
     peer_id: &str,
+    config: Config,
+    device_id: String,
     write: Arc<
         Mutex<
             futures_util::stream::SplitSink<
@@ -179,10 +201,12 @@ async fn start_session(
     //   keep_alive_interval  — default 2s → 1s (more aggressive pings)
     let mut setting_engine = SettingEngine::default();
     setting_engine.set_ice_timeouts(
-        Some(std::time::Duration::from_secs(20)),
-        Some(std::time::Duration::from_secs(35)),
-        Some(std::time::Duration::from_secs(1)),
+        Some(Duration::from_secs(20)),
+        Some(Duration::from_secs(35)),
+        Some(Duration::from_secs(1)),
     );
+    setting_engine.set_interface_filter(Box::new(allow_ice_interface));
+    setting_engine.set_ip_filter(Box::new(allow_ice_ip));
 
     let api = APIBuilder::new()
         .with_media_engine(media_engine)
@@ -190,12 +214,10 @@ async fn start_session(
         .with_setting_engine(setting_engine)
         .build();
 
+    let ice_servers = build_ice_servers(&config, &device_id).await;
     let pc = Arc::new(
         api.new_peer_connection(RTCConfiguration {
-            ice_servers: vec![RTCIceServer {
-                urls: vec!["stun:stun.l.google.com:19302".to_string()],
-                ..Default::default()
-            }],
+            ice_servers,
             ..Default::default()
         })
         .await?,
@@ -223,29 +245,24 @@ async fn start_session(
         })
     }));
 
-    let session_control = Arc::new(StdMutex::new(SessionControl::new(ScreenCapturer::new(
-        capture_config.clone(),
-    )?)));
+    let session_control = Arc::new(StdMutex::new(SessionControl::new(
+        &capture_config,
+        config.display.max_bitrate_kbps,
+    )?));
     {
         let mut handler = input.lock().await;
         handler.set_session_control(session_control.clone());
     }
 
     let input_for_dc = input.clone();
-    let session_control_video = session_control.clone();
-    let runtime = tokio::runtime::Handle::current();
-    let pc_for_dc = pc.clone();
     pc.on_data_channel(Box::new(move |dc| {
         let label = dc.label().to_string();
         let input_for_dc = input_for_dc.clone();
         let dc_for_reply = dc.clone();
-        let session_control_video = session_control_video.clone();
-        let pc_for_video = pc_for_dc.clone();
-        let runtime = runtime.clone();
         Box::pin(async move {
             if label == "input" || label.is_empty() {
                 // Register the input channel on the handler so the host can push
-                // async events (monitors list, host_error) back to the mobile client.
+                // its existing async events back to the mobile client.
                 {
                     let mut handler = input_for_dc.lock().await;
                     handler.set_input_dc(dc.clone());
@@ -286,36 +303,62 @@ async fn start_session(
                     let dc_for_reply = dc_for_reply.clone();
                     Box::pin(async move {
                         if let Ok(text) = String::from_utf8(msg.data.to_vec()) {
-                            let mut handler = input_for_dc.lock().await;
-                            match handler.process_json(&text) {
-                                Ok(Some(reply)) => {
-                                    let _ = dc_for_reply.send_text(reply).await;
+                            let reply = {
+                                let mut handler = input_for_dc.lock().await;
+                                match handler.process_json(&text) {
+                                    Ok(reply) => reply,
+                                    Err(e) => {
+                                        warn!("Input failed: {e}");
+                                        None
+                                    }
                                 }
-                                Ok(None) => {}
-                                Err(e) => warn!("Input failed: {e}"),
+                            };
+                            if let Some(reply) = reply {
+                                let _ = dc_for_reply.send_text(reply).await;
                             }
                         }
                     })
                 }));
-            } else if label == "nexus-video" {
-                info!("Video channel negotiated — starting capture stream");
-                let video_dc = dc;
-                let pc_loop = pc_for_video.clone();
-                let control_for_loop = session_control_video.clone();
-                let input_err = input_for_dc.clone();
-                let runtime_for_loop = runtime.clone();
-                std::thread::spawn(move || {
-                    run_video_loop_with_restart(
-                        control_for_loop,
-                        video_dc,
-                        pc_loop,
-                        runtime_for_loop,
-                        input_err,
-                    );
-                });
             }
         })
     }));
+
+    let video_track = Arc::new(TrackLocalStaticSample::new(
+        RTCRtpCodecCapability {
+            mime_type: MIME_TYPE_H264.to_owned(),
+            clock_rate: 90_000,
+            channels: 0,
+            sdp_fmtp_line: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e028"
+                .to_owned(),
+            rtcp_feedback: vec![],
+        },
+        "video".to_owned(),
+        "nexus-video".to_owned(),
+    ));
+    let rtp_sender = pc
+        .add_track(video_track.clone() as Arc<dyn TrackLocal + Send + Sync>)
+        .await?;
+    info!("add_track: H.264 video track added");
+    tokio::spawn(async move {
+        let mut buf = vec![0u8; 1500];
+        while rtp_sender.read(&mut buf).await.is_ok() {}
+    });
+
+    {
+        let pc_for_video = pc.clone();
+        let video_track_for_loop = video_track.clone();
+        let control_for_loop = session_control.clone();
+        let runtime_for_loop = tokio::runtime::Handle::current();
+        std::thread::spawn(move || {
+            run_video_loop_with_restart(
+                capture_config,
+                control_for_loop,
+                video_track_for_loop,
+                pc_for_video,
+                runtime_for_loop,
+            );
+        });
+    }
 
     pc.set_remote_description(offer).await?;
 
@@ -364,20 +407,19 @@ async fn start_session(
 
 /// Run the video capture/send loop, automatically reinitialising the capturer
 /// and restarting on transient errors while the peer connection is still live.
-/// Errors are also pushed to the input channel as JSON so the mobile client
-/// can surface a real reason instead of an indefinite "Waiting for desktop video…".
 fn run_video_loop_with_restart(
+    capture_config: CaptureConfig,
     session_control: Arc<StdMutex<SessionControl>>,
-    video_dc: Arc<webrtc::data_channel::RTCDataChannel>,
+    video_track: Arc<TrackLocalStaticSample>,
     pc: Arc<RTCPeerConnection>,
     runtime: tokio::runtime::Handle,
-    input: Arc<Mutex<InputHandler>>,
 ) {
     let mut attempt: u32 = 0;
     loop {
         match stream_video_loop(
+            capture_config.clone(),
             session_control.clone(),
-            video_dc.clone(),
+            video_track.clone(),
             pc.clone(),
             runtime.clone(),
         ) {
@@ -388,7 +430,6 @@ fn run_video_loop_with_restart(
             Err(e) => {
                 attempt += 1;
                 error!("Video loop error (attempt {attempt}): {e:#}");
-                push_error_to_input(&runtime, &input, "video_loop", &format!("{e:#}"));
 
                 if matches!(
                     pc.connection_state(),
@@ -398,56 +439,40 @@ fn run_video_loop_with_restart(
                 }
 
                 let backoff_ms = (250u64 * (1 << attempt.min(5))).min(5_000);
-                std::thread::sleep(std::time::Duration::from_millis(backoff_ms));
+                std::thread::sleep(Duration::from_millis(backoff_ms));
             }
         }
     }
 }
 
-/// Send a structured error onto the input data channel so the mobile client
-/// can show what actually went wrong on the host (capture, encoder, etc.).
-fn push_error_to_input(
-    runtime: &tokio::runtime::Handle,
-    input: &Arc<Mutex<InputHandler>>,
-    kind: &str,
-    message: &str,
-) {
-    let payload = serde_json::json!({
-        "type": "host_error",
-        "kind": kind,
-        "message": message,
-    })
-    .to_string();
-    let input = input.clone();
-    runtime.spawn(async move {
-        let guard = input.lock().await;
-        if let Some(dc) = guard.input_dc() {
-            let _ = dc.send_text(payload).await;
-        }
-    });
-}
-
 fn stream_video_loop(
+    capture_config: CaptureConfig,
     session_control: Arc<StdMutex<SessionControl>>,
-    video_dc: Arc<webrtc::data_channel::RTCDataChannel>,
+    video_track: Arc<TrackLocalStaticSample>,
     pc: Arc<RTCPeerConnection>,
     runtime: tokio::runtime::Handle,
 ) -> Result<()> {
-    {
-        let mut guard = session_control.lock().unwrap();
-        guard.capturer_mut().initialize()?;
+    let mut capturer = ScreenCapturer::new(capture_config)?;
+    let initial_settings = session_control.lock().unwrap().stream_settings();
+    if capturer.selected_monitor_index() != initial_settings.selected_monitor {
+        capturer.select_monitor(initial_settings.selected_monitor)?;
     }
+    capturer.initialize()?;
 
-    let mut sent_first = false;
+    let selected = capturer
+        .monitors()
+        .get(capturer.selected_monitor_index())
+        .context("Selected monitor disappeared")?;
+    let mut encoder = H264Encoder::start(
+        selected.width,
+        selected.height,
+        initial_settings.target_fps,
+        initial_settings.bitrate_kbps,
+    )?;
+
+    let mut wrote_first = false;
     let mut consecutive_capture_errors: u32 = 0;
-    let mut frame_id: u32 = 0;
-    let mut logged_send_error_once = false;
-    let mut last_sent: Option<std::time::Instant> = None;
-    let mut last_frame: Option<CapturedFrame> = None;
     const MAX_CONSECUTIVE_CAPTURE_ERRORS: u32 = 30;
-    // Force at least one frame per IDLE_REFRESH so the data channel keeps
-    // generating SCTP traffic and ICE doesn't time out on a static screen.
-    const IDLE_REFRESH: std::time::Duration = std::time::Duration::from_secs(2);
 
     loop {
         if !matches!(pc.connection_state(), RTCPeerConnectionState::Connected) {
@@ -457,81 +482,38 @@ fn stream_video_loop(
             ) {
                 break;
             }
-            std::thread::sleep(std::time::Duration::from_millis(100));
+            std::thread::sleep(Duration::from_millis(100));
             continue;
         }
 
-        if video_dc.ready_state()
-            != webrtc::data_channel::data_channel_state::RTCDataChannelState::Open
-        {
-            std::thread::sleep(std::time::Duration::from_millis(50));
-            continue;
+        let settings = session_control.lock().unwrap().stream_settings();
+        if capturer.selected_monitor_index() != settings.selected_monitor {
+            capturer.select_monitor(settings.selected_monitor)?;
+            capturer.initialize()?;
+            let selected = capturer
+                .monitors()
+                .get(capturer.selected_monitor_index())
+                .context("Selected monitor disappeared")?;
+            encoder = H264Encoder::start(
+                selected.width,
+                selected.height,
+                settings.target_fps,
+                settings.bitrate_kbps,
+            )?;
+            wrote_first = false;
         }
+        let frame_delay = Duration::from_millis(1000 / settings.target_fps as u64);
 
-        let (fps, max_width, quality) = {
-            let guard = session_control.lock().unwrap();
-            (
-                guard.target_fps(),
-                guard.max_jpeg_width(),
-                guard.jpeg_quality(),
-            )
-        };
-        let frame_delay = std::time::Duration::from_millis(1000 / fps as u64);
-
-        let frame_result = session_control
-            .lock()
-            .unwrap()
-            .capturer_mut()
-            .capture_frame();
-        match frame_result {
+        match capturer.capture_frame() {
             Ok(Some(frame)) => {
                 consecutive_capture_errors = 0;
-                if let Ok(jpeg) = frame_to_jpeg(&frame, max_width, quality) {
-                    frame_id = frame_id.wrapping_add(1);
-                    let len = jpeg.len();
-                    match send_jpeg_chunked(&video_dc, &runtime, &jpeg, frame_id) {
-                        Ok(()) => {
-                            last_sent = Some(std::time::Instant::now());
-                            if !sent_first {
-                                sent_first = true;
-                                info!(
-                                    "Video stream active — first frame sent ({len} bytes, {max_width}px max)"
-                                );
-                            }
-                        }
-                        Err(e) => {
-                            if !logged_send_error_once {
-                                logged_send_error_once = true;
-                                warn!("Video frame send failed ({len} bytes): {e}");
-                            }
-                        }
-                    }
-                }
-                last_frame = Some(frame);
+                encoder.submit_bgra(&frame.data)?;
             }
-            Ok(None) => {
-                // No new frame from DXGI (screen idle). If it's been too long
-                // since we sent anything, resend the last known frame so the
-                // data channel keeps emitting SCTP traffic — this prevents
-                // ICE keepalive starvation when the desktop is static.
-                let should_refresh = sent_first
-                    && last_sent
-                        .map(|t| t.elapsed() >= IDLE_REFRESH)
-                        .unwrap_or(false);
-                if should_refresh {
-                    if let Some(frame) = last_frame.as_ref() {
-                        if let Ok(jpeg) = frame_to_jpeg(frame, max_width, quality) {
-                            frame_id = frame_id.wrapping_add(1);
-                            if send_jpeg_chunked(&video_dc, &runtime, &jpeg, frame_id).is_ok() {
-                                last_sent = Some(std::time::Instant::now());
-                            }
-                        }
-                    }
-                }
-            }
+            Ok(None) => {}
             Err(e) => {
                 consecutive_capture_errors += 1;
-                if consecutive_capture_errors == 1 || consecutive_capture_errors % 10 == 0 {
+                if consecutive_capture_errors == 1 || consecutive_capture_errors.is_multiple_of(10)
+                {
                     warn!(
                         "Capture frame failed ({} consecutive): {e}",
                         consecutive_capture_errors
@@ -546,83 +528,92 @@ fn stream_video_loop(
             }
         }
 
+        while let Some(au) = encoder.next_access_unit() {
+            let len = au.len();
+            let sample = Sample {
+                data: Bytes::from(au),
+                duration: frame_delay,
+                ..Default::default()
+            };
+            runtime.block_on(video_track.write_sample(&sample))?;
+            if !wrote_first {
+                wrote_first = true;
+                info!("video track: first sample written ({len} bytes)");
+            }
+        }
+
         std::thread::sleep(frame_delay);
     }
 
     Ok(())
 }
 
-/// 16-byte header + payload — keeps each binary message comfortably under any
-/// real-world SCTP `max-message-size` (browsers / mobile WebRTC stacks
-/// negotiate anywhere from 16 KB to 256 KB; 14 KB payload is universally safe).
-const NXVJ_MAGIC: &[u8; 4] = b"NXVJ";
-const NXVJ_CHUNK_PAYLOAD: usize = 14 * 1024;
-
-/// Split a JPEG frame into NXVJ-framed binary chunks and send them all over
-/// the video data channel in a single `block_on` (one async task that awaits
-/// each chunk sequentially). The mobile client reassembles by `frame_id`.
-fn send_jpeg_chunked(
-    video_dc: &Arc<webrtc::data_channel::RTCDataChannel>,
-    runtime: &tokio::runtime::Handle,
-    jpeg: &[u8],
-    frame_id: u32,
-) -> Result<()> {
-    let total = jpeg.len().div_ceil(NXVJ_CHUNK_PAYLOAD).max(1);
-    if total > u16::MAX as usize {
-        anyhow::bail!("JPEG too large to chunk ({} bytes)", jpeg.len());
-    }
-    let total_u16 = total as u16;
-
-    let mut chunk_bufs: Vec<Bytes> = Vec::with_capacity(total);
-    for (i, chunk) in jpeg.chunks(NXVJ_CHUNK_PAYLOAD).enumerate() {
-        let mut buf = Vec::with_capacity(16 + chunk.len());
-        buf.extend_from_slice(NXVJ_MAGIC);
-        buf.extend_from_slice(&frame_id.to_be_bytes());
-        buf.extend_from_slice(&(i as u16).to_be_bytes());
-        buf.extend_from_slice(&total_u16.to_be_bytes());
-        buf.extend_from_slice(&(chunk.len() as u32).to_be_bytes());
-        buf.extend_from_slice(chunk);
-        chunk_bufs.push(Bytes::from(buf));
-    }
-
-    let dc = video_dc.clone();
-    runtime.block_on(async move {
-        for buf in chunk_bufs {
-            dc.send(&buf).await?;
-        }
-        Ok::<(), webrtc::Error>(())
-    })?;
-    Ok(())
-}
-
-fn frame_to_jpeg(frame: &CapturedFrame, max_width: u32, quality: u8) -> Result<Vec<u8>> {
-    use jpeg_encoder::{ColorType, Encoder};
-
-    let scale = if frame.width > max_width {
-        max_width as f32 / frame.width as f32
+async fn build_ice_servers(config: &Config, device_id: &str) -> Vec<RTCIceServer> {
+    let mut servers = if config.stun_servers.is_empty() {
+        vec![RTCIceServer {
+            urls: vec!["stun:stun.l.google.com:19302".to_string()],
+            ..Default::default()
+        }]
     } else {
-        1.0
+        config
+            .stun_servers
+            .iter()
+            .map(|url| RTCIceServer {
+                urls: vec![url.clone()],
+                ..Default::default()
+            })
+            .collect()
     };
-    let out_w = ((frame.width as f32) * scale).max(1.0) as u16;
-    let out_h = ((frame.height as f32) * scale).max(1.0) as u16;
-    let rgb = frame.to_rgb();
-    let mut scaled = vec![0u8; out_w as usize * out_h as usize * 3];
 
-    for y in 0..out_h as u32 {
-        for x in 0..out_w as u32 {
-            let src_x = ((x as f32 / scale) as u32).min(frame.width.saturating_sub(1));
-            let src_y = ((y as f32 / scale) as u32).min(frame.height.saturating_sub(1));
-            let src_i = ((src_y * frame.width + src_x) * 3) as usize;
-            let dst_i = ((y * out_w as u32 + x) * 3) as usize;
-            if src_i + 2 < rgb.len() && dst_i + 2 < scaled.len() {
-                scaled[dst_i..dst_i + 3].copy_from_slice(&rgb[src_i..src_i + 3]);
+    if config.network.enable_relay {
+        if let Some(relay_base) = &config.relay_server {
+            match fetch_relay_ice_token(relay_base, device_id).await {
+                Ok(token) if !token.urls.is_empty() => {
+                    servers.push(RTCIceServer {
+                        urls: token.urls,
+                        username: token.username,
+                        credential: token.credential,
+                        credential_type: RTCIceCredentialType::Password,
+                    });
+                }
+                Ok(_) => warn!("Relay token response did not include TURN urls"),
+                Err(e) => warn!("Relay token request failed: {e:#}"),
             }
         }
     }
 
-    let mut jpeg = Vec::new();
-    Encoder::new(&mut jpeg, quality.clamp(40, 95)).encode(&scaled, out_w, out_h, ColorType::Rgb)?;
-    Ok(jpeg)
+    servers
+}
+
+async fn fetch_relay_ice_token(relay_base: &str, device_id: &str) -> Result<RelayIceToken> {
+    let url = format!("{}/api/v1/relay/token", relay_base.trim_end_matches('/'));
+    let response = reqwest::Client::new()
+        .post(url)
+        .json(&serde_json::json!({ "device_id": device_id }))
+        .send()
+        .await?
+        .error_for_status()?;
+    Ok(response.json::<RelayIceToken>().await?)
+}
+
+fn allow_ice_interface(name: &str) -> bool {
+    let n = name.to_lowercase();
+    !(n.contains("vethernet")
+        || n.contains("vmware")
+        || n.contains("virtualbox")
+        || n.contains("wsl")
+        || n.contains("loopback")
+        || n.contains("bluetooth")
+        || n.contains("hyper-v")
+        || n.contains("tailscale")
+        || n.contains("zerotier"))
+}
+
+fn allow_ice_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => !(v4.is_link_local() || v4.is_loopback() || v4.octets()[0] == 172),
+        IpAddr::V6(_) => false,
+    }
 }
 
 fn parse_ice_candidate(payload: &serde_json::Value) -> Result<RTCIceCandidateInit> {
@@ -656,5 +647,22 @@ mod tests {
     fn test_signaling_url() {
         let url = build_signaling_url("http://127.0.0.1:8080", "abc").unwrap();
         assert!(url.as_str().contains("/api/v1/signaling/abc"));
+    }
+
+    #[test]
+    fn ice_interface_filter_rejects_virtual_adapters() {
+        assert!(!allow_ice_interface("vEthernet (WSL (Hyper-V firewall))"));
+        assert!(!allow_ice_interface("VMware Network Adapter VMnet8"));
+        assert!(!allow_ice_interface("Tailscale"));
+        assert!(allow_ice_interface("Ethernet"));
+    }
+
+    #[test]
+    fn ice_ip_filter_keeps_lan_ipv4_and_rejects_virtual_ranges() {
+        assert!(allow_ice_ip("10.95.16.165".parse().unwrap()));
+        assert!(!allow_ice_ip("127.0.0.1".parse().unwrap()));
+        assert!(!allow_ice_ip("169.254.10.20".parse().unwrap()));
+        assert!(!allow_ice_ip("172.28.224.1".parse().unwrap()));
+        assert!(!allow_ice_ip("fe80::1".parse().unwrap()));
     }
 }

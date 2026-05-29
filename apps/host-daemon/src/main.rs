@@ -3,9 +3,12 @@
 //! A secure, low-latency remote desktop daemon for Windows.
 //! Built with Rust for performance and safety.
 
+#![allow(dead_code)]
+
 mod capture;
 mod config;
 mod dashboard;
+mod encoder;
 mod input;
 mod network;
 mod security;
@@ -41,6 +44,8 @@ async fn main() -> Result<()> {
 
     info!("Nexus Host Daemon v{}", env!("CARGO_PKG_VERSION"));
     info!("{}", "=".repeat(50));
+
+    encoder::probe_ffmpeg_encoder()?;
 
     let config = Config::load_or_default();
     let config = Arc::new(RwLock::new(config));
