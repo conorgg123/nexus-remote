@@ -41,7 +41,7 @@ pub fn list_visible_windows() -> Vec<WindowEntry> {
             }
             if let Ok(mut list) = COLLECT.lock() {
                 list.push(WindowEntry {
-                    hwnd: hwnd.0 as isize,
+                    hwnd: hwnd.0,
                     title,
                 });
             }

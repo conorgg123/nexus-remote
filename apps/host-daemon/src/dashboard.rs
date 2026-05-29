@@ -244,11 +244,7 @@ impl DashboardState {
         match self.pairing_registered_at {
             Some(at) => {
                 let elapsed = at.elapsed().as_secs();
-                if elapsed >= self.pairing_ttl_secs {
-                    0
-                } else {
-                    self.pairing_ttl_secs - elapsed
-                }
+                self.pairing_ttl_secs.saturating_sub(elapsed)
             }
             None => 0,
         }
@@ -642,7 +638,7 @@ pub fn detect_local_ip() -> String {
 fn os_label() -> String {
     #[cfg(target_os = "windows")]
     {
-        return windows_os_label();
+        windows_os_label()
     }
     #[cfg(target_os = "macos")]
     {

@@ -347,7 +347,7 @@ impl ScreenCapturer {
                     error_count = 0;
                     frame_count += 1;
 
-                    if frame_count % 300 == 0 {
+                    if frame_count.is_multiple_of(300) {
                         debug!("Captured {} frames", frame_count);
                     }
 
@@ -543,8 +543,8 @@ impl RegionDiffer {
             }
             Some(prev) if prev.len() == current.data.len() => {
                 // Compare block by block
-                let blocks_x = (current.width + self.block_size - 1) / self.block_size;
-                let blocks_y = (current.height + self.block_size - 1) / self.block_size;
+                let blocks_x = current.width.div_ceil(self.block_size);
+                let blocks_y = current.height.div_ceil(self.block_size);
 
                 for by in 0..blocks_y {
                     for bx in 0..blocks_x {
@@ -590,10 +590,11 @@ impl RegionDiffer {
         for y in start_y..end_y {
             for x in start_x..end_x {
                 let offset = ((y * frame.stride / 4 + x) * 4) as usize;
-                if offset + 4 <= prev.len() && offset + 4 <= curr.len() {
-                    if prev[offset..offset + 4] != curr[offset..offset + 4] {
-                        return true;
-                    }
+                if offset + 4 <= prev.len()
+                    && offset + 4 <= curr.len()
+                    && prev[offset..offset + 4] != curr[offset..offset + 4]
+                {
+                    return true;
                 }
             }
         }

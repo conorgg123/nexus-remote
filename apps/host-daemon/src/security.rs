@@ -9,7 +9,7 @@
 use anyhow::{Context, Result};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use snow::{Builder, HandshakeState, TransportState};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
@@ -50,11 +50,7 @@ impl PairingCode {
     /// Get remaining seconds until expiry
     pub fn remaining_secs(&self) -> u64 {
         let elapsed = self.created_at.elapsed().as_secs();
-        if elapsed >= PAIRING_CODE_EXPIRY_SECS {
-            0
-        } else {
-            PAIRING_CODE_EXPIRY_SECS - elapsed
-        }
+        PAIRING_CODE_EXPIRY_SECS.saturating_sub(elapsed)
     }
 }
 
@@ -179,8 +175,8 @@ impl SecurityContext {
         // Convert to alphanumeric (base36: 0-9, A-Z)
         let charset: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
         let mut code = String::with_capacity(PAIRING_CODE_LENGTH);
-        for i in 0..PAIRING_CODE_LENGTH {
-            let idx = rng_bytes[i] as usize % charset.len();
+        for byte in rng_bytes.iter().take(PAIRING_CODE_LENGTH) {
+            let idx = *byte as usize % charset.len();
             code.push(charset[idx] as char);
         }
 
@@ -253,7 +249,7 @@ impl SecurityContext {
     }
 
     /// Load or create device ID
-    fn load_or_create_device_id(config_dir: &PathBuf) -> Result<String> {
+    fn load_or_create_device_id(config_dir: &Path) -> Result<String> {
         let id_path = config_dir.join("device_id");
 
         if id_path.exists() {
@@ -267,7 +263,7 @@ impl SecurityContext {
 
     /// Load or create keypair with DPAPI protection on Windows (Task 017)
     #[cfg(target_os = "windows")]
-    fn load_or_create_keypair(config_dir: &PathBuf) -> Result<snow::Keypair> {
+    fn load_or_create_keypair(config_dir: &Path) -> Result<snow::Keypair> {
         use windows::Win32::Security::Cryptography::{
             CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
         };
@@ -280,14 +276,14 @@ impl SecurityContext {
                 std::fs::read(&key_path).context("Failed to read encrypted keypair")?;
 
             unsafe {
-                let mut data_in = CRYPT_INTEGER_BLOB {
+                let data_in = CRYPT_INTEGER_BLOB {
                     cbData: encrypted_data.len() as u32,
                     pbData: encrypted_data.as_ptr() as *mut u8,
                 };
                 let mut data_out = CRYPT_INTEGER_BLOB::default();
 
                 CryptUnprotectData(
-                    &mut data_in,
+                    &data_in,
                     None,
                     None,
                     None,
@@ -306,8 +302,8 @@ impl SecurityContext {
 
                 if decrypted.len() == 64 {
                     Ok(snow::Keypair {
-                        private: decrypted[..32].try_into().unwrap(),
-                        public: decrypted[32..].try_into().unwrap(),
+                        private: decrypted[..32].into(),
+                        public: decrypted[32..].into(),
                     })
                 } else {
                     anyhow::bail!("Invalid keypair data length");
@@ -326,14 +322,14 @@ impl SecurityContext {
             data.extend_from_slice(&keypair.public);
 
             unsafe {
-                let mut data_in = CRYPT_INTEGER_BLOB {
+                let data_in = CRYPT_INTEGER_BLOB {
                     cbData: data.len() as u32,
                     pbData: data.as_ptr() as *mut u8,
                 };
                 let mut data_out = CRYPT_INTEGER_BLOB::default();
 
                 CryptProtectData(
-                    &mut data_in,
+                    &data_in,
                     None,
                     None,
                     None,
@@ -360,7 +356,7 @@ impl SecurityContext {
 
     /// Load or create keypair (non-Windows fallback)
     #[cfg(not(target_os = "windows"))]
-    fn load_or_create_keypair(config_dir: &PathBuf) -> Result<snow::Keypair> {
+    fn load_or_create_keypair(config_dir: &Path) -> Result<snow::Keypair> {
         let key_path = config_dir.join("keypair.bin");
 
         if key_path.exists() {

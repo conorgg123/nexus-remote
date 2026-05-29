@@ -1,208 +1,79 @@
-//! Low-latency H.264 encoder backed by ffmpeg.
+//! ffmpeg-backed H.264 encoder for the WebRTC video track.
 
 use anyhow::{Context, Result};
 use std::io::{Read, Write};
 use std::process::{Child, Command, Stdio};
+use std::sync::OnceLock;
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
-use std::thread::{self, JoinHandle};
-use tracing::{debug, info, warn};
+use std::thread::JoinHandle;
+use tracing::info;
 
-const FRAME_QUEUE: usize = 2;
-const AU_QUEUE: usize = 8;
+const FRAME_QUEUE_DEPTH: usize = 2;
+const AU_QUEUE_DEPTH: usize = 16;
+
+static FFMPEG_ENCODER: OnceLock<String> = OnceLock::new();
 
 pub struct H264Encoder {
     child: Child,
     frame_tx: Option<SyncSender<Vec<u8>>>,
     au_rx: Receiver<Vec<u8>>,
-    writer: Option<JoinHandle<()>>,
-    reader: Option<JoinHandle<()>>,
+    writer_thread: Option<JoinHandle<()>>,
+    reader_thread: Option<JoinHandle<()>>,
 }
 
 impl H264Encoder {
-    /// Auto-detect encoder (nvenc->qsv->amf->libx264), spawn ffmpeg.
-    pub fn start(
-        width: u32,
-        height: u32,
-        fps: u32,
-        bitrate_kbps: u32,
-        max_width: u32,
-    ) -> Result<Self> {
-        let chosen = choose_encoder();
-        info!("ffmpeg encoder: {chosen}");
-
-        let fps = fps.clamp(1, 120);
-        let bitrate_kbps = bitrate_kbps.max(500);
-        let bufsize = (bitrate_kbps / 2).max(250);
-        let max_width = max_width.clamp(320, 2560);
-
-        let mut args = vec![
-            "-hide_banner".to_string(),
-            "-loglevel".to_string(),
-            "warning".to_string(),
-            "-f".to_string(),
-            "rawvideo".to_string(),
-            "-pixel_format".to_string(),
-            "bgra".to_string(),
-            "-video_size".to_string(),
-            format!("{width}x{height}"),
-            "-framerate".to_string(),
-            fps.to_string(),
-            "-i".to_string(),
-            "-".to_string(),
-            "-vf".to_string(),
-            format!("scale={max_width}:-2:flags=fast_bilinear"),
-        ];
-
-        match chosen.as_str() {
-            "h264_nvenc" => args.extend([
-                "-c:v".into(),
-                "h264_nvenc".into(),
-                "-preset".into(),
-                "p1".into(),
-                "-tune".into(),
-                "ll".into(),
-                "-profile:v".into(),
-                "baseline".into(),
-                "-level".into(),
-                "4.0".into(),
-                "-bf".into(),
-                "0".into(),
-                "-g".into(),
-                fps.to_string(),
-                "-rc".into(),
-                "cbr".into(),
-                "-b:v".into(),
-                format!("{bitrate_kbps}k"),
-                "-maxrate".into(),
-                format!("{bitrate_kbps}k"),
-                "-bufsize".into(),
-                format!("{bufsize}k"),
-                "-aud".into(),
-                "1".into(),
-            ]),
-            "h264_qsv" => args.extend([
-                "-c:v".into(),
-                "h264_qsv".into(),
-                "-preset".into(),
-                "veryfast".into(),
-                "-profile:v".into(),
-                "baseline".into(),
-                "-level".into(),
-                "4.0".into(),
-                "-bf".into(),
-                "0".into(),
-                "-g".into(),
-                fps.to_string(),
-                "-b:v".into(),
-                format!("{bitrate_kbps}k"),
-                "-maxrate".into(),
-                format!("{bitrate_kbps}k"),
-                "-bufsize".into(),
-                format!("{bufsize}k"),
-            ]),
-            "h264_amf" => args.extend([
-                "-c:v".into(),
-                "h264_amf".into(),
-                "-quality".into(),
-                "speed".into(),
-                "-profile:v".into(),
-                "baseline".into(),
-                "-level".into(),
-                "4.0".into(),
-                "-bf".into(),
-                "0".into(),
-                "-g".into(),
-                fps.to_string(),
-                "-rc".into(),
-                "cbr".into(),
-                "-b:v".into(),
-                format!("{bitrate_kbps}k"),
-                "-maxrate".into(),
-                format!("{bitrate_kbps}k"),
-                "-bufsize".into(),
-                format!("{bufsize}k"),
-            ]),
-            _ => args.extend([
-                "-c:v".into(),
-                "libx264".into(),
-                "-preset".into(),
-                "ultrafast".into(),
-                "-tune".into(),
-                "zerolatency".into(),
-                "-profile:v".into(),
-                "baseline".into(),
-                "-level".into(),
-                "4.0".into(),
-                "-bf".into(),
-                "0".into(),
-                "-g".into(),
-                fps.to_string(),
-                "-b:v".into(),
-                format!("{bitrate_kbps}k"),
-                "-maxrate".into(),
-                format!("{bitrate_kbps}k"),
-                "-bufsize".into(),
-                format!("{bufsize}k"),
-                "-x264-params".into(),
-                "aud=1".into(),
-                "-pix_fmt".into(),
-                "yuv420p".into(),
-            ]),
-        }
-
-        args.extend([
-            "-bsf:v".into(),
-            "h264_metadata=aud=insert".into(),
-            "-f".into(),
-            "h264".into(),
-            "-".into(),
-        ]);
+    /// Auto-detect encoder (nvenc -> qsv -> amf -> libx264), spawn ffmpeg.
+    pub fn start(width: u32, height: u32, fps: u32, bitrate_kbps: u32) -> Result<Self> {
+        let chosen = cached_ffmpeg_encoder()?;
 
         let mut child = Command::new("ffmpeg")
-            .args(args)
+            .args(ffmpeg_args(
+                chosen,
+                width,
+                height,
+                fps.max(1),
+                bitrate_kbps.max(250),
+            ))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
+            .stderr(Stdio::null())
             .spawn()
-            .context("failed to spawn ffmpeg; install ffmpeg and ensure it is on PATH")?;
+            .context("Failed to spawn ffmpeg")?;
 
         let mut stdin = child.stdin.take().context("ffmpeg stdin unavailable")?;
         let mut stdout = child.stdout.take().context("ffmpeg stdout unavailable")?;
+        let (frame_tx, frame_rx) = mpsc::sync_channel::<Vec<u8>>(FRAME_QUEUE_DEPTH);
+        let (au_tx, au_rx) = mpsc::sync_channel::<Vec<u8>>(AU_QUEUE_DEPTH);
 
-        let (frame_tx, frame_rx) = mpsc::sync_channel::<Vec<u8>>(FRAME_QUEUE);
-        let (au_tx, au_rx) = mpsc::sync_channel::<Vec<u8>>(AU_QUEUE);
-
-        let writer = thread::spawn(move || {
-            while let Ok(frame) = frame_rx.recv() {
-                if let Err(e) = stdin.write_all(&frame) {
-                    warn!("ffmpeg stdin write failed: {e}");
+        let writer_thread = std::thread::spawn(move || {
+            for frame in frame_rx {
+                if stdin.write_all(&frame).is_err() {
                     break;
                 }
             }
         });
 
-        let reader = thread::spawn(move || {
-            let mut pending = Vec::with_capacity(256 * 1024);
-            let mut current_au = Vec::with_capacity(256 * 1024);
-            let mut scratch = [0u8; 32 * 1024];
-
+        let reader_thread = std::thread::spawn(move || {
+            let mut framer = H264AccessUnitFramer::default();
+            let mut buf = [0u8; 16 * 1024];
             loop {
-                match stdout.read(&mut scratch) {
+                match stdout.read(&mut buf) {
                     Ok(0) => break,
                     Ok(n) => {
-                        pending.extend_from_slice(&scratch[..n]);
-                        drain_annex_b(&mut pending, &mut current_au, &au_tx);
+                        let mut units = Vec::new();
+                        framer.push(&buf[..n], &mut units);
+                        for au in units {
+                            let _ = au_tx.try_send(au);
+                        }
                     }
-                    Err(e) => {
-                        warn!("ffmpeg stdout read failed: {e}");
-                        break;
-                    }
+                    Err(_) => break,
                 }
             }
 
-            drain_last_annex_b(&mut pending, &mut current_au, &au_tx);
-            if !current_au.is_empty() {
-                let _ = au_tx.try_send(current_au);
+            let mut units = Vec::new();
+            framer.finish(&mut units);
+            for au in units {
+                let _ = au_tx.try_send(au);
             }
         });
 
@@ -210,29 +81,26 @@ impl H264Encoder {
             child,
             frame_tx: Some(frame_tx),
             au_rx,
-            writer: Some(writer),
-            reader: Some(reader),
+            writer_thread: Some(writer_thread),
+            reader_thread: Some(reader_thread),
         })
     }
 
     /// Feed one raw BGRA frame to ffmpeg stdin.
     pub fn submit_bgra(&mut self, bgra: &[u8]) -> Result<()> {
         let Some(frame_tx) = &self.frame_tx else {
-            anyhow::bail!("ffmpeg input thread disconnected");
+            anyhow::bail!("ffmpeg frame writer is closed");
         };
+
         match frame_tx.try_send(bgra.to_vec()) {
-            Ok(()) => Ok(()),
-            Err(TrySendError::Full(_)) => {
-                debug!("dropping stale raw frame; ffmpeg input queue is full");
-                Ok(())
-            }
+            Ok(()) | Err(TrySendError::Full(_)) => Ok(()),
             Err(TrySendError::Disconnected(_)) => {
-                anyhow::bail!("ffmpeg input thread disconnected")
+                anyhow::bail!("ffmpeg frame writer disconnected")
             }
         }
     }
 
-    /// Receive the next complete H.264 access unit (Annex-B).
+    /// Receive the next complete H.264 access unit.
     pub fn next_access_unit(&mut self) -> Option<Vec<u8>> {
         self.au_rx.try_recv().ok()
     }
@@ -240,109 +108,310 @@ impl H264Encoder {
 
 impl Drop for H264Encoder {
     fn drop(&mut self) {
-        let _ = self.frame_tx.take();
+        drop(self.frame_tx.take());
         let _ = self.child.kill();
         let _ = self.child.wait();
-        if let Some(writer) = self.writer.take() {
-            let _ = writer.join();
+        if let Some(handle) = self.writer_thread.take() {
+            let _ = handle.join();
         }
-        if let Some(reader) = self.reader.take() {
-            let _ = reader.join();
+        if let Some(handle) = self.reader_thread.take() {
+            let _ = handle.join();
         }
     }
 }
 
-fn choose_encoder() -> String {
-    let encoders = Command::new("ffmpeg")
+pub fn probe_ffmpeg_encoder() -> Result<&'static str> {
+    let chosen = cached_ffmpeg_encoder()?;
+    info!("ffmpeg encoder: {chosen}");
+    Ok(chosen)
+}
+
+fn cached_ffmpeg_encoder() -> Result<&'static str> {
+    if let Some(chosen) = FFMPEG_ENCODER.get() {
+        return Ok(chosen.as_str());
+    }
+
+    let chosen = choose_ffmpeg_encoder()?;
+    let _ = FFMPEG_ENCODER.set(chosen);
+    Ok(FFMPEG_ENCODER
+        .get()
+        .expect("ffmpeg encoder cache initialized")
+        .as_str())
+}
+
+fn choose_ffmpeg_encoder() -> Result<String> {
+    let output = Command::new("ffmpeg")
         .args(["-hide_banner", "-encoders"])
         .output()
-        .ok()
-        .map(|output| {
-            let mut text = String::from_utf8_lossy(&output.stdout).to_string();
-            text.push_str(&String::from_utf8_lossy(&output.stderr));
-            text
-        })
-        .unwrap_or_default();
+        .context("Failed to run ffmpeg -encoders; install ffmpeg and ensure it is on PATH")?;
+    let encoders = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 
-    ["h264_nvenc", "h264_qsv", "h264_amf", "libx264"]
-        .iter()
-        .find(|name| encoders.contains(**name))
-        .unwrap_or(&"libx264")
-        .to_string()
+    for candidate in ["h264_nvenc", "h264_qsv", "h264_amf", "libx264"] {
+        if encoders.contains(candidate) {
+            return Ok(candidate.to_string());
+        }
+    }
+
+    anyhow::bail!("ffmpeg has no supported H.264 encoder")
 }
 
-fn drain_annex_b(pending: &mut Vec<u8>, current_au: &mut Vec<u8>, au_tx: &SyncSender<Vec<u8>>) {
-    loop {
-        let Some((first, first_len)) = find_start_code(pending, 0) else {
-            let keep = pending.len().min(3);
-            let tail = pending[pending.len().saturating_sub(keep)..].to_vec();
-            pending.clear();
-            pending.extend_from_slice(&tail);
+fn ffmpeg_args(encoder: &str, width: u32, height: u32, fps: u32, bitrate_kbps: u32) -> Vec<String> {
+    let bitrate = bitrate_kbps.to_string();
+    let bufsize = (bitrate_kbps / 2).max(250).to_string();
+    let fps_s = fps.to_string();
+    let size = format!("{width}x{height}");
+
+    let mut args = vec![
+        "-hide_banner",
+        "-loglevel",
+        "warning",
+        "-f",
+        "rawvideo",
+        "-pixel_format",
+        "bgra",
+        "-video_size",
+        &size,
+        "-framerate",
+        &fps_s,
+        "-i",
+        "-",
+        "-vf",
+        "scale=1280:-2:flags=fast_bilinear",
+        "-c:v",
+        encoder,
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect::<Vec<_>>();
+
+    match encoder {
+        "h264_nvenc" => args.extend(
+            [
+                "-preset",
+                "p1",
+                "-tune",
+                "ll",
+                "-profile:v",
+                "baseline",
+                "-level",
+                "4.0",
+                "-bf",
+                "0",
+                "-g",
+                &fps_s,
+                "-rc",
+                "cbr",
+                "-b:v",
+                &format!("{bitrate}k"),
+                "-maxrate",
+                &format!("{bitrate}k"),
+                "-bufsize",
+                &format!("{bufsize}k"),
+                "-aud",
+                "1",
+                "-f",
+                "h264",
+                "-",
+            ]
+            .into_iter()
+            .map(str::to_string),
+        ),
+        "libx264" => args.extend(
+            [
+                "-preset",
+                "ultrafast",
+                "-tune",
+                "zerolatency",
+                "-profile:v",
+                "baseline",
+                "-level",
+                "4.0",
+                "-bf",
+                "0",
+                "-g",
+                &fps_s,
+                "-b:v",
+                &format!("{bitrate}k"),
+                "-maxrate",
+                &format!("{bitrate}k"),
+                "-bufsize",
+                &format!("{bufsize}k"),
+                "-x264-params",
+                "aud=1",
+                "-pix_fmt",
+                "yuv420p",
+                "-f",
+                "h264",
+                "-",
+            ]
+            .into_iter()
+            .map(str::to_string),
+        ),
+        _ => args.extend(
+            [
+                "-profile:v",
+                "baseline",
+                "-level",
+                "4.0",
+                "-bf",
+                "0",
+                "-g",
+                &fps_s,
+                "-b:v",
+                &format!("{bitrate}k"),
+                "-maxrate",
+                &format!("{bitrate}k"),
+                "-bufsize",
+                &format!("{bufsize}k"),
+                "-f",
+                "h264",
+                "-",
+            ]
+            .into_iter()
+            .map(str::to_string),
+        ),
+    }
+
+    args
+}
+
+#[derive(Default)]
+pub(crate) struct H264AccessUnitFramer {
+    pending: Vec<u8>,
+    current_au: Vec<u8>,
+}
+
+impl H264AccessUnitFramer {
+    pub(crate) fn push(&mut self, data: &[u8], out: &mut Vec<Vec<u8>>) {
+        self.pending.extend_from_slice(data);
+        self.consume_complete_nals(out);
+    }
+
+    pub(crate) fn finish(&mut self, out: &mut Vec<Vec<u8>>) {
+        if let Some(first) = find_start_code(&self.pending, 0) {
+            if first > 0 {
+                self.pending.drain(..first);
+            }
+            if !self.pending.is_empty() {
+                let nal = std::mem::take(&mut self.pending);
+                self.process_nal(&nal, out);
+            }
+        }
+        if !self.current_au.is_empty() {
+            out.push(std::mem::take(&mut self.current_au));
+        }
+    }
+
+    fn consume_complete_nals(&mut self, out: &mut Vec<Vec<u8>>) {
+        loop {
+            let Some(first) = find_start_code(&self.pending, 0) else {
+                retain_possible_split_start_code(&mut self.pending);
+                return;
+            };
+            if first > 0 {
+                self.pending.drain(..first);
+            }
+
+            let prefix_len = start_code_len_at(&self.pending, 0).unwrap_or(0);
+            let Some(next) = find_start_code(&self.pending, prefix_len) else {
+                return;
+            };
+
+            let nal = self.pending[..next].to_vec();
+            self.pending.drain(..next);
+            self.process_nal(&nal, out);
+        }
+    }
+
+    fn process_nal(&mut self, nal: &[u8], out: &mut Vec<Vec<u8>>) {
+        let Some(prefix_len) = start_code_len_at(nal, 0) else {
             return;
         };
-        if first > 0 {
-            pending.drain(..first);
-        }
-
-        let next_search = first_len;
-        let Some((second, _)) = find_start_code(pending, next_search) else {
+        if nal.len() <= prefix_len {
             return;
-        };
-
-        let nal = pending[..second].to_vec();
-        pending.drain(..second);
-        push_nal(nal, current_au, au_tx);
-    }
-}
-
-fn drain_last_annex_b(
-    pending: &mut Vec<u8>,
-    current_au: &mut Vec<u8>,
-    au_tx: &SyncSender<Vec<u8>>,
-) {
-    if let Some((first, _)) = find_start_code(pending, 0) {
-        if first > 0 {
-            pending.drain(..first);
         }
-        if !pending.is_empty() {
-            push_nal(std::mem::take(pending), current_au, au_tx);
+
+        let nal_type = nal[prefix_len] & 0x1f;
+        if nal_type == 9 && !self.current_au.is_empty() {
+            out.push(std::mem::take(&mut self.current_au));
         }
+        self.current_au.extend_from_slice(nal);
     }
 }
 
-fn push_nal(nal: Vec<u8>, current_au: &mut Vec<u8>, au_tx: &SyncSender<Vec<u8>>) {
-    let Some(header_index) = nal_header_index(&nal) else {
-        return;
-    };
-    let nal_type = nal[header_index] & 0x1f;
-    if nal_type == 9 && !current_au.is_empty() {
-        let completed = std::mem::replace(current_au, nal);
-        let _ = au_tx.try_send(completed);
-    } else {
-        current_au.extend_from_slice(&nal);
+fn retain_possible_split_start_code(buf: &mut Vec<u8>) {
+    if buf.len() > 3 {
+        let keep_from = buf.len() - 3;
+        buf.drain(..keep_from);
     }
 }
 
-fn nal_header_index(nal: &[u8]) -> Option<usize> {
-    if nal.starts_with(&[0, 0, 0, 1]) && nal.len() > 4 {
+fn find_start_code(data: &[u8], from: usize) -> Option<usize> {
+    let mut i = from;
+    while i + 3 <= data.len() {
+        if start_code_len_at(data, i).is_some() {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn start_code_len_at(data: &[u8], index: usize) -> Option<usize> {
+    if index + 4 <= data.len() && data[index..index + 4] == [0, 0, 0, 1] {
         Some(4)
-    } else if nal.starts_with(&[0, 0, 1]) && nal.len() > 3 {
+    } else if index + 3 <= data.len() && data[index..index + 3] == [0, 0, 1] {
         Some(3)
     } else {
         None
     }
 }
 
-fn find_start_code(buf: &[u8], from: usize) -> Option<(usize, usize)> {
-    let mut i = from;
-    while i + 3 <= buf.len() {
-        if i + 4 <= buf.len() && buf[i..i + 4] == [0, 0, 0, 1] {
-            return Some((i, 4));
-        }
-        if buf[i..i + 3] == [0, 0, 1] {
-            return Some((i, 3));
-        }
-        i += 1;
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn access_unit_framer_splits_annex_b_stream_on_aud_nals() {
+        let mut framer = H264AccessUnitFramer::default();
+        let mut out = Vec::new();
+
+        framer.push(
+            &[
+                0, 0, 0, 1, 0x09, 0xf0, // AUD
+                0, 0, 1, 0x67, 0x01, // SPS
+                0, 0, 1, 0x68, 0x02, // PPS
+                0, 0, 1, 0x65, 0x03, // IDR
+                0, 0, 0, 1, 0x09, 0xf0, // next AUD
+                0, 0, 1, 0x41, 0x04, // non-IDR
+            ],
+            &mut out,
+        );
+        framer.finish(&mut out);
+
+        assert_eq!(out.len(), 2);
+        assert_eq!(&out[0][..6], &[0, 0, 0, 1, 0x09, 0xf0]);
+        assert!(out[0].windows(5).any(|w| w == [0, 0, 1, 0x65, 0x03]));
+        assert_eq!(&out[1][..6], &[0, 0, 0, 1, 0x09, 0xf0]);
+        assert!(out[1].windows(5).any(|w| w == [0, 0, 1, 0x41, 0x04]));
     }
-    None
+
+    #[test]
+    fn access_unit_framer_handles_split_start_codes_across_reads() {
+        let mut framer = H264AccessUnitFramer::default();
+        let mut out = Vec::new();
+
+        framer.push(&[0, 0], &mut out);
+        framer.push(&[0, 1, 0x09, 0xf0, 0, 0], &mut out);
+        framer.push(&[1, 0x65, 0x01, 0, 0, 1, 0x09, 0xf0], &mut out);
+        framer.finish(&mut out);
+
+        assert_eq!(out.len(), 2);
+        assert!(out[0].windows(5).any(|w| w == [0, 0, 1, 0x65, 0x01]));
+        assert_eq!(&out[1][..5], &[0, 0, 1, 0x09, 0xf0]);
+    }
 }

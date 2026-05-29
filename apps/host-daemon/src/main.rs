@@ -3,6 +3,8 @@
 //! A secure, low-latency remote desktop daemon for Windows.
 //! Built with Rust for performance and safety.
 
+#![allow(dead_code)]
+
 mod capture;
 mod config;
 mod dashboard;
@@ -31,8 +33,16 @@ use crate::tray::{AutoStart, SystemTray, TrayStatus};
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    // Rolling debug log file for full host-side clarity (no terminal needed).
+    // Daily-rotated under <cwd>/logs/host-daemon.log.<date>. The returned guard
+    // must stay alive for the lifetime of the process so the non-blocking writer
+    // is flushed; we bind it to `_log_guard` below.
+    let file_appender = tracing_appender::rolling::daily("logs", "host-daemon.log");
+    let (file_writer, _log_guard) = tracing_appender::non_blocking(file_appender);
+
     tracing_subscriber::registry()
         .with(fmt::layer())
+        .with(fmt::layer().with_ansi(false).with_writer(file_writer))
         .with(
             EnvFilter::from_default_env()
                 .add_directive(Level::INFO.into())
@@ -42,6 +52,8 @@ async fn main() -> Result<()> {
 
     info!("Nexus Host Daemon v{}", env!("CARGO_PKG_VERSION"));
     info!("{}", "=".repeat(50));
+
+    encoder::probe_ffmpeg_encoder()?;
 
     let config = Config::load_or_default();
     let config = Arc::new(RwLock::new(config));
