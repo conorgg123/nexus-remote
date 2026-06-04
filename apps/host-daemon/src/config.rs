@@ -72,19 +72,35 @@ pub struct SecurityConfig {
 
 impl Default for Config {
     fn default() -> Self {
+        let rendezvous_server = std::env::var("NEXUS_RENDEZVOUS_URL")
+            .unwrap_or_else(|_| "http://127.0.0.1:18080".to_string());
+        let relay_server = std::env::var("NEXUS_RELAY_URL")
+            .unwrap_or_else(|_| "http://127.0.0.1:18081".to_string());
+        let stun_server =
+            stun_from_relay_url(&relay_server).unwrap_or_else(|| "stun:127.0.0.1:3478".to_string());
+
         Self {
-            rendezvous_server: std::env::var("NEXUS_RENDEZVOUS_URL")
-                .unwrap_or_else(|_| "http://127.0.0.1:18080".to_string()),
-            stun_servers: vec!["stun:10.95.16.81:3478".to_string()],
-            relay_server: Some(
-                std::env::var("NEXUS_RELAY_URL")
-                    .unwrap_or_else(|_| "http://10.95.16.81:18081".to_string()),
-            ),
+            rendezvous_server,
+            stun_servers: vec![stun_server],
+            relay_server: Some(relay_server),
             display: DisplayConfig::default(),
             network: NetworkConfig::default(),
             security: SecurityConfig::default(),
         }
     }
+}
+
+fn stun_from_relay_url(relay_url: &str) -> Option<String> {
+    let without_scheme = relay_url
+        .strip_prefix("http://")
+        .or_else(|| relay_url.strip_prefix("https://"))
+        .unwrap_or(relay_url);
+    let host = without_scheme
+        .split('/')
+        .next()
+        .and_then(|authority| authority.split(':').next())
+        .filter(|host| !host.is_empty())?;
+    Some(format!("stun:{host}:3478"))
 }
 
 impl Default for DisplayConfig {

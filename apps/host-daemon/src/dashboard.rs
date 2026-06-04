@@ -625,6 +625,10 @@ pub fn fingerprint_public_key(public_key_b64: &str) -> String {
 }
 
 pub fn detect_local_ip() -> String {
+    if let Some(host) = env_url_host("NEXUS_RENDEZVOUS_URL") {
+        return host;
+    }
+
     UdpSocket::bind("0.0.0.0:0")
         .ok()
         .and_then(|socket| {
@@ -633,6 +637,20 @@ pub fn detect_local_ip() -> String {
         })
         .map(|addr| addr.ip().to_string())
         .unwrap_or_else(|| "127.0.0.1".to_string())
+}
+
+fn env_url_host(name: &str) -> Option<String> {
+    let value = std::env::var(name).ok()?;
+    let without_scheme = value
+        .strip_prefix("http://")
+        .or_else(|| value.strip_prefix("https://"))
+        .unwrap_or(&value);
+    without_scheme
+        .split('/')
+        .next()
+        .and_then(|authority| authority.split(':').next())
+        .filter(|host| !host.is_empty() && *host != "127.0.0.1" && *host != "localhost")
+        .map(ToString::to_string)
 }
 
 fn os_label() -> String {

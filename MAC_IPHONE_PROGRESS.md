@@ -257,3 +257,35 @@ Codex cannot operate the user's iPhone or inspect TestFlight device video/input
 without a user-provided screenshot/report/live diagnostic from that device.
 No later phase may be honestly marked complete under the plan until that evidence
 exists.
+
+## 2026-06-04 @ 10:03 AM CDT — physical iPhone endpoint failure fixed locally
+
+**Real-device finding:** TestFlight build `1.0.0 (3)` no longer fails with a raw
+library error. It now clearly reports it cannot reach
+`http://10.95.16.81:18080`. That confirms the remaining failure is Mac
+multi-network routing: `10.95.16.81` is Ethernet, while the physical iPhone is on
+the Mac Wi-Fi subnet.
+
+**Fix applied:**
+- `scripts/mac-up.sh` now prefers Wi-Fi `en1` (`10.95.160.3`) for iPhone-facing
+  endpoints.
+- Rendezvous/relay launchd jobs now run copied `/tmp/nexus-*-bin` runtime
+  binaries, avoiding the launchd/TCC hang when executing Go binaries from
+  `~/Documents`.
+- Host daemon logs now use App Support instead of relative `logs/`, so
+  LaunchServices/open can start the app when cwd is `/`.
+- Host config/dashboard now derive local IP/STUN from `NEXUS_RENDEZVOUS_URL` and
+  `NEXUS_RELAY_URL`.
+- Mobile settings/error copy now points the user to the Mac Wi-Fi endpoint and
+  Local Network permission.
+
+**Current live proof:**
+- Dashboard API: `pairing_code=Y7IPOL`, `signaling_connected=true`,
+  `capture_ready=true`, `input_ready=true`, `relay_active=true`,
+  `stun_connected=true`, `local_ip=10.95.160.3`, `relay_url=http://10.95.160.3:18081`.
+- Rendezvous health: `http://10.95.160.3:18080/health` returns `OK`.
+- Pairing lookup for `Y7IPOL` returns `Nexus Host`, local IP `10.95.160.3`.
+- Relay token returns `turn:10.95.160.3:3478?transport=udp` and TCP.
+
+**Still not complete:** physical iPhone must pair against `10.95.160.3` and show
+live desktop video plus working input.

@@ -21,6 +21,8 @@ mod window_list;
 
 use anyhow::Result;
 use base64::Engine;
+use directories::ProjectDirs;
+use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
 use tracing::{info, warn};
@@ -37,10 +39,12 @@ use crate::tray::{AutoStart, SystemTray, TrayStatus};
 #[tokio::main]
 async fn main() -> Result<()> {
     // Rolling debug log file for full host-side clarity (no terminal needed).
-    // Daily-rotated under <cwd>/logs/host-daemon.log.<date>. The returned guard
+    // Daily-rotated under App Support/logs/host-daemon.log.<date>. The returned guard
     // must stay alive for the lifetime of the process so the non-blocking writer
     // is flushed; we bind it to `_log_guard` below.
-    let file_appender = tracing_appender::rolling::daily("logs", "host-daemon.log");
+    let log_dir = host_log_dir();
+    std::fs::create_dir_all(&log_dir)?;
+    let file_appender = tracing_appender::rolling::daily(log_dir, "host-daemon.log");
     let (file_writer, _log_guard) = tracing_appender::non_blocking(file_appender);
 
     tracing_subscriber::registry()
@@ -210,4 +214,16 @@ async fn main() -> Result<()> {
     info!("Shutdown signal received");
 
     Ok(())
+}
+
+fn host_log_dir() -> PathBuf {
+    if let Ok(path) = std::env::var("NEXUS_LOG_DIR") {
+        if !path.is_empty() {
+            return PathBuf::from(path);
+        }
+    }
+
+    ProjectDirs::from("com", "nexus", "host-daemon")
+        .map(|dirs| dirs.data_local_dir().join("logs"))
+        .unwrap_or_else(|| std::env::temp_dir().join("nexus-host-daemon-logs"))
 }

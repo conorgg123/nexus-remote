@@ -62,7 +62,7 @@ class DeviceService {
       if (e.response?.statusCode == 410) throw PairingCodeExpiredException();
       final server = ServerConfig.rendezvousBaseUrl.replaceFirst('/api/v1', '');
       throw DeviceConnectionException(
-        'Cannot reach Nexus server at $server. Open Settings > Network > Server endpoints, confirm this matches the running host, then retry.',
+        'Cannot reach Nexus server at $server. Open Settings > Network > Server endpoints and use the Mac Wi-Fi endpoint. Also enable iPhone Settings > Apps > Nexus Remote > Local Network, then retry.',
       );
     }
   }

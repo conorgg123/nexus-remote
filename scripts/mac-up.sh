@@ -12,7 +12,22 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 # --- config ---
-LAN_IP="${LAN_IP:-$(ipconfig getifaddr en0 2>/dev/null || echo 127.0.0.1)}"
+detect_lan_ip() {
+  local ip
+  # Physical iPhones are on Wi-Fi; prefer en1 when active/reachable.
+  ip="$(ipconfig getifaddr en1 2>/dev/null || true)"
+  if [[ -n "$ip" ]]; then
+    echo "$ip"
+    return
+  fi
+  ip="$(ipconfig getifaddr en0 2>/dev/null || true)"
+  if [[ -n "$ip" ]]; then
+    echo "$ip"
+    return
+  fi
+  echo 127.0.0.1
+}
+LAN_IP="${LAN_IP:-$(detect_lan_ip)}"
 RENDEZVOUS_PORT="${RENDEZVOUS_PORT:-18080}"
 RELAY_PORT="${RELAY_PORT:-18081}"
 TURN_SECRET="${NEXUS_TURN_SECRET:-dev-secret-change-me}"
@@ -55,10 +70,55 @@ start() { # name cmd... (logs to /tmp/nexus-<name>.log, pid to .pid)
   echo "  $name started (pid $pid) -> $logf"
 }
 
-launch_host_app() {
+start_launchd() {
+  local name="$1"; shift
+  local label="com.nexus.$name"
+  local logf="$RUN/nexus-$name.log"
+  local errf="$RUN/nexus-$name.err"
+  launchctl remove "$label" >/dev/null 2>&1 || true
+  : >"$logf"
+  : >"$errf"
+  launchctl submit -l "$label" -o "$logf" -e "$errf" -- /usr/bin/env "$@"
+  sleep 0.5
+  launchctl list "$label" >/dev/null 2>&1 || {
+    echo "  ERROR $name launchd job missing; last log lines:"
+    tail -20 "$logf" "$errf" 2>/dev/null || true
+    return 1
+  }
+  launchctl list "$label" | awk 'NR == 1 {print $1}' >"$RUN/nexus-$name.pid" 2>/dev/null || true
+  echo "  $name launchd job started -> $logf"
+}
+
+install_runtime_binary() {
+  local name="$1"
+  local src="$2"
+  local dst="$RUN/nexus-$name-bin"
+  cp "$src" "$dst"
+  chmod 755 "$dst"
+  echo "$dst"
+}
+
+set_host_env() {
   launchctl setenv NEXUS_RENDEZVOUS_URL "http://$LAN_IP:$RENDEZVOUS_PORT"
   launchctl setenv NEXUS_RELAY_URL "http://$LAN_IP:$RELAY_PORT"
   launchctl setenv RUST_LOG "${RUST_LOG:-nexus_host_daemon=info,webrtc=warn}"
+}
+
+stop_host_if_running() {
+  local pids
+  pids="$(lsof -tiTCP:9080 -sTCP:LISTEN 2>/dev/null || true)"
+  if [[ -n "$pids" ]]; then
+    echo "  restarting host dashboard 9080 for current LAN env"
+    kill $pids 2>/dev/null || true
+    for _ in {1..20}; do
+      port_up 9080 || return 0
+      sleep 0.2
+    done
+  fi
+}
+
+launch_host_app() {
+  set_host_env
   open -n "$HOST_APP"
   for _ in {1..20}; do
     if port_up 9080; then
@@ -81,12 +141,13 @@ echo "==> Building host (cargo, debug) ..."
 
 # --- rendezvous ---
 echo "==> rendezvous"
-PORT="$RENDEZVOUS_PORT" start rendezvous "$ROOT/servers/rendezvous/rendezvous"
+RENDEZVOUS_BIN="$(install_runtime_binary rendezvous "$ROOT/servers/rendezvous/rendezvous")"
+start_launchd rendezvous PORT="$RENDEZVOUS_PORT" "$RENDEZVOUS_BIN"
 
 # --- relay + TURN ---
 echo "==> relay + TURN"
-( export PORT="$RELAY_PORT" NEXUS_PUBLIC_IP="$LAN_IP" NEXUS_TURN_SECRET="$TURN_SECRET"
-  start relay "$ROOT/servers/relay/relay" )
+RELAY_BIN="$(install_runtime_binary relay "$ROOT/servers/relay/relay")"
+start_launchd relay PORT="$RELAY_PORT" NEXUS_PUBLIC_IP="$LAN_IP" NEXUS_TURN_SECRET="$TURN_SECRET" "$RELAY_BIN"
 
 # --- wait for servers ---
 for i in {1..20}; do
@@ -100,9 +161,9 @@ curl -sf -m2 -X POST "http://127.0.0.1:$RELAY_PORT/api/v1/relay/token" \
 
 # --- host daemon (skip if already running on dashboard 9080) ---
 echo "==> host-daemon"
-if port_up 9080; then
-  echo "  host already running (dashboard 9080) — leaving it; it will re-register"
-elif [[ -x "$HOST_APP_BIN" ]]; then
+set_host_env
+stop_host_if_running
+if [[ -x "$HOST_APP_BIN" ]]; then
   launch_host_app
 else
   ( export RUST_LOG="${RUST_LOG:-nexus_host_daemon=info,webrtc=warn}" \

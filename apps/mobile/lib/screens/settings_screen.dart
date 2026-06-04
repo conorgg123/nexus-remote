@@ -556,7 +556,7 @@ class SettingsScreen extends ConsumerWidget {
                   style: const TextStyle(color: NexusTheme.textPrimary),
                   decoration: const InputDecoration(
                     labelText: 'Rendezvous URL',
-                    hintText: 'http://10.95.16.81:18080',
+                    hintText: 'http://10.95.160.3:18080',
                   ),
                 ),
                 const SizedBox(height: 12),
@@ -568,7 +568,7 @@ class SettingsScreen extends ConsumerWidget {
                   style: const TextStyle(color: NexusTheme.textPrimary),
                   decoration: const InputDecoration(
                     labelText: 'Relay URL',
-                    hintText: 'http://10.95.16.81:18081',
+                    hintText: 'http://10.95.160.3:18081',
                   ),
                 ),
                 const SizedBox(height: 16),

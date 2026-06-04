@@ -118,8 +118,8 @@ Use these literal values everywhere below.
 | Fact | Value |
 |------|-------|
 | OS | macOS 26.4.1 (build 25E253), Apple Silicon (`arm64`) |
-| **`<MAC_LAN_IP>`** | **`10.95.16.81`** (interface `en0`) — confirm with `ipconfig getifaddr en0` |
-| Secondary IP | `10.95.160.3` (`en1`) — do **not** use; pick the `10.95.16.x` one |
+| **`<MAC_LAN_IP>`** | **`10.95.160.3`** (interface `en1`) for physical iPhone/TestFlight pairing on current Wi-Fi |
+| Ethernet IP | `10.95.16.81` (`en0`) — reachable from the Mac, but current physical iPhone/TestFlight cannot reach it |
 | Rust | `rustup` at `/opt/homebrew/bin/rustup`, **no default toolchain yet** |
 | Go | `go1.26.3 darwin/arm64` ✅ |
 | Flutter / Dart | Flutter `3.44.0` (stable) / Dart `3.12.0` ✅ |
@@ -265,6 +265,19 @@ Phase A evidence recorded 2026-06-03:
   and credential.
 - Pion TURN client allocated `relayed-address=10.95.16.81:54264`; relay log
   printed `Allocation created: protocol=UDP user=1780533566:gate-a`.
+
+Phase A correction recorded 2026-06-04 @ 10:03 AM CDT:
+- Physical iPhone/TestFlight proof showed `10.95.16.81:18080` is not reachable
+  from the phone on this network. The Mac Wi-Fi interface is `10.95.160.3`
+  (`en1`), and that is the endpoint the iPhone must use.
+- `scripts/mac-up.sh` now prefers `en1`, launches rendezvous/relay from `/tmp`
+  runtime binaries so launchd does not hang on `~/Documents`, and restarts the
+  host so env endpoints are refreshed.
+- Current live stack proof: rendezvous `http://10.95.160.3:18080/health` is OK,
+  relay returns TURN URLs `turn:10.95.160.3:3478`, host dashboard reports
+  `signaling_connected=true`, `capture_ready=true`, `input_ready=true`,
+  `relay_active=true`, `stun_connected=true`, `local_ip=10.95.160.3`, and fresh
+  pairing code `Y7IPOL`.
 
 ---
 
@@ -736,6 +749,13 @@ session, input works, then clean up. This is the "fixed once and for all" bar.
       daemon/signaling/capture/input/relay/STUN all true. F.4/F.5 remain blocked
       on physical iPhone TestFlight build 3 video/input proof; simulator evidence
       is explicitly non-authoritative per this gate.
+      Progress note 2026-06-04 @ 10:03 AM CDT: latest physical iPhone/TestFlight
+      screenshot showed build 3 fails because it still tries
+      `http://10.95.16.81:18080`. Reproduced and fixed the Mac-side endpoint:
+      current TestFlight-facing endpoint is `http://10.95.160.3:18080`, relay is
+      `http://10.95.160.3:18081`, TURN is `10.95.160.3:3478`, and fresh pairing
+      code is `Y7IPOL`. F.4/F.5 remain open until the phone shows live desktop
+      video and working input.
 
 ### Cleanup (only after Gate F passes)
 

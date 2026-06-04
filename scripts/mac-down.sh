@@ -2,6 +2,11 @@
 # Stop the Nexus Remote macOS stack started by mac-up.sh.
 set -uo pipefail
 RUN=/tmp
+for label in com.nexus.relay com.nexus.rendezvous; do
+  if launchctl list "$label" >/dev/null 2>&1; then
+    launchctl remove "$label" >/dev/null 2>&1 && echo "removed $label"
+  fi
+done
 for name in host relay rendezvous; do
   pidf="$RUN/nexus-$name.pid"
   if [[ -f "$pidf" ]]; then
@@ -12,3 +17,4 @@ for name in host relay rendezvous; do
     echo "$name: no pid file"
   fi
 done
+rm -f "$RUN/nexus-rendezvous-bin" "$RUN/nexus-relay-bin"
