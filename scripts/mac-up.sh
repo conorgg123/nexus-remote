@@ -18,6 +18,8 @@ RELAY_PORT="${RELAY_PORT:-18081}"
 TURN_SECRET="${NEXUS_TURN_SECRET:-dev-secret-change-me}"
 DASH="http://127.0.0.1:9080"
 RUN=/tmp
+HOST_APP="$ROOT/dist/Nexus Host.app"
+HOST_APP_BIN="$HOST_APP/Contents/MacOS/nexus-host-daemon"
 export PATH="$HOME/.cargo/bin:$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH"
 
 echo "Nexus Remote — macOS stack"
@@ -53,6 +55,23 @@ start() { # name cmd... (logs to /tmp/nexus-<name>.log, pid to .pid)
   echo "  $name started (pid $pid) -> $logf"
 }
 
+launch_host_app() {
+  launchctl setenv NEXUS_RENDEZVOUS_URL "http://$LAN_IP:$RENDEZVOUS_PORT"
+  launchctl setenv NEXUS_RELAY_URL "http://$LAN_IP:$RELAY_PORT"
+  launchctl setenv RUST_LOG "${RUST_LOG:-nexus_host_daemon=info,webrtc=warn}"
+  open -n "$HOST_APP"
+  for _ in {1..20}; do
+    if port_up 9080; then
+      pgrep -f "$HOST_APP_BIN" | head -1 >"$RUN/nexus-host.pid" || true
+      echo "  host app started -> $HOST_APP"
+      return 0
+    fi
+    sleep 0.5
+  done
+  echo "  ERROR host app did not expose dashboard 9080"
+  return 1
+}
+
 # --- build ---
 echo "==> Building servers (go) ..."
 ( cd servers/rendezvous && go build -o rendezvous . )
@@ -83,6 +102,8 @@ curl -sf -m2 -X POST "http://127.0.0.1:$RELAY_PORT/api/v1/relay/token" \
 echo "==> host-daemon"
 if port_up 9080; then
   echo "  host already running (dashboard 9080) — leaving it; it will re-register"
+elif [[ -x "$HOST_APP_BIN" ]]; then
+  launch_host_app
 else
   ( export RUST_LOG="${RUST_LOG:-nexus_host_daemon=info,webrtc=warn}" \
            NEXUS_RENDEZVOUS_URL="http://$LAN_IP:$RENDEZVOUS_PORT" \
