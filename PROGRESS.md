@@ -2,7 +2,7 @@
 
 ## Current Phase: TestFlight Internal Beta + Public Nexus Endpoint Bring-Up
 
-**Last Updated:** 2026-06-04 @ 7:50 AM CDT
+**Last Updated:** 2026-06-04 @ 8:35 AM CDT
 
 ---
 
@@ -23,8 +23,8 @@
 | CI: Rust + Flutter + Go | Done | PR #2 run `26949367865` green: Rust Checks, Rust Build, Go Checks, Flutter Checks, Android/iOS builds |
 | E2E smoke script | Done | `scripts/e2e-local.ps1` |
 | Host web dashboard (localhost:9080) | Done | All sidebar pages + settings API |
-| Full LAN/session on real device | In progress | Physical iPhone/TestFlight screenshots from build `1.0.0 (2)` prove the app reaches Join Network, but pairing lookup fails with `Connection refused` because public Nexus endpoints `69.1.215.129:18080/18081` are still closed. Build `1.0.0 (3)` has been uploaded with Mac LAN defaults `10.95.16.81:18080/18081` plus on-device endpoint editing. Simulator decode remains diagnostic only. **Pending:** Apple processing for build 3, then physical iPhone/TestFlight live video + input proof. |
-| TestFlight upload | Done | `Nexus Remote Beta` (`com.conorg.nexusrustdesk.beta`) build `1.0.0 (2)`, delivery UUID `4a048732-c22b-4236-9203-92344c185c7c`; build `1.0.0 (3)` uploaded with Mac LAN endpoint fix, delivery UUID `1de76a06-e696-4923-8d03-d64fe7b423bf`, processing/indexing pending as of 7:50 AM CDT. |
+| Full LAN/session on real device | In progress | Physical iPhone/TestFlight screenshots from build `1.0.0 (2)` prove the app reaches Join Network, but pairing lookup fails with `Connection refused` because public Nexus endpoints `69.1.215.129:18080/18081` are still closed. Build `1.0.0 (3)` is `VALID`, attached to internal group `First Test Group`, and uses Mac LAN defaults `10.95.16.81:18080/18081` plus on-device endpoint editing. Simulator decode remains diagnostic only. **Pending:** physical iPhone/TestFlight live video + input proof on build 3. |
+| TestFlight upload | Done | `Nexus Remote Beta` (`com.conorg.nexusrustdesk.beta`) build `1.0.0 (3)`, delivery UUID/build id `1de76a06-e696-4923-8d03-d64fe7b423bf`, App Store Connect `processingState=VALID`, internal group attached, Conor present as tester. |
 | Computer packages | In progress | macOS host app zip exists at `dist/NexusHost-macOS.zip`; Windows setup is script/doc based via `scripts/start-windows-for-ios.ps1` and `docs/WINDOWS-TESTFLIGHT-SETUP.md`. |
 
 ---

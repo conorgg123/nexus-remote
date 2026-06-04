@@ -181,8 +181,15 @@ Mac, while the live Mac LAN endpoints are healthy at `10.95.16.81:18080/18081`.
   and `RELAY_URL=http://10.95.16.81:18081`.
 - Upload succeeded, delivery UUID:
   `1de76a06-e696-4923-8d03-d64fe7b423bf`.
-- App Store Connect processing/indexing is pending as of 7:50 AM CDT.
+- App Store Connect direct API check at 8:35 AM CDT reports build `1.0.0 (3)`
+  `processingState=VALID`, `expired=false`.
+- Internal group `First Test Group` is present, internal, has Conor as tester,
+  and is attached to build `1.0.0 (3)`.
 
 **Local verification:** `flutter analyze` clean, `flutter test` 12/12 passing,
 and `flutter build ipa --release --build-name=1.0.0 --build-number=3 ...`
 succeeded.
+
+**Next physical gate:** install/update to TestFlight build `1.0.0 (3)`, enter the
+current Mac host pairing code from `http://127.0.0.1:9080`, then verify live
+desktop video and input on the iPhone.

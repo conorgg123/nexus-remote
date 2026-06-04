@@ -884,6 +884,10 @@ servers.** Bundle id `com.nexus.remote` is already set. Remote reach is handled 
       live Mac LAN services (`10.95.16.81:18080/18081`) and an in-app
       **Settings → Network → Server endpoints** editor so future endpoint moves
       do not require a rebuild.
+      Progress note 2026-06-04 @ 8:35 AM CDT: direct App Store Connect API check
+      shows build `1.0.0 (3)` is `VALID` and attached to internal group
+      `First Test Group`; Conor is present as internal tester. Next proof is
+      installing build 3 on the physical iPhone and verifying live video + input.
 
 ### ✅ VERIFICATION GATE H (the "both programs, $0" bar)
 
