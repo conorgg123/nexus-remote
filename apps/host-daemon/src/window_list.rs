@@ -1,5 +1,7 @@
 //! Visible top-level window enumeration and focus (Windows).
 
+#[cfg(target_os = "windows")]
+use anyhow::Context;
 use anyhow::Result;
 use serde::Serialize;
 
