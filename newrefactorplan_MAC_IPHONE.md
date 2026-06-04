@@ -902,6 +902,14 @@ servers.** Bundle id `com.nexus.remote` is already set. Remote reach is handled 
       `1.0.0`, and is present in internal group `First Test Group`. Conor
       (`conor.ghobrial@gmail.com`) is present as tester. H.6/H.7 remain unchecked
       because physical install/live-video/input proof is still pending.
+      Progress note 2026-06-04 @ 9:07 AM CDT: fixed the sibling release helper
+      `/Users/conorg/Documents/rustdesk-nexus/nexus/ios/verify-testflight-build.mjs`
+      so sparse App Store Connect build payloads no longer false-negative when
+      `relationships.preReleaseVersion` is omitted. Its checker now covers that
+      fixture, and the live command for build `1.0.0 (3)` exits successfully with
+      `NEXUS_TESTFLIGHT_BUILD=present` and `NEXUS_TESTFLIGHT_PROCESSING_STATE=VALID`.
+      H.6/H.7 remain unchecked because physical install/live-video/input proof is
+      still pending.
 
 ### ✅ VERIFICATION GATE H (the "both programs, $0" bar)
 

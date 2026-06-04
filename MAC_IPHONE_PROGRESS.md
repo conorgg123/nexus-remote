@@ -218,3 +218,23 @@ desktop video and input on the iPhone.
 **Still not complete:** F.4/F.5/H.7 remain open until a physical iPhone running
 TestFlight build `1.0.0 (3)` shows live macOS desktop video and working
 trackpad/keyboard.
+
+## 2026-06-04 @ 9:07 AM CDT — TestFlight verifier false-negative fixed
+
+**Release tooling fix:** `/Users/conorg/Documents/rustdesk-nexus/nexus/ios/verify-testflight-build.mjs`
+previously reported build `1.0.0 (3)` as missing when App Store Connect returned
+a sparse build list without `relationships.preReleaseVersion`. The helper now
+falls back to the included single pre-release version and, for live API calls,
+queries `/v1/builds/{id}/preReleaseVersion` for build-number candidates.
+
+**Verification:**
+- `/Users/conorg/Documents/rustdesk-nexus/nexus/release/verify-testflight-build-checker.sh`
+  passes, including a sparse-payload fixture.
+- Live App Store Connect check now passes:
+  `NEXUS_TESTFLIGHT_BUILD=present`,
+  `NEXUS_TESTFLIGHT_BUILD_VERSION=1.0.0`,
+  `NEXUS_TESTFLIGHT_BUILD_NUMBER=3`,
+  `NEXUS_TESTFLIGHT_PROCESSING_STATE=VALID`.
+
+**Still not complete:** this proves TestFlight readiness only. Physical iPhone
+build 3 live desktop + input proof remains the acceptance gate.
