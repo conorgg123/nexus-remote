@@ -66,7 +66,18 @@ class ServerEndpointsNotifier extends StateNotifier<ServerEndpoints> {
     final rendezvous = prefs.getString(_rendezvousKey);
     final relay = prefs.getString(_relayKey);
     if (rendezvous != null && relay != null) {
-      state = ServerEndpoints(rendezvousUrl: rendezvous, relayUrl: relay);
+      final saved = ServerEndpoints(
+        rendezvousUrl: rendezvous,
+        relayUrl: relay,
+      );
+      if (_isStaleMacEndpoint(saved)) {
+        final defaults = ServerEndpoints.defaults();
+        state = defaults;
+        await prefs.setString(_rendezvousKey, defaults.rendezvousUrl);
+        await prefs.setString(_relayKey, defaults.relayUrl);
+      } else {
+        state = saved;
+      }
     }
   }
 
@@ -90,6 +101,11 @@ class ServerEndpointsNotifier extends StateNotifier<ServerEndpoints> {
       trimmed = trimmed.substring(0, trimmed.length - 1);
     }
     return trimmed.replaceAll('/api/v1', '');
+  }
+
+  static bool _isStaleMacEndpoint(ServerEndpoints endpoints) {
+    return endpoints.rendezvousUrl.contains('10.95.16.81') ||
+        endpoints.relayUrl.contains('10.95.16.81');
   }
 }
 

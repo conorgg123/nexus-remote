@@ -278,6 +278,9 @@ the Mac Wi-Fi subnet.
   `NEXUS_RELAY_URL`.
 - Mobile settings/error copy now points the user to the Mac Wi-Fi endpoint and
   Local Network permission.
+- Mobile endpoint preferences now self-heal if TestFlight saved the stale
+  `10.95.16.81` endpoint from build 3; build 4 resets those saved values to the
+  new compile-time Wi-Fi defaults.
 
 **Current live proof:**
 - Dashboard API: `pairing_code=Y7IPOL`, `signaling_connected=true`,
