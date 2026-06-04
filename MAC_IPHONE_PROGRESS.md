@@ -135,3 +135,21 @@ TestFlight (or equivalent free-provisioned device build).
   `69.1.215.129:18080`, `69.1.215.129:18081`, and TCP `69.1.215.129:3478`.
 - Until the Windows/VPS side starts Nexus rendezvous + relay/TURN on those
   public ports, the TestFlight app cannot complete the live pairing path.
+
+## 2026-06-04 @ 7:05 AM CDT — PR CI green, physical-device gate unchanged
+
+**Private PR branch:**
+- Pushed CI stabilization commit `7e90653` to `codex/nexus-testflight-beta`.
+- GitHub PR #2 is clean and all checks pass on run `26949367865`:
+  Rust Checks, Rust Build, Go Checks (rendezvous), Go Checks (relay),
+  Flutter Checks, Flutter Build (Android), and Flutter Build (iOS).
+- Local verification before push: `git diff --check`, host `cargo fmt --check`,
+  and host `cargo test` all pass.
+
+**Still blocked for live TestFlight proof:**
+- Simulator remains non-authoritative for H.264 video decode.
+- Physical iPhone/TestFlight is the acceptance gate for real remote desktop video.
+- Public checks from this Mac still refuse:
+  `69.1.215.129:18080`, `69.1.215.129:18081`, and TCP `69.1.215.129:3478`.
+  Windows/VPS must run Nexus rendezvous + relay/TURN before pairing can be
+  proven from TestFlight.
