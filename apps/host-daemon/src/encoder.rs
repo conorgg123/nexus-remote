@@ -330,6 +330,28 @@ impl H264Encoder {
     }
 }
 
+pub fn probe_ffmpeg_encoder() -> Result<String> {
+    let output = Command::new("ffmpeg")
+        .args(["-hide_banner", "-encoders"])
+        .output()
+        .context("failed to run ffmpeg -encoders; install ffmpeg and ensure it is on PATH")?;
+    let encoders = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let Some(chosen) = encoder_preferences()
+        .iter()
+        .find(|name| encoders.contains(**name))
+    else {
+        anyhow::bail!("ffmpeg has no supported H.264 encoder");
+    };
+
+    info!("ffmpeg encoder: {chosen}");
+    Ok((*chosen).to_string())
+}
+
 pub struct Vp8Encoder {
     child: Child,
     frame_tx: Option<SyncSender<Vec<u8>>>,

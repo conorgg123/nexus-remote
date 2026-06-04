@@ -4,12 +4,12 @@ go 1.21
 
 require (
 	github.com/gorilla/mux v1.8.1
-	github.com/pion/logging v0.2.4
 	github.com/pion/turn/v4 v4.1.4
 )
 
 require (
 	github.com/pion/dtls/v3 v3.0.7 // indirect
+	github.com/pion/logging v0.2.4 // indirect
 	github.com/pion/randutil v0.1.0 // indirect
 	github.com/pion/stun/v3 v3.0.1 // indirect
 	github.com/pion/transport/v3 v3.0.8 // indirect

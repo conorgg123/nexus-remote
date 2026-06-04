@@ -638,7 +638,7 @@ pub fn detect_local_ip() -> String {
 fn os_label() -> String {
     #[cfg(target_os = "windows")]
     {
-        return windows_os_label();
+        windows_os_label()
     }
     #[cfg(target_os = "macos")]
     {

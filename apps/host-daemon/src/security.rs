@@ -276,14 +276,14 @@ impl SecurityContext {
                 std::fs::read(&key_path).context("Failed to read encrypted keypair")?;
 
             unsafe {
-                let mut data_in = CRYPT_INTEGER_BLOB {
+                let data_in = CRYPT_INTEGER_BLOB {
                     cbData: encrypted_data.len() as u32,
                     pbData: encrypted_data.as_ptr() as *mut u8,
                 };
                 let mut data_out = CRYPT_INTEGER_BLOB::default();
 
                 CryptUnprotectData(
-                    &mut data_in,
+                    &data_in,
                     None,
                     None,
                     None,
@@ -302,8 +302,8 @@ impl SecurityContext {
 
                 if decrypted.len() == 64 {
                     Ok(snow::Keypair {
-                        private: decrypted[..32].try_into().unwrap(),
-                        public: decrypted[32..].try_into().unwrap(),
+                        private: decrypted[..32].into(),
+                        public: decrypted[32..].into(),
                     })
                 } else {
                     anyhow::bail!("Invalid keypair data length");
@@ -322,14 +322,14 @@ impl SecurityContext {
             data.extend_from_slice(&keypair.public);
 
             unsafe {
-                let mut data_in = CRYPT_INTEGER_BLOB {
+                let data_in = CRYPT_INTEGER_BLOB {
                     cbData: data.len() as u32,
                     pbData: data.as_ptr() as *mut u8,
                 };
                 let mut data_out = CRYPT_INTEGER_BLOB::default();
 
                 CryptProtectData(
-                    &mut data_in,
+                    &data_in,
                     None,
                     None,
                     None,

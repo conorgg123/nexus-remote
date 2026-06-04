@@ -254,9 +254,10 @@ async fn start_session(
 
     let video_cancel = Arc::new(AtomicBool::new(false));
 
-    let session_control = Arc::new(StdMutex::new(SessionControl::new(ScreenCapturer::new(
-        capture_config.clone(),
-    )?)));
+    let session_control = Arc::new(StdMutex::new(SessionControl::new(
+        &capture_config,
+        config.display.max_bitrate_kbps,
+    )?));
     {
         let mut handler = input.lock().await;
         handler.set_session_control(session_control.clone());
@@ -376,6 +377,7 @@ async fn start_session(
         w.send(Message::Text(serde_json::to_string(&out)?)).await?;
     }
     start_video_stream(
+        capture_config,
         session_control.clone(),
         video_track,
         pc.clone(),
@@ -415,6 +417,7 @@ async fn start_session(
 
 /// Spawn the capture/encode/send thread once per session.
 fn start_video_stream(
+    capture_config: CaptureConfig,
     session_control: Arc<StdMutex<SessionControl>>,
     video_track: Arc<TrackLocalStaticSample>,
     pc: Arc<RTCPeerConnection>,
@@ -426,6 +429,7 @@ fn start_video_stream(
     info!("Video track negotiated — starting capture stream");
     std::thread::spawn(move || {
         run_video_loop_with_restart(
+            capture_config,
             session_control,
             video_track,
             pc,
@@ -442,6 +446,7 @@ fn start_video_stream(
 /// Errors are also pushed to the input channel as JSON so the mobile client
 /// can surface a real reason instead of an indefinite "Waiting for desktop video…".
 fn run_video_loop_with_restart(
+    capture_config: CaptureConfig,
     session_control: Arc<StdMutex<SessionControl>>,
     video_track: Arc<TrackLocalStaticSample>,
     pc: Arc<RTCPeerConnection>,
@@ -458,6 +463,7 @@ fn run_video_loop_with_restart(
         }
 
         match stream_video_loop(
+            capture_config.clone(),
             session_control.clone(),
             video_track.clone(),
             pc.clone(),
@@ -489,12 +495,6 @@ fn run_video_loop_with_restart(
             }
         }
     }
-
-    session_control
-        .lock()
-        .unwrap()
-        .capturer_mut()
-        .release_capturer();
 }
 
 /// Send a structured error onto the input data channel so the mobile client
@@ -662,6 +662,7 @@ fn write_debug_h264_dump(dump: &mut Option<std::fs::File>, written: &mut u64, au
 }
 
 fn stream_video_loop(
+    capture_config: CaptureConfig,
     session_control: Arc<StdMutex<SessionControl>>,
     video_track: Arc<TrackLocalStaticSample>,
     pc: Arc<RTCPeerConnection>,
@@ -674,10 +675,12 @@ fn stream_video_loop(
         return Ok(());
     }
 
-    {
-        let mut guard = session_control.lock().unwrap();
-        guard.capturer_mut().initialize()?;
+    let mut capturer = ScreenCapturer::new(capture_config)?;
+    let initial_settings = session_control.lock().unwrap().stream_settings();
+    if capturer.selected_monitor_index() != initial_settings.selected_monitor {
+        capturer.select_monitor(initial_settings.selected_monitor)?;
     }
+    capturer.initialize()?;
 
     let mut video_sample_stats = VideoSampleStats::new();
     let mut consecutive_capture_errors: u32 = 0;
@@ -706,28 +709,33 @@ fn stream_video_loop(
             continue;
         }
 
-        let (fps, bitrate_kbps, max_width) = {
+        let (fps, bitrate_kbps, max_width, selected_monitor) = {
             let guard = session_control.lock().unwrap();
-            (guard.target_fps(), guard.bitrate_kbps(), guard.max_width())
+            let settings = guard.stream_settings();
+            (
+                settings.target_fps,
+                settings.bitrate_kbps,
+                settings.max_width,
+                settings.selected_monitor,
+            )
         };
         let frame_delay = std::time::Duration::from_millis(1000 / fps as u64);
 
-        {
-            let mut guard = session_control.lock().unwrap();
-            if !guard.capturer_mut().is_capturer_initialized() {
-                if let Err(e) = guard.capturer_mut().initialize() {
-                    warn!("Capturer reinitialize before capture failed: {e:#}");
-                } else {
-                    consecutive_capture_errors = 0;
-                }
+        if capturer.selected_monitor_index() != selected_monitor {
+            capturer.select_monitor(selected_monitor)?;
+            encoder = None;
+            encoder_shape = None;
+        }
+
+        if !capturer.is_capturer_initialized() {
+            if let Err(e) = capturer.initialize() {
+                warn!("Capturer reinitialize before capture failed: {e:#}");
+            } else {
+                consecutive_capture_errors = 0;
             }
         }
 
-        let frame_result = session_control
-            .lock()
-            .unwrap()
-            .capturer_mut()
-            .capture_frame();
+        let frame_result = capturer.capture_frame();
         match frame_result {
             Ok(Some(frame)) => {
                 consecutive_capture_errors = 0;
@@ -844,14 +852,10 @@ fn stream_video_loop(
             Err(e) => {
                 let err_msg = format!("{e:#}");
                 if err_msg.contains("Capturer not initialized") {
-                    if let Ok(mut guard) = session_control.lock() {
-                        if let Err(init_err) = guard.capturer_mut().initialize() {
-                            warn!(
-                                "Capturer reinitialize after monitor switch failed: {init_err:#}"
-                            );
-                        } else {
-                            consecutive_capture_errors = 0;
-                        }
+                    if let Err(init_err) = capturer.initialize() {
+                        warn!("Capturer reinitialize after monitor switch failed: {init_err:#}");
+                    } else {
+                        consecutive_capture_errors = 0;
                     }
                     std::thread::sleep(std::time::Duration::from_millis(10));
                     continue;

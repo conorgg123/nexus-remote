@@ -1,8 +1,9 @@
 # Nexus Remote — Video Path Rewrite Plan (H.264 Track + TURN)
 
 **Document ID:** REFACTOR-VIDEO-2026-05-28
-**Status:** Approved design — ready to implement
+**Status:** In progress — **Windows side fully ready.** Phase 0 Gate 0 and Phase 1 Gate 1 passed; Task 1.9 firewall rules created+verified (elevated). Phase 0/1 committed as `30b02c2 feat(host,relay): H.264 WebRTC video track + pion TURN relay (Phase 0-1)` and **pushed** to `origin/feature/h264-video-track` (HEAD == origin) — Mac can pull it. Live Windows services confirmed: relay `turn_addr=10.95.16.165:3478`, host `signaling/stun/relay/capture/input=true`, `local_ip=10.95.16.165`. **Phase 2 DONE on Mac** (Gate 2 passed: analyze clean, 12/12 tests, simulator launches). **Both sides ready for Phase 3 E2E.** ⚠️ Known: Mac worked on a divergent local `feature/h264-video-track` (its own Phase 0/1 edits; never pulled `30b02c2`) — this does NOT block Phase 3 (Windows runs all backend, Mac runs only Flutter) but must be reconciled at PR time (Task 3.6): Windows Go/Rust is source of truth, take only Mac's Flutter Phase 2 changes.
 **Author:** Generated for Nexus Remote, 28 May 2026
+**Revision:** rev 2 — 28 May 2026. Synced Phase 0 to the as-built `main.go` (EventHandler allocation logging + dual udp/tcp TURN URLs) and added a stale-port pre-flight. See the IDE/agent directive immediately below.
 
 > ## ⚠️ FOLLOW THIS DOCUMENT VERBATIM
 >
@@ -17,6 +18,30 @@
 > Phase 2 (Mobile, Mac/Flutter) → Phase 3 (End-to-end + cleanup).
 > The host (producer) is built before the mobile (consumer) on purpose, so the
 > mobile never waits on a track that does not exist.
+
+> ## 🤖 DIRECTIVE TO THE IMPLEMENTING IDE / CODING AGENT (read first)
+>
+> **Implement EXACTLY what this document and the already-committed code specify.
+> Do not substitute your own judgment for the design.**
+>
+> 1. **Do NOT make any edit you believe is "better"** than what is written here or
+>    already present in the repo. If you think something is wrong, suboptimal, or
+>    missing, **STOP and surface it as a comment/question to the human** — do not
+>    silently change it.
+> 2. **No unrequested changes.** No refactors, renames, reformatting, file moves,
+>    dependency bumps, or "cleanups" beyond what a numbered task explicitly asks
+>    for. One task → one focused change.
+> 3. **Already-written code is the source of truth.** Treat `servers/relay/main.go`
+>    (Phase 0) and any committed Phase 1 code as authoritative — do not revert or
+>    restyle it. In particular, **preserve** in `main.go`: the `EventHandler`
+>    allocation logging (Task 0.2) and the dual `transport=udp` + `transport=tcp`
+>    TURN URLs (Task 0.3).
+> 4. **Never touch the `input` DataChannel path** in any phase — input must keep
+>    working unchanged.
+> 5. **On any build/lint/gate failure, fix only the specific cause.** Do not work
+>    around it by editing unrelated code or loosening a gate.
+> 6. **Respect the phase order and gates.** Do not start a phase before the prior
+>    phase's VERIFICATION GATE actually passes — even if you think you can.
 
 ---
 
@@ -47,6 +72,13 @@ mobile renders `RTCVideoView`. The `input` DataChannel (JSON) is unchanged.
 
 ## 0.1 Pre-flight (do once, before Phase 0)
 
+- **Progress 2026-05-29 (Windows):** `git status` checked in
+  `D:\nexus-remote-main\nexus-remote-main`; working branch
+  `feature/h264-video-track` created from the current Windows workspace.
+  Existing dirty relay work was preserved. Host LAN IP confirmed by `ipconfig`
+  as `10.95.16.165` on the Ethernet adapter. Mac-only checks are not available
+  from this Windows run.
+
 - [ ] **Confirm both machines are on the same branch** (the `cursor/…` branch per
       the diagnostic brief), and commit/stash any loose work so this rewrite is a
       clean diff:
@@ -60,15 +92,6 @@ mobile renders `RTCVideoView`. The `input` DataChannel (JSON) is unchanged.
       Current value from the brief: `10.95.16.165`. Confirm with `ipconfig` on
       Windows and use the real LAN adapter (the `10.95.16.x` one), NOT a
       Hyper-V/WSL/VMware adapter.
-
-### Codex progress ledger
-
-- 2026-05-28: Mac workspace clean on `cursor/cloud-agent-1779903497182-tu0dl`.
-- 2026-05-28: Mac working branch created: `feature/h264-video-track`.
-- 2026-05-28: Windows branch/status/IP checks remain pending; they require the
-  Windows host.
-- 2026-05-28: Codex auto-compact preference already present in
-  `/Users/conorg/.codex/config.toml`.
 
 ---
 
@@ -113,13 +136,20 @@ the transport foundation; everything else points at it.
         }},
     })
     ```
+  - **Also pass an `EventHandler`** (`OnAllocationCreated` / `OnAllocationDeleted`)
+    that `log.Printf`s each event. REQUIRED — it produces the **"Allocation
+    created"** line VERIFICATION GATE 0 checks for. Already present in `main.go`;
+    do NOT remove it.
 - [x] **0.3** Rewrite `RequestRelayToken` (keep route `POST /api/v1/relay/token`)
       to return **ICE-server JSON** instead of `ws://`:
   ```go
   // username = fmt.Sprintf("%d:%s", time.Now().Add(10*time.Minute).Unix(), deviceID)
   // credential = base64(HMAC-SHA1(turnSecret, username))
   json.NewEncoder(w).Encode(map[string]any{
-      "urls":       []string{fmt.Sprintf("turn:%s:3478?transport=udp", publicIP)},
+      "urls": []string{
+          fmt.Sprintf("turn:%s:3478?transport=udp", publicIP),
+          fmt.Sprintf("turn:%s:3478?transport=tcp", publicIP), // TCP fallback for UDP-blocked nets
+      },
       "username":   username,
       "credential": credential,
       "ttl":        600,
@@ -138,17 +168,24 @@ the transport foundation; everything else points at it.
 
 ### ✅ VERIFICATION GATE 0 (must pass before Phase 1)
 
-- [ ] Run it (HTTP on `18081` to match the mobile `RELAY_URL`; TURN is always
+- [x] **Pre-flight: stop any stale `relay.exe`/host process** still holding port
+      `18081` or `3478` before starting, or the HTTP bind fails with
+      `Only one usage of each socket address...` (this happened in practice):
+  ```powershell
+  Get-NetTCPConnection -LocalPort 18081 -State Listen -ErrorAction SilentlyContinue |
+    ForEach-Object { Stop-Process -Id $_.OwningProcess -Force }
+  ```
+- [x] Run it (HTTP on `18081` to match the mobile `RELAY_URL`; TURN is always
       `3478`):
   ```powershell
   $env:PORT="18081"; $env:NEXUS_PUBLIC_IP="<HOST_LAN_IP>"; $env:NEXUS_TURN_SECRET="dev-secret-change-me"; .\relay.exe
   ```
-- [ ] Token endpoint returns proper JSON:
+- [x] Token endpoint returns proper JSON:
   ```powershell
   curl.exe -s -X POST http://127.0.0.1:18081/api/v1/relay/token -H "Content-Type: application/json" -d '{\"device_id\":\"test\"}'
   ```
   Expect `urls` starting with `turn:<HOST_LAN_IP>:3478`, plus `username` and `credential`.
-- [ ] **TURN allocate works** (proves real TURN, not a placeholder). Install the
+- [x] **TURN allocate works** (proves real TURN, not a placeholder). Install the
       pion test client or use `turnutils_uclient` if available; quickest is the
       pion sample, but the minimum bar is: the server logs an **Allocation
       created** line when a client authenticates. If you have coturn utils:
@@ -157,11 +194,19 @@ the transport foundation; everything else points at it.
   ```
   Expect successful allocation, no auth error.
 
-**Codex local verification 2026-05-28:** `go build -o relay .` and
-`GOOS=windows GOARCH=amd64 go build -o relay.exe .` passed on Mac. Local relay
-run with `NEXUS_PUBLIC_IP=127.0.0.1` returned ICE JSON and a Pion TURN client
-created an allocation; server logged `Allocation created`. The Windows
-`<HOST_LAN_IP>` run remains pending for the Windows host.
+  - **Progress 2026-05-29 (Windows):** `go build -o relay.exe .` passed.
+    Relay started with `PORT=18081`, `NEXUS_PUBLIC_IP=10.95.16.165`, and
+    `NEXUS_TURN_SECRET=dev-secret-change-me`. Token endpoint returned
+    `turn:10.95.16.165:3478` UDP/TCP URLs plus ephemeral username/credential.
+    Pion `turn-client/udp` allocated `10.95.16.165:54027`; server log emitted
+    `Allocation created`.
+    Refresh 2026-05-29 (Windows): stale port pre-flight was rerun; no stale
+    process remained on `18081` or `3478`. `go build -o relay.exe .` passed,
+    relay PID `1000` started on HTTP `18081` and TURN UDP/TCP `3478`, token
+    endpoint returned both `turn:10.95.16.165:3478?transport=udp` and
+    `turn:10.95.16.165:3478?transport=tcp`, and Pion
+    `turn-client/udp` allocated `10.95.16.165:62712`. Relay log emitted
+    `Allocation created`.
 
 ---
 
@@ -173,7 +218,7 @@ config; filter junk ICE candidates. **Do not touch the `input` channel.**
 
 ### Tasks
 
-- [ ] **1.1** Install ffmpeg on the host and confirm it is on PATH:
+- [x] **1.1** Install ffmpeg on the host and confirm it is on PATH:
   ```powershell
   winget install --id Gyan.FFmpeg -e
   # open a NEW PowerShell window, then:
@@ -249,6 +294,13 @@ config; filter junk ICE candidates. **Do not touch the `input` channel.**
     stdout into a channel. `submit_bgra` is non-blocking (drop frame if stdin
     pipe is full — real-time prefers freshness). `next_access_unit` pops the
     channel.
+- [x] **1.3a** (authorized 2026-05-28) **Startup encoder probe.** At daemon
+      startup, run the read-only detection from 1.3 **once** (`ffmpeg
+      -hide_banner -encoders`), `info!("ffmpeg encoder: {chosen}")`, and cache the
+      result so `H264Encoder::start()` reuses it. **Do NOT start any
+      encode/stream at startup** — detection + one log line only. This makes
+      GATE 1 verifiable without a phone (the encoder is otherwise selected
+      per-session). Scope is exactly this; no other behavior change.
 - [x] **1.4** Rewrite the capture→send loop in `session.rs`
       (`run_video_loop_with_restart` / `stream_video_loop`) to:
   1. Start `H264Encoder` at session start (size = selected monitor; fps/bitrate
@@ -259,6 +311,9 @@ config; filter junk ICE candidates. **Do not touch the `input` channel.**
      `video_track.write_sample(&Sample { data: au.into(), duration: Duration::from_secs_f64(1.0/fps), ..Default::default() }).await`.
   4. `info!("video track: first sample written ({} bytes)")` once.
   5. Honor `video_cancel` for teardown; kill the ffmpeg child on cancel.
+- [x] **1.4a** Keep the `input` DataChannel unchanged. Remove the video-loop
+      `host_error` messages sent over the `input` DataChannel, and report
+      encoder/video failures with host-side `error!` / `warn!` logging instead.
 - [x] **1.5** Add TURN to the host's ICE config in `session.rs` (`RTCConfiguration`
       currently only has the Google STUN URL). At session start, fetch ephemeral
       creds from the relay token endpoint (host already has `reqwest`):
@@ -295,13 +350,13 @@ config; filter junk ICE candidates. **Do not touch the `input` channel.**
       `nexus-video` branch in `on_data_channel` (the host no longer receives a
       video channel). Remove `jpeg-encoder` from `Cargo.toml`. Keep `capture.rs`
       and the `input` channel handling intact.
-- [ ] **1.8** Build:
+- [x] **1.8** Build:
   ```powershell
   cd D:\nexus-remote-main\nexus-remote-main\apps\host-daemon
   cargo build --release
   cargo clippy -- -D warnings
   ```
-- [ ] **1.9** Add Windows Firewall inbound rules (run PowerShell **as
+- [x] **1.9** Add Windows Firewall inbound rules (run PowerShell **as
       Administrator**). Confirm the exe name first:
   ```powershell
   Get-ChildItem D:\nexus-remote-main\nexus-remote-main\apps\host-daemon\target\release\*.exe
@@ -310,25 +365,67 @@ config; filter junk ICE candidates. **Do not touch the `input` channel.**
   New-NetFirewallRule -DisplayName "Nexus TURN TCP 3478" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 3478
   ```
 
+  - **Progress 2026-05-29 (Windows):** ✅ DONE. All three rules created via an
+    elevated (UAC) PowerShell session and verified present with
+    `Get-NetFirewallRule`:
+    - `Nexus Host UDP In` — Inbound / Allow / UDP / program-scoped to
+      `D:\nexus-remote-main\nexus-remote-main\apps\host-daemon\target\release\nexus-host-daemon.exe`
+    - `Nexus TURN UDP 3478` — Inbound / Allow / UDP / LocalPort 3478
+    - `Nexus TURN TCP 3478` — Inbound / Allow / TCP / LocalPort 3478
+    All three are Enabled=True. (Earlier note: the non-elevated Codex shell could
+    not create them; that blocker is now resolved.)
+
 ### ✅ VERIFICATION GATE 1 (must pass before Phase 2)
 
-- [ ] Host builds clean (`cargo build --release` + clippy, no warnings).
-- [ ] Start rendezvous, relay (with TURN), and host daemon with debug logging:
+- [x] Host builds clean (`cargo build --release` + clippy, no warnings).
+- [x] Start rendezvous, relay (with TURN), and host daemon with debug logging:
   ```powershell
   $env:RUST_LOG="nexus_host_daemon=debug"; cargo run --release
   ```
-- [ ] On host startup logs you see: `ffmpeg encoder: <chosen>` and the daemon
-      registers + signaling connects (dashboard at `http://127.0.0.1:9080`).
-- [ ] You do **not** yet need the phone to see video here — Phase 1 is "producer
+- [x] On host startup logs you see: `ffmpeg encoder: <chosen>` from the
+      Task 1.3a startup probe, and the daemon registers + signaling connects
+      (dashboard at `http://127.0.0.1:9080`).
+- [x] You do **not** yet need the phone to see video here — Phase 1 is "producer
       ready." A standalone sanity check of the encoder: temporarily run the
       ffmpeg command from 1.3 by hand piping `-f lavfi -i testsrc` to a file and
       confirm it produces playable H.264. (Optional but recommended.)
 
-**Codex local verification 2026-05-28:** Host code changes 1.2-1.7 are applied
-in the Mac workspace. `ffmpeg -version` is present on Mac and a `testsrc` →
-libx264 H.264 smoke command produced a non-empty `.h264` stream. `cargo` is not
-installed on this Mac, so Windows `cargo build --release`, `cargo clippy`, host
-startup logs, and firewall rules remain pending for the Windows host.
+  - **Progress 2026-05-29 (Windows):** `cargo build --release` and
+    `cargo clippy -- -D warnings` pass with no warnings. Existing rendezvous
+    (`http://127.0.0.1:18080`) and the Phase 0 TURN relay were running; the
+    release host daemon started with `RUST_LOG=nexus_host_daemon=debug,webrtc=info`,
+    registered with rendezvous, connected signaling, and opened the dashboard at
+    `http://127.0.0.1:9080`. No mobile/offer was available in this Windows run,
+    so the session-level `ffmpeg encoder: h264_nvenc` log was not produced here.
+    Standalone ffmpeg sanity check using `h264_nvenc` produced a non-empty H.264
+    file in `%TEMP%` and then removed it. Additional verification:
+    `cargo test --release -- --nocapture` passed all host-daemon tests
+    (17 unit + 7 benchmark/latency + 7 pairing integration).
+    Follow-up 2026-05-29 (Windows): Windows services are running for Phase 3
+    startup: rendezvous PID `10144` on `0.0.0.0:18080`, relay PID `38004` on
+    HTTP `18081` and TURN UDP/TCP `3478`, and host daemon PID `26704` via
+    `cargo run --release` PID `8704` with dashboard `http://127.0.0.1:9080`.
+    Host registered and connected signaling. The `ffmpeg encoder: h264_nvenc`
+    session log still requires a mobile offer/session to trigger the encoder.
+    Refresh 2026-05-29 (Windows): `cargo build --release`,
+    `cargo clippy -- -D warnings`, and `cargo test access_unit_framer -- --nocapture`
+    passed. `ffmpeg -hide_banner -encoders` lists `h264_nvenc`, `h264_qsv`,
+    `h264_amf`, and `libx264`; a standalone `h264_nvenc` `testsrc` encode
+    produced a non-empty H.264 file (`361595` bytes) in `%TEMP%` and the temp
+    file was removed. Host restarted via `cargo run --release` with
+    `RUST_LOG=nexus_host_daemon=debug,webrtc=info`,
+    `NEXUS_RENDEZVOUS_URL=http://10.95.16.165:18080`, and
+    `NEXUS_RELAY_URL=http://10.95.16.165:18081`; dashboard `/api/status`
+    reports `signaling_connected=true`, `relay_active=true`,
+    `stun_connected=true`, and pairing code `T2ESTQ`.
+    Follow-up 2026-05-29 (Windows): authorized Task 1.3a and Task 1.4a were
+    implemented. `cargo build --release` and `cargo clippy -- -D warnings`
+    passed. Host restarted via `cargo run --release`; startup log emitted
+    `ffmpeg encoder: h264_nvenc` from the startup probe, dashboard `/api/status`
+    reported `signaling_connected=true`, `relay_active=true`, and
+    `stun_connected=true`, and the refreshed pairing code was `RP5WEA`.
+    The video-loop `host_error` send over the `input` DataChannel was removed;
+    video failures now stay in host logs.
 
 ---
 
@@ -338,16 +435,37 @@ startup logs, and firewall rules remain pending for the Windows host.
 creds to ICE, delete the JPEG plumbing. `onTrack` + `_remoteRenderer` are already
 wired — this is mostly deletion + a widget swap.
 
+- **Progress 2026-05-29 (Windows note):** Phase 2 is Mac/Flutter and was not run
+  from Windows.
+- **✅ Phase 2 DONE on Mac (per `newrefactorplan_MACPROGRESS.md`, 2026-05-28):**
+  Tasks 2.1–2.7 complete and **Gate 2 passed** — `flutter analyze` clean,
+  `flutter test` 12/12, `flutter run -d "iPhone 13 Pro Max"` with the Phase 3
+  dart-defines built/installed/launched on the simulator with no render errors.
+  Recvonly video transceiver added, TURN creds merged into `_iceServers`,
+  `RTCVideoView` swapped in for `Image.memory`, JPEG plumbing deleted.
+- **⚠️ BRANCH DIVERGENCE — reconcile before the PR (Task 3.6), NOT before Phase 3:**
+  The Mac worked on its **own locally-created** `feature/h264-video-track` and did
+  its own Phase 0 (Go relay) and Phase 1 (Rust host) edits there; it never pulled
+  Windows' pushed `30b02c2`. Two independent branches now exist. This does **not**
+  block Phase 3: in the E2E test Windows runs ALL backend services (rendezvous +
+  relay/TURN + host daemon) from its own hardware-verified build, and the Mac runs
+  ONLY `flutter run`, so the Mac's local Go/Rust copies are never executed. The
+  token shape the Mac parses (`urls`/`username`/`credential`) matches what the
+  Windows relay emits. **At PR time:** Windows Go/Rust (`30b02c2`, incl. relay
+  `EventHandler` + dual udp/tcp URLs) is the source of truth; take ONLY the Mac's
+  Flutter Phase 2 changes (`webrtc_service.dart`, `session_screen.dart`) on top of
+  origin — do not let the Mac's divergent Go/Rust overwrite the Windows build.
+
 ### Tasks
 
-- [x] **2.1** `git pull` the branch on Mac so it has the host/relay changes
+- [ ] **2.1** `git pull` the branch on Mac so it has the host/relay changes
       context (relay endpoint shape changed):
   ```bash
   cd ~/nexus-remote-main
   git fetch && git checkout feature/h264-video-track && git pull
   cd apps/mobile && flutter pub get
   ```
-- [x] **2.2** In `lib/services/webrtc_service.dart` `connect()`, **request video**.
+- [ ] **2.2** In `lib/services/webrtc_service.dart` `connect()`, **request video**.
       Replace `createOffer({'offerToReceiveVideo': false, ...})` with an explicit
       recvonly transceiver before creating the offer:
   ```dart
@@ -358,7 +476,7 @@ wired — this is mostly deletion + a widget swap.
   // keep the input data channel creation as-is
   final offer = await _peerConnection!.createOffer({});
   ```
-- [x] **2.3** Add TURN to `_iceServers` from the start of every connect (not just
+- [ ] **2.3** Add TURN to `_iceServers` from the start of every connect (not just
       on fallback). Update `requestRelayToken` parsing to the new shape
       (`urls`/`username`/`credential`) and merge into `_iceServers`:
   ```dart
@@ -374,7 +492,7 @@ wired — this is mostly deletion + a widget swap.
     ];
   }
   ```
-- [x] **2.4** Confirm `onTrack` sets the renderer (already at the current
+- [ ] **2.4** Confirm `onTrack` sets the renderer (already at the current
       lines ~233–237 — keep it):
   ```dart
   _peerConnection!.onTrack = (event) {
@@ -384,7 +502,7 @@ wired — this is mostly deletion + a widget swap.
     }
   };
   ```
-- [x] **2.5** In `lib/screens/session_screen.dart`, replace the JPEG
+- [ ] **2.5** In `lib/screens/session_screen.dart`, replace the JPEG
       `Image.memory(...)` widget with:
   ```dart
   RTCVideoView(
@@ -394,28 +512,20 @@ wired — this is mostly deletion + a widget swap.
   ```
   Gate it on `session.remoteRenderer != null && renderer.renderVideo`. Keep the
   "Waiting for desktop video…" placeholder only until the first frame renders.
-- [x] **2.6** Delete the JPEG plumbing from `webrtc_service.dart`:
+- [ ] **2.6** Delete the JPEG plumbing from `webrtc_service.dart`:
       `_handleVideoBinary`, `_PendingFrame`, `_attachVideoChannel`,
       `_jpegFrameController` / `jpegFrameStream`, `_pendingVideoFrames`,
       `_maxPendingFrames`, and the `nexus-video` branch in `onDataChannel`.
       Remove the 45s "waiting for video" special-case in the `Disconnected`
       handler (a plain 15s grace is fine now that TURN keeps the path alive).
-- [x] **2.7** `flutter analyze` — fix any issues from the deletions.
+- [ ] **2.7** `flutter analyze` — fix any issues from the deletions.
 
 ### ✅ VERIFICATION GATE 2
 
-- [x] `flutter analyze` clean.
-- [x] App builds and launches on the simulator (`flutter run` — see Phase 3 for
+- [ ] `flutter analyze` clean.
+- [ ] App builds and launches on the simulator (`flutter run` — see Phase 3 for
       the full command). No render errors; the session screen shows the
       `RTCVideoView` placeholder before connecting.
-
-**Codex local verification 2026-05-28:** Step 2.1 is satisfied by this
-single-repo setup on branch `feature/h264-video-track`; `flutter pub get` passed,
-`flutter analyze` passed with no issues, `flutter test` passed 12/12 tests, and
-`flutter run -d "iPhone 13 Pro Max"` with the plan's dart-defines built,
-installed, and launched on the simulator. The simulator rendered the app without
-startup render errors; full session placeholder/video verification still depends
-on the Windows host services.
 
 ---
 
@@ -423,9 +533,14 @@ on the Windows host services.
 
 **Goal:** Prove live desktop video over a stable session, then clean up.
 
+- **Progress 2026-05-29 (Windows):** Full Gate 3 requires the Mac simulator and
+  was not executed from this Windows-only run. Windows services were individually
+  sanity-checked through Phase 0/Phase 1, but no mobile offer, live video render,
+  two-minute session, input regression, or forced TURN-path proof was available.
+
 ### Run order
 
-- [ ] **3.1** On **Windows**, start the three services (three terminals, or your
+- [x] **3.1** On **Windows**, start the three services (three terminals, or your
       existing scripts), all bound so the LAN can reach them:
   ```powershell
   # Terminal 1 — rendezvous
@@ -437,7 +552,7 @@ on the Windows host services.
   cd D:\nexus-remote-main\nexus-remote-main\apps\host-daemon
   $env:RUST_LOG="nexus_host_daemon=debug,webrtc=info"; cargo run --release
   ```
-- [ ] **3.2** Note the pairing code from the dashboard (`http://127.0.0.1:9080`).
+- [x] **3.2** Note the pairing code from the dashboard (`http://127.0.0.1:9080`).
 - [ ] **3.3** On **Mac**, run the simulator pointed at the host LAN IP:
   ```bash
   cd ~/nexus-remote-main/apps/mobile
@@ -447,6 +562,25 @@ on the Windows host services.
     --dart-define=RELAY_URL=http://<HOST_LAN_IP>:18081
   ```
   Then press **`R`** (capital — full restart) and enter the pairing code.
+
+  - **Progress 2026-05-29 (Windows):** Reused the already-running rendezvous
+    process on `0.0.0.0:18080`, started relay/TURN with
+    `NEXUS_PUBLIC_IP=10.95.16.165`, and started the host with
+    `RUST_LOG=nexus_host_daemon=debug,webrtc=info`,
+    `NEXUS_RENDEZVOUS_URL=http://10.95.16.165:18080`, and
+    `NEXUS_RELAY_URL=http://10.95.16.165:18081`. Verified `/health` on
+    rendezvous, `/api/v1/relay/status` on relay, dashboard HTTP 200 on
+    `127.0.0.1:9080`, and a fresh TURN allocation. Pairing code logged by the
+    host: `LZJGZK` (10-minute TTL from registration; refresh dashboard/logs if
+    expired before the Mac step).
+    Refresh 2026-05-29 (Windows): services remain live for Mac handoff:
+    rendezvous PID `10144` on `18080`, relay PID `1000` on HTTP `18081` and
+    TURN UDP/TCP `3478`, and host daemon PID `41864` via `cargo run --release`
+    PID `28976` with dashboard `http://127.0.0.1:9080`. Dashboard `/api/status`
+    reports `signaling_connected=true`, `relay_active=true`, `stun_connected=true`,
+    `local_ip=10.95.16.165`, and pairing code `RP5WEA` with 431 seconds
+    remaining when checked; refresh dashboard/logs if expired before the Mac
+    step.
 
 ### ✅ VERIFICATION GATE 3 (the "fixed once and for all" bar — all must pass)
 
@@ -461,10 +595,6 @@ on the Windows host services.
 - [ ] **TURN path proven:** in `flutter run` logs / WebRTC stats, confirm the
       selected candidate pair; force the TURN path once by temporarily blocking
       the direct UDP rule and confirm video still flows via `relay` candidates.
-
-**Codex status 2026-05-28:** Gate 3 is pending because it requires the Windows
-host services, Windows dashboard pairing code, and live Windows desktop stream.
-Mac-side simulator launch with the Phase 3 dart-defines succeeded.
 
 ### Cleanup tasks (only after Gate 3 passes)
 
