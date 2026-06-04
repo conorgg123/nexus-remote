@@ -78,6 +78,11 @@ windows = { version = "0.52", features = [
 ]}
 winreg = "0.52"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+core-graphics = { version = "0.23", features = ["highsierra"] }
+core-foundation = "0.9"
+enigo = "0.2"
+
 [dev-dependencies]
 # Testing
 tokio-test = "0.4"

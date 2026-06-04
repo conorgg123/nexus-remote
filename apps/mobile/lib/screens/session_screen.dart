@@ -52,9 +52,11 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
   StreamSubscription<String>? _clipboardSub;
   StreamSubscription<String>? _hostErrorSub;
   StreamSubscription<String>? _debugLogSub;
+  StreamSubscription<SessionDiagnostics>? _diagnosticsSub;
   String? _hostError;
   bool _showDebugLog = false;
   final List<String> _debugLines = [];
+  SessionDiagnostics _diagnostics = const SessionDiagnostics();
   VoidCallback? _rendererListener;
 
   @override
@@ -81,6 +83,7 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
 
     final session = ref.read(webRTCSessionProvider(widget.deviceId));
     _session = session;
+    _diagnostics = session.diagnostics;
 
     _monitorsSub = session.monitorsStream.listen((monitors) {
       if (mounted) setState(() => _monitors = monitors);
@@ -107,6 +110,10 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
           _debugLines.add(line);
           if (_debugLines.length > 80) _debugLines.removeAt(0);
         });
+      });
+      _diagnosticsSub = session.diagnosticsStream.listen((diagnostics) {
+        if (!mounted) return;
+        setState(() => _diagnostics = diagnostics);
       });
     }
 
@@ -138,6 +145,7 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
     _clipboardSub?.cancel();
     _hostErrorSub?.cancel();
     _debugLogSub?.cancel();
+    _diagnosticsSub?.cancel();
     final renderer = _session?.remoteRenderer;
     final rendererListener = _rendererListener;
     if (renderer != null && rendererListener != null) {
@@ -340,6 +348,11 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
             ),
           ),
         ),
+        if (kDebugMode && _showDebugLog)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+            child: _buildDebugLogPanelContent(maxHeight: 170),
+          ),
         SessionToolbar(
           keyboardVisible: _showKeyboard,
           trackpadActive: settings.trackpadMode,
@@ -509,13 +522,6 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
           error: (e, _) => _buildErrorOverlay(e.toString()),
         ),
         if (waitingForVideo) _buildWaitingForVideoOverlay(),
-        if (kDebugMode && _showDebugLog)
-          Positioned(
-            left: 6,
-            right: 6,
-            bottom: 6,
-            child: _buildDebugLogPanelContent(maxHeight: 120),
-          ),
       ],
     );
   }
@@ -531,15 +537,33 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
-                'Session log (debug)',
-                style: TextStyle(
-                  color: Color(0xFFBB86FC),
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                ),
+              Row(
+                children: [
+                  const Expanded(
+                    child: Text(
+                      'Live diagnostics',
+                      style: TextStyle(
+                        color: Color(0xFFBB86FC),
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  Text(
+                    _diagnostics.sessionState.name,
+                    style: TextStyle(
+                      color: _diagnostics.sessionState == SessionState.connected
+                          ? NexusTheme.success
+                          : NexusTheme.warning,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ],
               ),
               const SizedBox(height: 6),
+              _buildDiagnosticsSummary(),
+              const SizedBox(height: 8),
               Expanded(
                 child: SingleChildScrollView(
                   reverse: true,
@@ -557,6 +581,44 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
                 ),
               ),
             ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDiagnosticsSummary() {
+    final d = _diagnostics;
+    final rows = [
+      'pc=${d.peerConnectionState} ice=${d.iceConnectionState} dc=${d.dataChannelState}',
+      'track=${d.remoteTrackAttached ? 'yes' : 'no'} render=${d.renderVideo ? 'yes' : 'no'} renderer=${d.rendererWidth}x${d.rendererHeight}',
+      'rtp=${d.inboundBytes}B frames=${d.framesDecoded}/${d.framesReceived} key=${d.keyFramesDecoded} lost=${d.packetsLost}',
+      if (d.hostSamplesSent > 0)
+        'host=${d.hostSamplesSent} samples ${d.hostBytesSent}B last=${d.hostLastSampleBytes}B',
+      if (d.hostSamplesSent > 0)
+        'host_rtp=${d.hostRtpPacketsSent} packets ${d.hostRtpBytesSent}B',
+      if (d.capturedFrameBytes > 0)
+        'capture=${d.capturedFrameBytes}B mean=${d.capturedFrameMean}',
+      if (d.capturedFrameError.isNotEmpty)
+        'capture_error=${d.capturedFrameError}',
+      if (d.hostError.isNotEmpty) 'host_error=${d.hostError}',
+    ];
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: NexusTheme.surface.withValues(alpha: 0.62),
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: NexusTheme.border.withValues(alpha: 0.7)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(6),
+        child: SelectableText(
+          rows.join('\n'),
+          style: const TextStyle(
+            color: Color(0xFFE0E7FF),
+            fontSize: 10,
+            fontFamily: 'Menlo',
+            height: 1.35,
           ),
         ),
       ),
@@ -729,7 +791,10 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
                   color: NexusTheme.primary,
                 ),
                 title: Text(
-                    _showDebugLog ? 'Hide session log' : 'Show session log'),
+                  _showDebugLog
+                      ? 'Hide live diagnostics'
+                      : 'Show live diagnostics',
+                ),
                 onTap: () {
                   Navigator.pop(ctx);
                   setState(() => _showDebugLog = !_showDebugLog);
@@ -758,6 +823,11 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
         renderer,
         objectFit: _getObjectFit(scalingMode),
         mirror: false,
+        filterQuality: FilterQuality.low,
+        placeholderBuilder: (_) => const Center(
+          child: Icon(Icons.desktop_windows_outlined,
+              size: 72, color: Colors.white24),
+        ),
       );
     }
 

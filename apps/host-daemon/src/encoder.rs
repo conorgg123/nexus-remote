@@ -1,6 +1,7 @@
 //! Low-latency H.264 encoder backed by ffmpeg.
 
 use anyhow::{Context, Result};
+use std::env;
 use std::io::{Read, Write};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
@@ -9,6 +10,71 @@ use tracing::{debug, info, warn};
 
 const FRAME_QUEUE: usize = 2;
 const AU_QUEUE: usize = 8;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum VideoCodec {
+    H264,
+    Vp8,
+}
+
+impl VideoCodec {
+    pub fn from_env() -> Self {
+        match env::var("NEXUS_VIDEO_CODEC")
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "vp8" => Self::Vp8,
+            _ => Self::H264,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::H264 => "h264",
+            Self::Vp8 => "vp8",
+        }
+    }
+}
+
+pub enum VideoEncoder {
+    H264(H264Encoder),
+    Vp8(Vp8Encoder),
+}
+
+impl VideoEncoder {
+    pub fn start(
+        codec: VideoCodec,
+        width: u32,
+        height: u32,
+        fps: u32,
+        bitrate_kbps: u32,
+        max_width: u32,
+    ) -> Result<Self> {
+        match codec {
+            VideoCodec::H264 => {
+                H264Encoder::start(width, height, fps, bitrate_kbps, max_width).map(Self::H264)
+            }
+            VideoCodec::Vp8 => {
+                Vp8Encoder::start(width, height, fps, bitrate_kbps, max_width).map(Self::Vp8)
+            }
+        }
+    }
+
+    pub fn submit_bgra(&mut self, bgra: &[u8]) -> Result<()> {
+        match self {
+            Self::H264(encoder) => encoder.submit_bgra(bgra),
+            Self::Vp8(encoder) => encoder.submit_bgra(bgra),
+        }
+    }
+
+    pub fn next_sample(&mut self) -> Option<Vec<u8>> {
+        match self {
+            Self::H264(encoder) => encoder.next_access_unit(),
+            Self::Vp8(encoder) => encoder.next_frame(),
+        }
+    }
+}
 
 pub struct H264Encoder {
     child: Child,
@@ -19,7 +85,11 @@ pub struct H264Encoder {
 }
 
 impl H264Encoder {
-    /// Auto-detect encoder (nvenc->qsv->amf->libx264), spawn ffmpeg.
+    pub fn selected_encoder_name() -> String {
+        choose_encoder()
+    }
+
+    /// Auto-detect encoder, spawn ffmpeg.
     pub fn start(
         width: u32,
         height: u32,
@@ -54,6 +124,28 @@ impl H264Encoder {
         ];
 
         match chosen.as_str() {
+            "h264_videotoolbox" => args.extend([
+                "-c:v".into(),
+                "h264_videotoolbox".into(),
+                "-profile:v".into(),
+                "constrained_baseline".into(),
+                "-level".into(),
+                "4.0".into(),
+                "-realtime".into(),
+                "1".into(),
+                "-b:v".into(),
+                format!("{bitrate_kbps}k"),
+                "-maxrate".into(),
+                format!("{bitrate_kbps}k"),
+                "-bufsize".into(),
+                format!("{bufsize}k"),
+                "-g".into(),
+                fps.to_string(),
+                "-bf".into(),
+                "0".into(),
+                "-allow_sw".into(),
+                "1".into(),
+            ]),
             "h264_nvenc" => args.extend([
                 "-c:v".into(),
                 "h264_nvenc".into(),
@@ -238,6 +330,156 @@ impl H264Encoder {
     }
 }
 
+pub struct Vp8Encoder {
+    child: Child,
+    frame_tx: Option<SyncSender<Vec<u8>>>,
+    frame_rx: Receiver<Vec<u8>>,
+    writer: Option<JoinHandle<()>>,
+    reader: Option<JoinHandle<()>>,
+}
+
+impl Vp8Encoder {
+    pub fn start(
+        width: u32,
+        height: u32,
+        fps: u32,
+        bitrate_kbps: u32,
+        max_width: u32,
+    ) -> Result<Self> {
+        let fps = fps.clamp(1, 120);
+        let bitrate_kbps = bitrate_kbps.max(500);
+        let bufsize = (bitrate_kbps / 2).max(250);
+        let max_width = max_width.clamp(320, 2560);
+
+        let args = vec![
+            "-hide_banner".to_string(),
+            "-loglevel".to_string(),
+            "warning".to_string(),
+            "-f".to_string(),
+            "rawvideo".to_string(),
+            "-pixel_format".to_string(),
+            "bgra".to_string(),
+            "-video_size".to_string(),
+            format!("{width}x{height}"),
+            "-framerate".to_string(),
+            fps.to_string(),
+            "-i".to_string(),
+            "-".to_string(),
+            "-vf".to_string(),
+            format!("scale={max_width}:-2:flags=fast_bilinear"),
+            "-c:v".to_string(),
+            "libvpx".to_string(),
+            "-deadline".to_string(),
+            "realtime".to_string(),
+            "-cpu-used".to_string(),
+            "8".to_string(),
+            "-lag-in-frames".to_string(),
+            "0".to_string(),
+            "-auto-alt-ref".to_string(),
+            "0".to_string(),
+            "-error-resilient".to_string(),
+            "1".to_string(),
+            "-g".to_string(),
+            fps.to_string(),
+            "-b:v".to_string(),
+            format!("{bitrate_kbps}k"),
+            "-maxrate".to_string(),
+            format!("{bitrate_kbps}k"),
+            "-bufsize".to_string(),
+            format!("{bufsize}k"),
+            "-f".to_string(),
+            "ivf".to_string(),
+            "-".to_string(),
+        ];
+
+        info!("ffmpeg encoder: libvpx-vp8");
+        let mut child = Command::new("ffmpeg")
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .context("failed to spawn ffmpeg; install ffmpeg and ensure it is on PATH")?;
+
+        let mut stdin = child.stdin.take().context("ffmpeg stdin unavailable")?;
+        let mut stdout = child.stdout.take().context("ffmpeg stdout unavailable")?;
+
+        let (frame_tx, input_rx) = mpsc::sync_channel::<Vec<u8>>(FRAME_QUEUE);
+        let (sample_tx, frame_rx) = mpsc::sync_channel::<Vec<u8>>(AU_QUEUE);
+
+        let writer = thread::spawn(move || {
+            while let Ok(frame) = input_rx.recv() {
+                if let Err(e) = stdin.write_all(&frame) {
+                    warn!("ffmpeg stdin write failed: {e}");
+                    break;
+                }
+            }
+        });
+
+        let reader = thread::spawn(move || {
+            let mut pending = Vec::with_capacity(256 * 1024);
+            let mut ivf_header_read = false;
+            let mut scratch = [0u8; 32 * 1024];
+
+            loop {
+                match stdout.read(&mut scratch) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        pending.extend_from_slice(&scratch[..n]);
+                        drain_ivf_frames(&mut pending, &mut ivf_header_read, &sample_tx);
+                    }
+                    Err(e) => {
+                        warn!("ffmpeg stdout read failed: {e}");
+                        break;
+                    }
+                }
+            }
+        });
+
+        Ok(Self {
+            child,
+            frame_tx: Some(frame_tx),
+            frame_rx,
+            writer: Some(writer),
+            reader: Some(reader),
+        })
+    }
+
+    pub fn submit_bgra(&mut self, bgra: &[u8]) -> Result<()> {
+        let Some(frame_tx) = &self.frame_tx else {
+            anyhow::bail!("ffmpeg input thread disconnected");
+        };
+        match frame_tx.try_send(bgra.to_vec()) {
+            Ok(()) => Ok(()),
+            Err(TrySendError::Full(_)) => {
+                debug!("dropping stale raw frame; ffmpeg input queue is full");
+                Ok(())
+            }
+            Err(TrySendError::Disconnected(_)) => {
+                anyhow::bail!("ffmpeg input thread disconnected")
+            }
+        }
+    }
+
+    pub fn next_frame(&mut self) -> Option<Vec<u8>> {
+        self.frame_rx.try_recv().ok()
+    }
+}
+
+impl Drop for Vp8Encoder {
+    fn drop(&mut self) {
+        let _ = self.frame_tx.take();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        if let Some(writer) = self.writer.take() {
+            let _ = writer.join();
+        }
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+    }
+}
+
 impl Drop for H264Encoder {
     fn drop(&mut self) {
         let _ = self.frame_tx.take();
@@ -264,11 +506,21 @@ fn choose_encoder() -> String {
         })
         .unwrap_or_default();
 
-    ["h264_nvenc", "h264_qsv", "h264_amf", "libx264"]
+    encoder_preferences()
         .iter()
         .find(|name| encoders.contains(**name))
         .unwrap_or(&"libx264")
         .to_string()
+}
+
+#[cfg(target_os = "macos")]
+fn encoder_preferences() -> &'static [&'static str] {
+    &["h264_videotoolbox", "libx264"]
+}
+
+#[cfg(not(target_os = "macos"))]
+fn encoder_preferences() -> &'static [&'static str] {
+    &["h264_nvenc", "h264_qsv", "h264_amf", "libx264"]
 }
 
 fn drain_annex_b(pending: &mut Vec<u8>, current_au: &mut Vec<u8>, au_tx: &SyncSender<Vec<u8>>) {
@@ -315,12 +567,34 @@ fn push_nal(nal: Vec<u8>, current_au: &mut Vec<u8>, au_tx: &SyncSender<Vec<u8>>)
         return;
     };
     let nal_type = nal[header_index] & 0x1f;
-    if nal_type == 9 && !current_au.is_empty() {
+    let starts_new_au = nal_type == 9
+        || ((nal_type == 7 || nal_type == 5) && has_vcl(current_au) && !has_aud(current_au));
+    if starts_new_au && !current_au.is_empty() {
         let completed = std::mem::replace(current_au, nal);
         let _ = au_tx.try_send(completed);
     } else {
         current_au.extend_from_slice(&nal);
     }
+}
+
+fn has_aud(au: &[u8]) -> bool {
+    has_nal_type(au, |nal_type| nal_type == 9)
+}
+
+fn has_vcl(au: &[u8]) -> bool {
+    has_nal_type(au, |nal_type| (1..=5).contains(&nal_type))
+}
+
+fn has_nal_type(au: &[u8], matches: impl Fn(u8) -> bool) -> bool {
+    let mut from = 0;
+    while let Some((index, len)) = find_start_code(au, from) {
+        let header = index + len;
+        if header < au.len() && matches(au[header] & 0x1f) {
+            return true;
+        }
+        from = header.saturating_add(1);
+    }
+    false
 }
 
 fn nal_header_index(nal: &[u8]) -> Option<usize> {
@@ -345,4 +619,34 @@ fn find_start_code(buf: &[u8], from: usize) -> Option<(usize, usize)> {
         i += 1;
     }
     None
+}
+
+fn drain_ivf_frames(
+    pending: &mut Vec<u8>,
+    ivf_header_read: &mut bool,
+    sample_tx: &SyncSender<Vec<u8>>,
+) {
+    if !*ivf_header_read {
+        if pending.len() < 32 {
+            return;
+        }
+        pending.drain(..32);
+        *ivf_header_read = true;
+    }
+
+    loop {
+        if pending.len() < 12 {
+            return;
+        }
+
+        let frame_len =
+            u32::from_le_bytes([pending[0], pending[1], pending[2], pending[3]]) as usize;
+        if pending.len() < 12 + frame_len {
+            return;
+        }
+
+        let frame = pending[12..12 + frame_len].to_vec();
+        pending.drain(..12 + frame_len);
+        let _ = sample_tx.try_send(frame);
+    }
 }

@@ -4,6 +4,7 @@ use anyhow::{Context, Result};
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
+use std::io::Write;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -13,11 +14,12 @@ use tracing::{debug, error, info, warn};
 use url::Url;
 
 use webrtc::api::interceptor_registry::register_default_interceptors;
-use webrtc::api::media_engine::{MediaEngine, MIME_TYPE_H264};
+use webrtc::api::media_engine::{MediaEngine, MIME_TYPE_H264, MIME_TYPE_VP8};
 use webrtc::api::setting_engine::SettingEngine;
 use webrtc::api::APIBuilder;
 use webrtc::data_channel::data_channel_message::DataChannelMessage;
 use webrtc::ice_transport::ice_candidate::{RTCIceCandidate, RTCIceCandidateInit};
+use webrtc::ice_transport::ice_credential_type::RTCIceCredentialType;
 use webrtc::ice_transport::ice_server::RTCIceServer;
 use webrtc::interceptor::registry::Registry;
 use webrtc::media::Sample;
@@ -26,13 +28,14 @@ use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState;
 use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
 use webrtc::peer_connection::RTCPeerConnection;
 use webrtc::rtp_transceiver::rtp_codec::RTCRtpCodecCapability;
+use webrtc::stats::StatsReportType;
 use webrtc::track::track_local::track_local_static_sample::TrackLocalStaticSample;
 use webrtc::track::track_local::TrackLocal;
 
 use crate::capture::{CaptureConfig, ScreenCapturer};
 use crate::config::Config;
 use crate::dashboard::DashboardState;
-use crate::encoder::H264Encoder;
+use crate::encoder::{VideoCodec, VideoEncoder};
 use crate::input::InputHandler;
 use crate::security::SecurityContext;
 use crate::session_control::SessionControl;
@@ -123,7 +126,7 @@ pub async fn run_session_loop(
                     if let Some(prev) = guard.take() {
                         let peer = prev.peer_id.clone();
                         prev.video_cancel.store(true, Ordering::SeqCst);
-                        prev.pc.close().await;
+                        let _ = prev.pc.close().await;
                         // Give the old video thread a moment to drop DXGI before
                         // the replacement session opens a new duplication handle.
                         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
@@ -166,6 +169,7 @@ pub async fn run_session_loop(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn start_session(
     offer_payload: &serde_json::Value,
     peer_id: &str,
@@ -208,22 +212,8 @@ async fn start_session(
         Some(std::time::Duration::from_secs(35)),
         Some(std::time::Duration::from_secs(1)),
     );
-    setting_engine.set_interface_filter(Box::new(|name: &str| {
-        let n = name.to_lowercase();
-        !(n.contains("vethernet")
-            || n.contains("vmware")
-            || n.contains("virtualbox")
-            || n.contains("wsl")
-            || n.contains("loopback")
-            || n.contains("bluetooth")
-            || n.contains("hyper-v")
-            || n.contains("tailscale")
-            || n.contains("zerotier"))
-    }));
-    setting_engine.set_ip_filter(Box::new(|ip: IpAddr| match ip {
-        IpAddr::V4(v4) => !(v4.is_link_local() || v4.is_loopback() || v4.octets()[0] == 172),
-        IpAddr::V6(_) => false,
-    }));
+    setting_engine.set_interface_filter(Box::new(allowed_ice_interface));
+    setting_engine.set_ip_filter(Box::new(allowed_ice_ip));
 
     let api = APIBuilder::new()
         .with_media_engine(media_engine)
@@ -337,16 +327,22 @@ async fn start_session(
         })
     }));
 
-    pc.set_remote_description(offer).await?;
+    let video_codec = VideoCodec::from_env();
+    info!("WebRTC video codec: {}", video_codec.label());
+    let (mime_type, fmtp_line) = match video_codec {
+        VideoCodec::H264 => (
+            MIME_TYPE_H264.to_owned(),
+            "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42c01f".to_owned(),
+        ),
+        VideoCodec::Vp8 => (MIME_TYPE_VP8.to_owned(), String::new()),
+    };
 
     let video_track = Arc::new(TrackLocalStaticSample::new(
         RTCRtpCodecCapability {
-            mime_type: MIME_TYPE_H264.to_owned(),
+            mime_type,
             clock_rate: 90_000,
             channels: 0,
-            sdp_fmtp_line:
-                "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e028"
-                    .to_owned(),
+            sdp_fmtp_line: fmtp_line,
             ..Default::default()
         },
         "video".to_owned(),
@@ -361,14 +357,8 @@ async fn start_session(
         let mut buf = vec![0u8; 1500];
         while let Ok((_n, _)) = rtp_sender.read(&mut buf).await {}
     });
-    start_video_stream(
-        session_control.clone(),
-        video_track,
-        pc.clone(),
-        tokio::runtime::Handle::current(),
-        input.clone(),
-        video_cancel.clone(),
-    );
+
+    pc.set_remote_description(offer).await?;
 
     let answer = pc.create_answer(None).await?;
     pc.set_local_description(answer.clone()).await?;
@@ -385,6 +375,15 @@ async fn start_session(
         let mut w = write.lock().await;
         w.send(Message::Text(serde_json::to_string(&out)?)).await?;
     }
+    start_video_stream(
+        session_control.clone(),
+        video_track,
+        pc.clone(),
+        tokio::runtime::Handle::current(),
+        input.clone(),
+        video_cancel.clone(),
+        video_codec,
+    );
 
     if let Some(dash) = &dashboard {
         dash.write().await.record_session_start(peer_id);
@@ -422,6 +421,7 @@ fn start_video_stream(
     runtime: tokio::runtime::Handle,
     input: Arc<Mutex<InputHandler>>,
     video_cancel: Arc<AtomicBool>,
+    video_codec: VideoCodec,
 ) {
     info!("Video track negotiated — starting capture stream");
     std::thread::spawn(move || {
@@ -432,6 +432,7 @@ fn start_video_stream(
             runtime,
             input,
             video_cancel,
+            video_codec,
         );
     });
 }
@@ -447,6 +448,7 @@ fn run_video_loop_with_restart(
     runtime: tokio::runtime::Handle,
     input: Arc<Mutex<InputHandler>>,
     video_cancel: Arc<AtomicBool>,
+    video_codec: VideoCodec,
 ) {
     let mut attempt: u32 = 0;
     loop {
@@ -460,7 +462,9 @@ fn run_video_loop_with_restart(
             video_track.clone(),
             pc.clone(),
             runtime.clone(),
+            input.clone(),
             video_cancel.clone(),
+            video_codec,
         ) {
             Ok(_) => {
                 debug!("Video loop ended cleanly (peer closed)");
@@ -516,12 +520,155 @@ fn push_error_to_input(
     });
 }
 
+fn push_debug_to_input(
+    runtime: &tokio::runtime::Handle,
+    input: &Arc<Mutex<InputHandler>>,
+    message: &str,
+) {
+    let payload = serde_json::json!({
+        "type": "host_debug",
+        "message": message,
+    })
+    .to_string();
+    let input = input.clone();
+    runtime.spawn(async move {
+        let guard = input.lock().await;
+        if let Some(dc) = guard.input_dc() {
+            let _ = dc.send_text(payload).await;
+        }
+    });
+}
+
+fn push_video_stats_to_input(
+    runtime: &tokio::runtime::Handle,
+    input: &Arc<Mutex<InputHandler>>,
+    samples_sent: u64,
+    bytes_sent: u64,
+    last_sample_bytes: usize,
+    rtp_packets_sent: u64,
+    rtp_bytes_sent: u64,
+) {
+    let payload = serde_json::json!({
+        "type": "host_video_stats",
+        "samples_sent": samples_sent,
+        "bytes_sent": bytes_sent,
+        "last_sample_bytes": last_sample_bytes,
+        "rtp_packets_sent": rtp_packets_sent,
+        "rtp_bytes_sent": rtp_bytes_sent,
+    })
+    .to_string();
+    let input = input.clone();
+    runtime.spawn(async move {
+        let guard = input.lock().await;
+        if let Some(dc) = guard.input_dc() {
+            let _ = dc.send_text(payload).await;
+        }
+    });
+}
+
+struct VideoSampleStats {
+    sent_first: bool,
+    samples_sent: u64,
+    bytes_sent: u64,
+    last_report_at: std::time::Instant,
+}
+
+impl VideoSampleStats {
+    fn new() -> Self {
+        Self {
+            sent_first: false,
+            samples_sent: 0,
+            bytes_sent: 0,
+            last_report_at: std::time::Instant::now(),
+        }
+    }
+}
+
+fn record_video_sample_written(
+    runtime: &tokio::runtime::Handle,
+    input: &Arc<Mutex<InputHandler>>,
+    pc: &Arc<RTCPeerConnection>,
+    stats: &mut VideoSampleStats,
+    len: usize,
+) {
+    stats.samples_sent += 1;
+    stats.bytes_sent += len as u64;
+
+    if !stats.sent_first {
+        stats.sent_first = true;
+        info!("video track: first sample written ({len} bytes)");
+        push_debug_to_input(
+            runtime,
+            input,
+            &format!("video track: first sample written ({len} bytes)"),
+        );
+    }
+
+    if stats.samples_sent == 1
+        || stats.last_report_at.elapsed() >= std::time::Duration::from_secs(2)
+    {
+        let (rtp_packets_sent, rtp_bytes_sent) = host_outbound_video_stats(runtime, pc);
+        debug!(
+            "video track stats: sent {} samples ({} bytes), last {} bytes, outbound RTP {} packets ({} bytes)",
+            stats.samples_sent, stats.bytes_sent, len, rtp_packets_sent, rtp_bytes_sent
+        );
+        push_video_stats_to_input(
+            runtime,
+            input,
+            stats.samples_sent,
+            stats.bytes_sent,
+            len,
+            rtp_packets_sent,
+            rtp_bytes_sent,
+        );
+        stats.last_report_at = std::time::Instant::now();
+    }
+}
+
+fn host_outbound_video_stats(
+    runtime: &tokio::runtime::Handle,
+    pc: &Arc<RTCPeerConnection>,
+) -> (u64, u64) {
+    runtime.block_on(async {
+        let report = pc.get_stats().await;
+        report
+            .reports
+            .values()
+            .filter_map(|entry| match entry {
+                StatsReportType::OutboundRTP(stats) if stats.kind == "video" => {
+                    Some((stats.packets_sent, stats.bytes_sent))
+                }
+                _ => None,
+            })
+            .fold((0, 0), |(packet_total, byte_total), (packets, bytes)| {
+                (packet_total + packets, byte_total + bytes)
+            })
+    })
+}
+
+fn write_debug_h264_dump(dump: &mut Option<std::fs::File>, written: &mut u64, au: &[u8]) {
+    const MAX_DUMP_BYTES: u64 = 8 * 1024 * 1024;
+    if *written >= MAX_DUMP_BYTES {
+        return;
+    }
+    let Some(file) = dump.as_mut() else {
+        return;
+    };
+    let remaining = (MAX_DUMP_BYTES - *written) as usize;
+    let bytes = &au[..au.len().min(remaining)];
+    if file.write_all(bytes).is_ok() {
+        *written += bytes.len() as u64;
+    }
+}
+
 fn stream_video_loop(
     session_control: Arc<StdMutex<SessionControl>>,
     video_track: Arc<TrackLocalStaticSample>,
     pc: Arc<RTCPeerConnection>,
     runtime: tokio::runtime::Handle,
+    input: Arc<Mutex<InputHandler>>,
     video_cancel: Arc<AtomicBool>,
+    video_codec: VideoCodec,
 ) -> Result<()> {
     if video_cancel.load(Ordering::SeqCst) {
         return Ok(());
@@ -532,10 +679,14 @@ fn stream_video_loop(
         guard.capturer_mut().initialize()?;
     }
 
-    let mut sent_first = false;
+    let mut video_sample_stats = VideoSampleStats::new();
     let mut consecutive_capture_errors: u32 = 0;
-    let mut encoder: Option<H264Encoder> = None;
+    let mut encoder: Option<VideoEncoder> = None;
     let mut encoder_shape: Option<(u32, u32, u32, u32, u32)> = None;
+    let mut logged_first_source_frame = false;
+    let mut debug_h264_dump =
+        std::env::var_os("NEXUS_DEBUG_H264_DUMP").and_then(|path| std::fs::File::create(path).ok());
+    let mut debug_h264_dump_bytes: u64 = 0;
     const MAX_CONSECUTIVE_CAPTURE_ERRORS: u32 = 30;
 
     loop {
@@ -557,11 +708,7 @@ fn stream_video_loop(
 
         let (fps, bitrate_kbps, max_width) = {
             let guard = session_control.lock().unwrap();
-            (
-                guard.target_fps(),
-                guard.bitrate_kbps(),
-                guard.max_width(),
-            )
+            (guard.target_fps(), guard.bitrate_kbps(), guard.max_width())
         };
         let frame_delay = std::time::Duration::from_millis(1000 / fps as u64);
 
@@ -587,7 +734,8 @@ fn stream_video_loop(
 
                 let shape = (frame.width, frame.height, fps, bitrate_kbps, max_width);
                 if encoder_shape != Some(shape) {
-                    encoder = Some(H264Encoder::start(
+                    encoder = Some(VideoEncoder::start(
+                        video_codec,
                         frame.width,
                         frame.height,
                         fps,
@@ -596,47 +744,100 @@ fn stream_video_loop(
                     )?);
                     encoder_shape = Some(shape);
                     info!(
-                        "video encoder configured: {}x{} -> max {} wide @ {} fps, {} kbps",
-                        frame.width, frame.height, max_width, fps, bitrate_kbps
+                        "video encoder configured: {} {}x{} -> max {} wide @ {} fps, {} kbps",
+                        video_codec.label(),
+                        frame.width,
+                        frame.height,
+                        max_width,
+                        fps,
+                        bitrate_kbps
+                    );
+                    push_debug_to_input(
+                        &runtime,
+                        &input,
+                        &format!(
+                            "video encoder configured: {} {}x{} -> max {} wide @ {} fps, {} kbps",
+                            video_codec.label(),
+                            frame.width,
+                            frame.height,
+                            max_width,
+                            fps,
+                            bitrate_kbps
+                        ),
                     );
                 }
 
                 let bgra = contiguous_bgra(&frame.data, frame.width, frame.height, frame.stride);
+                if !logged_first_source_frame {
+                    logged_first_source_frame = true;
+                    let mean = mean_bgra_brightness(&bgra);
+                    let message = format!(
+                        "source frame: {}x{} stride={} bytes={} mean={mean}",
+                        frame.width,
+                        frame.height,
+                        frame.stride,
+                        bgra.len(),
+                    );
+                    info!("{message}");
+                    push_debug_to_input(&runtime, &input, &message);
+                }
                 if let Some(enc) = encoder.as_mut() {
                     enc.submit_bgra(&bgra)?;
-                    while let Some(au) = enc.next_access_unit() {
+                    while let Some(au) = enc.next_sample() {
                         let len = au.len();
+                        write_debug_h264_dump(
+                            &mut debug_h264_dump,
+                            &mut debug_h264_dump_bytes,
+                            &au,
+                        );
                         let sample = Sample {
                             data: Bytes::from(au),
                             duration: std::time::Duration::from_secs_f64(1.0 / fps as f64),
                             ..Default::default()
                         };
                         runtime.block_on(async {
-                            video_track.write_sample(&sample).await.map_err(anyhow::Error::from)
+                            video_track
+                                .write_sample(&sample)
+                                .await
+                                .map_err(anyhow::Error::from)
                         })?;
-                        if !sent_first {
-                            sent_first = true;
-                            info!("video track: first sample written ({len} bytes)");
-                        }
+                        record_video_sample_written(
+                            &runtime,
+                            &input,
+                            &pc,
+                            &mut video_sample_stats,
+                            len,
+                        );
                     }
                 }
             }
             Ok(None) => {
                 if let Some(enc) = encoder.as_mut() {
-                    while let Some(au) = enc.next_access_unit() {
+                    while let Some(au) = enc.next_sample() {
                         let len = au.len();
+                        write_debug_h264_dump(
+                            &mut debug_h264_dump,
+                            &mut debug_h264_dump_bytes,
+                            &au,
+                        );
                         let sample = Sample {
                             data: Bytes::from(au),
                             duration: std::time::Duration::from_secs_f64(1.0 / fps as f64),
                             ..Default::default()
                         };
                         runtime.block_on(async {
-                            video_track.write_sample(&sample).await.map_err(anyhow::Error::from)
+                            video_track
+                                .write_sample(&sample)
+                                .await
+                                .map_err(anyhow::Error::from)
                         })?;
-                        if !sent_first {
-                            sent_first = true;
-                            info!("video track: first sample written ({len} bytes)");
-                        }
+                        record_video_sample_written(
+                            &runtime,
+                            &input,
+                            &pc,
+                            &mut video_sample_stats,
+                            len,
+                        );
                     }
                 }
             }
@@ -645,7 +846,9 @@ fn stream_video_loop(
                 if err_msg.contains("Capturer not initialized") {
                     if let Ok(mut guard) = session_control.lock() {
                         if let Err(init_err) = guard.capturer_mut().initialize() {
-                            warn!("Capturer reinitialize after monitor switch failed: {init_err:#}");
+                            warn!(
+                                "Capturer reinitialize after monitor switch failed: {init_err:#}"
+                            );
                         } else {
                             consecutive_capture_errors = 0;
                         }
@@ -654,7 +857,8 @@ fn stream_video_loop(
                     continue;
                 }
                 consecutive_capture_errors += 1;
-                if consecutive_capture_errors == 1 || consecutive_capture_errors % 10 == 0 {
+                if consecutive_capture_errors == 1 || consecutive_capture_errors.is_multiple_of(10)
+                {
                     warn!(
                         "Capture frame failed ({} consecutive): {e}",
                         consecutive_capture_errors
@@ -697,6 +901,82 @@ fn contiguous_bgra(data: &[u8], width: u32, height: u32, stride: u32) -> Vec<u8>
         }
     }
     packed
+}
+
+fn mean_bgra_brightness(data: &[u8]) -> u8 {
+    if data.len() < 4 {
+        return 0;
+    }
+    let pixels = data.len() / 4;
+    let sample_every = (pixels / 4096).max(1);
+    let mut sum = 0u64;
+    let mut count = 0u64;
+    for pixel in (0..pixels).step_by(sample_every) {
+        let offset = pixel * 4;
+        let b = data[offset] as u16;
+        let g = data[offset + 1] as u16;
+        let r = data[offset + 2] as u16;
+        sum += ((r + g + b) / 3) as u64;
+        count += 1;
+    }
+    if count == 0 {
+        0
+    } else {
+        (sum / count).min(255) as u8
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn allowed_ice_interface(name: &str) -> bool {
+    let name = name.to_lowercase();
+    if name == "en0" || name == "en1" {
+        return true;
+    }
+
+    !(name.starts_with("utun")
+        || name == "awdl0"
+        || name == "llw0"
+        || name.starts_with("bridge")
+        || name.starts_with("vmnet")
+        || name.starts_with("gif")
+        || name.starts_with("stf"))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn allowed_ice_interface(name: &str) -> bool {
+    let n = name.to_lowercase();
+    !(n.contains("vethernet")
+        || n.contains("vmware")
+        || n.contains("virtualbox")
+        || n.contains("wsl")
+        || n.contains("loopback")
+        || n.contains("bluetooth")
+        || n.contains("hyper-v")
+        || n.contains("tailscale")
+        || n.contains("zerotier"))
+}
+
+#[cfg(target_os = "macos")]
+fn allowed_ice_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let octets = v4.octets();
+            !v4.is_link_local()
+                && !v4.is_loopback()
+                && octets[0] == 10
+                && octets[1] == 95
+                && octets[2] == 16
+        }
+        IpAddr::V6(_) => false,
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn allowed_ice_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => !(v4.is_link_local() || v4.is_loopback() || v4.octets()[0] == 172),
+        IpAddr::V6(_) => false,
+    }
 }
 
 async fn build_ice_servers(config: &Config, device_id: &str) -> Vec<RTCIceServer> {
@@ -764,7 +1044,7 @@ async fn fetch_turn_ice_server(config: &Config, device_id: &str) -> Option<RTCIc
         urls: token.urls,
         username: token.username,
         credential: token.credential,
-        ..Default::default()
+        credential_type: RTCIceCredentialType::Password,
     })
 }
 

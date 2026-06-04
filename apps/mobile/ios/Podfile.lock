@@ -1,8 +1,8 @@
 PODS:
   - Flutter (1.0.0)
-  - flutter_webrtc (0.9.36):
+  - flutter_webrtc (1.4.0):
     - Flutter
-    - WebRTC-SDK (= 114.5735.08)
+    - WebRTC-SDK (= 144.7559.01)
   - local_auth_darwin (0.0.1):
     - Flutter
     - FlutterMacOS
@@ -12,7 +12,7 @@ PODS:
   - shared_preferences_foundation (0.0.1):
     - Flutter
     - FlutterMacOS
-  - WebRTC-SDK (114.5735.08)
+  - WebRTC-SDK (144.7559.01)
 
 DEPENDENCIES:
   - Flutter (from `Flutter`)
@@ -39,11 +39,11 @@ EXTERNAL SOURCES:
 
 SPEC CHECKSUMS:
   Flutter: cabc95a1d2626b1b06e7179b784ebcf0c0cde467
-  flutter_webrtc: f5711277e7c7c49949e62c2b24afc4965cd48028
+  flutter_webrtc: ec91d94b484ad49cf191ef93413f64a40ffd3b4c
   local_auth_darwin: c3ee6cce0a8d56be34c8ccb66ba31f7f180aaebb
   mobile_scanner: 9157936403f5a0644ca3779a38ff8404c5434a93
   shared_preferences_foundation: 7036424c3d8ec98dfe75ff1667cb0cd531ec82bb
-  WebRTC-SDK: c24d2a6c9f571f2ed42297cb8ffba9557093142b
+  WebRTC-SDK: ab9b5319e458c2bfebdc92b3600740da35d5630d
 
 PODFILE CHECKSUM: 6a37d9a08ca96d3b663de3e5e12466352f31396d
 

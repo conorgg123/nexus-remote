@@ -21,119 +21,134 @@ class DeviceCardWidget extends StatelessWidget {
 
   bool get _isOnline => device.status == DeviceStatus.online;
   bool get _isAway => device.status == DeviceStatus.away;
+  bool get _canConnect => _isOnline || _isAway;
+
+  void _handleConnect() {
+    HapticFeedback.lightImpact();
+    onConnect();
+  }
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      decoration: BoxDecoration(
-        color: NexusTheme.surface,
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: _canConnect ? _handleConnect : null,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: NexusTheme.border),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
+        child: Ink(
+          decoration: BoxDecoration(
+            color: NexusTheme.surface,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: NexusTheme.border),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                _deviceIcon(),
-                const Spacer(),
-                _statusBadge(),
-              ],
-            ),
-            const SizedBox(height: 12),
-            Text(
-              device.name,
-              style: const TextStyle(
-                fontSize: 17,
-                fontWeight: FontWeight.w700,
-                color: NexusTheme.textPrimary,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              children: [
-                _chip('P2P MESH', Icons.hub_outlined, NexusTheme.primary),
-                _chip('AES-256', Icons.lock_outline, NexusTheme.success),
-                if (latencyMs != null && _isOnline)
-                  _chip(
-                      '${latencyMs}ms', Icons.speed, NexusTheme.textSecondary),
-              ],
-            ),
-            const SizedBox(height: 10),
-            Text(
-              _subtitleLine(),
-              style: const TextStyle(
-                  fontSize: 12, color: NexusTheme.textSecondary),
-            ),
-            const SizedBox(height: 14),
-            Row(
-              children: [
-                Expanded(
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: NexusTheme.primaryGradient,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Material(
-                      color: Colors.transparent,
-                      child: InkWell(
-                        onTap: _isOnline || _isAway
-                            ? () {
-                                HapticFeedback.lightImpact();
-                                onConnect();
-                              }
-                            : null,
-                        borderRadius: BorderRadius.circular(10),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 12),
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Icon(
-                                Icons.bolt,
-                                size: 18,
-                                color: (_isOnline || _isAway)
-                                    ? Colors.white
-                                    : Colors.white54,
-                              ),
-                              const SizedBox(width: 8),
-                              Text(
-                                'Connect',
-                                style: TextStyle(
-                                  fontWeight: FontWeight.w700,
-                                  color: (_isOnline || _isAway)
-                                      ? Colors.white
-                                      : Colors.white54,
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _deviceIcon(),
+                    const Spacer(),
+                    _statusBadge(),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  device.name,
+                  style: const TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w700,
+                    color: NexusTheme.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    _chip('P2P MESH', Icons.hub_outlined, NexusTheme.primary),
+                    _chip('AES-256', Icons.lock_outline, NexusTheme.success),
+                    if (latencyMs != null && _isOnline)
+                      _chip('${latencyMs}ms', Icons.speed,
+                          NexusTheme.textSecondary),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  _subtitleLine(),
+                  style: const TextStyle(
+                      fontSize: 12, color: NexusTheme.textSecondary),
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    Expanded(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: NexusTheme.primaryGradient,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Material(
+                          color: Colors.transparent,
+                          child: Semantics(
+                            button: true,
+                            enabled: _canConnect,
+                            label: 'Connect to ${device.name}',
+                            child: InkWell(
+                              onTap: _canConnect ? _handleConnect : null,
+                              borderRadius: BorderRadius.circular(10),
+                              child: Padding(
+                                padding:
+                                    const EdgeInsets.symmetric(vertical: 12),
+                                child: Row(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    Icon(
+                                      Icons.bolt,
+                                      size: 18,
+                                      color: _canConnect
+                                          ? Colors.white
+                                          : Colors.white54,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Text(
+                                      'Connect',
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.w700,
+                                        color: _canConnect
+                                            ? Colors.white
+                                            : Colors.white54,
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
-                            ],
+                            ),
                           ),
                         ),
                       ),
                     ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                IconButton(
-                  onPressed: onMenu,
-                  icon: const Icon(Icons.more_vert),
-                  color: NexusTheme.textSecondary,
-                  style: IconButton.styleFrom(
-                    backgroundColor: NexusTheme.surfaceElevated,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10),
-                      side: const BorderSide(color: NexusTheme.border),
+                    const SizedBox(width: 8),
+                    IconButton(
+                      onPressed: onMenu,
+                      tooltip: 'Device options for ${device.name}',
+                      icon: const Icon(Icons.more_vert),
+                      color: NexusTheme.textSecondary,
+                      style: IconButton.styleFrom(
+                        backgroundColor: NexusTheme.surfaceElevated,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          side: const BorderSide(color: NexusTheme.border),
+                        ),
+                      ),
                     ),
-                  ),
+                  ],
                 ),
               ],
             ),
-          ],
+          ),
         ),
       ),
     );

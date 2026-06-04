@@ -3,11 +3,15 @@
 //! A secure, low-latency remote desktop daemon for Windows.
 //! Built with Rust for performance and safety.
 
+#![allow(dead_code)]
+
 mod capture;
 mod config;
 mod dashboard;
 mod encoder;
 mod input;
+#[cfg(target_os = "macos")]
+mod macos_permissions;
 mod network;
 mod security;
 mod session;
@@ -19,12 +23,13 @@ use anyhow::Result;
 use base64::Engine;
 use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
-use tracing::{info, warn, Level};
+use tracing::{info, warn};
 use tracing_subscriber::{fmt, prelude::*, EnvFilter};
 
 use crate::capture::{CaptureConfig, ScreenCapturer};
 use crate::config::Config;
 use crate::dashboard::{DashboardContext, DashboardState};
+use crate::encoder::{H264Encoder, VideoCodec};
 use crate::input::InputHandler;
 use crate::security::SecurityContext;
 use crate::tray::{AutoStart, SystemTray, TrayStatus};
@@ -33,11 +38,7 @@ use crate::tray::{AutoStart, SystemTray, TrayStatus};
 async fn main() -> Result<()> {
     tracing_subscriber::registry()
         .with(fmt::layer())
-        .with(
-            EnvFilter::from_default_env()
-                .add_directive(Level::INFO.into())
-                .add_directive("nexus_host_daemon=debug".parse()?),
-        )
+        .with(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
         .init();
 
     info!("Nexus Host Daemon v{}", env!("CARGO_PKG_VERSION"));
@@ -49,6 +50,14 @@ async fn main() -> Result<()> {
         "Configuration loaded (rendezvous: {})",
         config.read().await.rendezvous_server
     );
+    let video_codec = VideoCodec::from_env();
+    info!("WebRTC video codec: {}", video_codec.label());
+    if video_codec == VideoCodec::H264 {
+        info!("ffmpeg encoder: {}", H264Encoder::selected_encoder_name());
+    }
+
+    #[cfg(target_os = "macos")]
+    macos_permissions::request_macos_privacy_permissions();
 
     let security = Arc::new(SecurityContext::new()?);
     info!("Security context initialized");
@@ -152,21 +161,38 @@ async fn main() -> Result<()> {
 
     let config_for_session = config.read().await.clone();
     let dash_for_session = dashboard_state.clone();
+    let security_for_session = security.clone();
+    let capture_for_session = capture_config.clone();
+    let input_for_session = input.clone();
     tokio::spawn(async move {
-        let dash = dash_for_session.clone();
-        if let Err(e) = session::run_session_loop(
-            config_for_session,
-            security.clone(),
-            capture_config,
-            input,
-            Some(dash_for_session),
-        )
-        .await
-        {
-            warn!("Session loop ended: {e:#}");
-            let mut s = dash.write().await;
-            s.signaling_connected = false;
-            s.push_log("warn", format!("Signaling disconnected: {e}"));
+        let mut reconnect_delay = std::time::Duration::from_secs(1);
+        loop {
+            let dash = dash_for_session.clone();
+            match session::run_session_loop(
+                config_for_session.clone(),
+                security_for_session.clone(),
+                capture_for_session.clone(),
+                input_for_session.clone(),
+                Some(dash_for_session.clone()),
+            )
+            .await
+            {
+                Ok(()) => {
+                    warn!("Session loop ended cleanly; reconnecting");
+                    let mut s = dash.write().await;
+                    s.signaling_connected = false;
+                    s.push_log("warn", "Signaling disconnected; reconnecting");
+                }
+                Err(e) => {
+                    warn!("Session loop ended: {e:#}");
+                    let mut s = dash.write().await;
+                    s.signaling_connected = false;
+                    s.push_log("warn", format!("Signaling disconnected: {e}"));
+                }
+            }
+
+            tokio::time::sleep(reconnect_delay).await;
+            reconnect_delay = (reconnect_delay * 2).min(std::time::Duration::from_secs(10));
         }
     });
 

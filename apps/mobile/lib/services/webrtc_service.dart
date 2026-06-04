@@ -2,6 +2,7 @@
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -28,6 +29,106 @@ class ConnectionQuality {
   bool get isGood => latencyMs < 50 && packetLoss < 2;
   bool get isFair => latencyMs < 100 && packetLoss < 5;
   bool get isPoor => !isGood && !isFair;
+}
+
+class SessionDiagnostics {
+  final SessionState sessionState;
+  final String peerConnectionState;
+  final String iceConnectionState;
+  final String dataChannelState;
+  final bool remoteTrackAttached;
+  final bool renderVideo;
+  final int rendererWidth;
+  final int rendererHeight;
+  final int inboundBytes;
+  final int framesDecoded;
+  final int framesReceived;
+  final int keyFramesDecoded;
+  final int packetsLost;
+  final int hostSamplesSent;
+  final int hostBytesSent;
+  final int hostLastSampleBytes;
+  final int hostRtpPacketsSent;
+  final int hostRtpBytesSent;
+  final int capturedFrameBytes;
+  final int capturedFrameMean;
+  final String capturedFrameError;
+  final String hostError;
+
+  const SessionDiagnostics({
+    this.sessionState = SessionState.disconnected,
+    this.peerConnectionState = 'new',
+    this.iceConnectionState = 'new',
+    this.dataChannelState = 'new',
+    this.remoteTrackAttached = false,
+    this.renderVideo = false,
+    this.rendererWidth = 0,
+    this.rendererHeight = 0,
+    this.inboundBytes = 0,
+    this.framesDecoded = 0,
+    this.framesReceived = 0,
+    this.keyFramesDecoded = 0,
+    this.packetsLost = 0,
+    this.hostSamplesSent = 0,
+    this.hostBytesSent = 0,
+    this.hostLastSampleBytes = 0,
+    this.hostRtpPacketsSent = 0,
+    this.hostRtpBytesSent = 0,
+    this.capturedFrameBytes = 0,
+    this.capturedFrameMean = 0,
+    this.capturedFrameError = '',
+    this.hostError = '',
+  });
+
+  SessionDiagnostics copyWith({
+    SessionState? sessionState,
+    String? peerConnectionState,
+    String? iceConnectionState,
+    String? dataChannelState,
+    bool? remoteTrackAttached,
+    bool? renderVideo,
+    int? rendererWidth,
+    int? rendererHeight,
+    int? inboundBytes,
+    int? framesDecoded,
+    int? framesReceived,
+    int? keyFramesDecoded,
+    int? packetsLost,
+    int? hostSamplesSent,
+    int? hostBytesSent,
+    int? hostLastSampleBytes,
+    int? hostRtpPacketsSent,
+    int? hostRtpBytesSent,
+    int? capturedFrameBytes,
+    int? capturedFrameMean,
+    String? capturedFrameError,
+    String? hostError,
+  }) {
+    return SessionDiagnostics(
+      sessionState: sessionState ?? this.sessionState,
+      peerConnectionState: peerConnectionState ?? this.peerConnectionState,
+      iceConnectionState: iceConnectionState ?? this.iceConnectionState,
+      dataChannelState: dataChannelState ?? this.dataChannelState,
+      remoteTrackAttached: remoteTrackAttached ?? this.remoteTrackAttached,
+      renderVideo: renderVideo ?? this.renderVideo,
+      rendererWidth: rendererWidth ?? this.rendererWidth,
+      rendererHeight: rendererHeight ?? this.rendererHeight,
+      inboundBytes: inboundBytes ?? this.inboundBytes,
+      framesDecoded: framesDecoded ?? this.framesDecoded,
+      framesReceived: framesReceived ?? this.framesReceived,
+      keyFramesDecoded: keyFramesDecoded ?? this.keyFramesDecoded,
+      packetsLost: packetsLost ?? this.packetsLost,
+      hostSamplesSent: hostSamplesSent ?? this.hostSamplesSent,
+      hostBytesSent: hostBytesSent ?? this.hostBytesSent,
+      hostLastSampleBytes: hostLastSampleBytes ?? this.hostLastSampleBytes,
+      hostRtpPacketsSent: hostRtpPacketsSent ?? this.hostRtpPacketsSent,
+      hostRtpBytesSent: hostRtpBytesSent ?? this.hostRtpBytesSent,
+      capturedFrameBytes: capturedFrameBytes ?? this.capturedFrameBytes,
+      capturedFrameMean: capturedFrameMean ?? this.capturedFrameMean,
+      capturedFrameError: capturedFrameError ?? this.capturedFrameError,
+      hostError: hostError ?? this.hostError,
+    );
+  }
 }
 
 enum SessionState {
@@ -80,6 +181,9 @@ class WebRTCSession {
 
   RTCPeerConnection? _peerConnection;
   RTCVideoRenderer? _remoteRenderer;
+  MediaStream? _remoteStream;
+  MediaStreamTrack? _remoteVideoTrack;
+  bool _ownsRemoteStream = false;
   RTCDataChannel? _dataChannel;
   WebSocketChannel? _signaling;
   StreamSubscription? _signalingSub;
@@ -88,20 +192,25 @@ class WebRTCSession {
   String? _failureReason;
   final _stateController = StreamController<SessionState>.broadcast();
   final _qualityController = StreamController<ConnectionQuality>.broadcast();
+  final _diagnosticsController =
+      StreamController<SessionDiagnostics>.broadcast();
 
   Timer? _statsTimer;
+  Timer? _frameProbeTimer;
   Timer? _answerTimeout;
   Timer? _disconnectedRecoveryTimer;
   List<Map<String, dynamic>> _iceServers = _defaultIceServers();
   bool _connectInFlight = false;
   bool _useRelay = false;
   bool _manualDisconnect = false;
+  bool _frameProbeInFlight = false;
   int _reconnectAttempt = 0;
   int? _selectedMonitor;
   static const _maxReconnectAttempts = 10;
   final List<Map<String, dynamic>> _pendingInputEvents = [];
   final List<RTCIceCandidate> _pendingRemoteCandidates = [];
   bool _remoteDescriptionSet = false;
+  SessionDiagnostics _diagnostics = const SessionDiagnostics();
 
   final _reconnectController = StreamController<int>.broadcast();
 
@@ -129,6 +238,8 @@ class WebRTCSession {
 
   Stream<SessionState> get stateStream => _stateController.stream;
   Stream<ConnectionQuality> get qualityStream => _qualityController.stream;
+  Stream<SessionDiagnostics> get diagnosticsStream =>
+      _diagnosticsController.stream;
   Stream<List<RemoteMonitor>> get monitorsStream => _monitorsController.stream;
   Stream<String> get hostClipboardStream => _hostClipboardController.stream;
   Stream<List<RemoteWindow>> get windowsStream => _windowsController.stream;
@@ -142,12 +253,77 @@ class WebRTCSession {
   int? get selectedMonitorIndex => _selectedMonitor;
   String? get failureReason => _failureReason;
   RTCVideoRenderer? get remoteRenderer => _remoteRenderer;
+  SessionDiagnostics get diagnostics => _diagnostics;
 
   void _setState(SessionState newState, {String? reason}) {
     _state = newState;
     if (reason != null) _failureReason = reason;
     _logDebug('state → ${newState.name}${reason != null ? ' ($reason)' : ''}');
+    _updateDiagnostics(sessionState: newState);
     _stateController.add(newState);
+  }
+
+  void _updateDiagnostics({
+    SessionState? sessionState,
+    String? peerConnectionState,
+    String? iceConnectionState,
+    String? dataChannelState,
+    bool? remoteTrackAttached,
+    bool? renderVideo,
+    int? rendererWidth,
+    int? rendererHeight,
+    int? inboundBytes,
+    int? framesDecoded,
+    int? framesReceived,
+    int? keyFramesDecoded,
+    int? packetsLost,
+    int? hostSamplesSent,
+    int? hostBytesSent,
+    int? hostLastSampleBytes,
+    int? hostRtpPacketsSent,
+    int? hostRtpBytesSent,
+    int? capturedFrameBytes,
+    int? capturedFrameMean,
+    String? capturedFrameError,
+    String? hostError,
+  }) {
+    _diagnostics = _diagnostics.copyWith(
+      sessionState: sessionState,
+      peerConnectionState: peerConnectionState,
+      iceConnectionState: iceConnectionState,
+      dataChannelState: dataChannelState,
+      remoteTrackAttached: remoteTrackAttached,
+      renderVideo: renderVideo,
+      rendererWidth: rendererWidth,
+      rendererHeight: rendererHeight,
+      inboundBytes: inboundBytes,
+      framesDecoded: framesDecoded,
+      framesReceived: framesReceived,
+      keyFramesDecoded: keyFramesDecoded,
+      packetsLost: packetsLost,
+      hostSamplesSent: hostSamplesSent,
+      hostBytesSent: hostBytesSent,
+      hostLastSampleBytes: hostLastSampleBytes,
+      hostRtpPacketsSent: hostRtpPacketsSent,
+      hostRtpBytesSent: hostRtpBytesSent,
+      capturedFrameBytes: capturedFrameBytes,
+      capturedFrameMean: capturedFrameMean,
+      capturedFrameError: capturedFrameError,
+      hostError: hostError,
+    );
+    if (!_diagnosticsController.isClosed) {
+      _diagnosticsController.add(_diagnostics);
+    }
+  }
+
+  void _updateRendererDiagnostics() {
+    final renderer = _remoteRenderer;
+    if (renderer == null) return;
+    _updateDiagnostics(
+      renderVideo: renderer.renderVideo,
+      rendererWidth: renderer.videoWidth,
+      rendererHeight: renderer.videoHeight,
+    );
   }
 
   void _logDebug(String message) {
@@ -171,6 +347,7 @@ class WebRTCSession {
     _reconnectAttempt = 0;
     _setState(SessionState.connected);
     _startStatsCollection();
+    _startFrameProbe();
     _pushSessionPreferences();
   }
 
@@ -178,6 +355,7 @@ class WebRTCSession {
     if (_remoteRenderer != null) return;
     _remoteRenderer = RTCVideoRenderer();
     await _remoteRenderer!.initialize();
+    _updateRendererDiagnostics();
   }
 
   Future<void> connect({
@@ -229,10 +407,7 @@ class WebRTCSession {
       };
 
       _peerConnection!.onTrack = (event) {
-        if (event.track.kind == 'video' && event.streams.isNotEmpty) {
-          _remoteRenderer?.srcObject = event.streams[0];
-          _markPeerConnected();
-        }
+        unawaited(_attachRemoteTrack(event));
       };
 
       _peerConnection!.onDataChannel = (channel) {
@@ -243,6 +418,7 @@ class WebRTCSession {
       };
 
       _peerConnection!.onIceConnectionState = (state) {
+        _updateDiagnostics(iceConnectionState: state.name);
         if (state == RTCIceConnectionState.RTCIceConnectionStateConnected ||
             state == RTCIceConnectionState.RTCIceConnectionStateCompleted) {
           _markPeerConnected();
@@ -251,6 +427,7 @@ class WebRTCSession {
 
       _peerConnection!.onConnectionState = (state) {
         _logDebug('peerConnection → ${state.name}');
+        _updateDiagnostics(peerConnectionState: state.name);
         switch (state) {
           case RTCPeerConnectionState.RTCPeerConnectionStateConnected:
             // Cancel any pending recovery — we're back.
@@ -361,6 +538,49 @@ class WebRTCSession {
     );
   }
 
+  Future<void> _attachRemoteTrack(RTCTrackEvent event) async {
+    _logDebug(
+      'remote track → kind=${event.track.kind} id=${event.track.id} streams=${event.streams.length}',
+    );
+
+    if (event.track.kind != 'video') return;
+    final renderer = _remoteRenderer;
+    if (renderer == null) return;
+    _remoteVideoTrack = event.track;
+
+    if (event.streams.isNotEmpty) {
+      if (_ownsRemoteStream) {
+        await _remoteStream?.dispose();
+      }
+      _remoteStream = event.streams.first;
+      _ownsRemoteStream = false;
+    } else {
+      if (_remoteStream == null || !_ownsRemoteStream) {
+        _remoteStream = await createLocalMediaStream('nexus-remote-video');
+        _ownsRemoteStream = true;
+      }
+      final trackId = event.track.id;
+      final alreadyAttached =
+          trackId != null && _remoteStream!.getTrackById(trackId) != null;
+      if (!alreadyAttached) {
+        await _remoteStream!.addTrack(event.track);
+      }
+    }
+
+    await renderer.setSrcObject(
+      stream: _remoteStream,
+      trackId: event.track.id,
+    );
+    _updateDiagnostics(remoteTrackAttached: true);
+    _updateRendererDiagnostics();
+    _logDebug(
+      'remote video attached → renderVideo=${renderer.renderVideo} '
+      'size=${renderer.videoWidth}x${renderer.videoHeight} '
+      'track=${event.track.id}',
+    );
+    _markPeerConnected();
+  }
+
   Future<List<Map<String, dynamic>>> _iceServersWithTurn() async {
     final tokenData =
         await deviceService.requestRelayToken(hostDeviceId, clientId);
@@ -427,6 +647,7 @@ class WebRTCSession {
 
   void _wireDataChannel(RTCDataChannel channel) {
     channel.onDataChannelState = (state) {
+      _updateDiagnostics(dataChannelState: state.name);
       if (state == RTCDataChannelState.RTCDataChannelOpen) {
         _flushPendingInputEvents();
         _pushSessionPreferences();
@@ -457,8 +678,32 @@ class WebRTCSession {
           final message = map['message'] as String?;
           if (message != null && message.isNotEmpty) {
             _logDebug('host_error: $message');
+            _updateDiagnostics(hostError: message);
             _hostErrorController.add(message);
           }
+        } else if (type == 'host_debug') {
+          final message = map['message'] as String?;
+          if (message != null && message.isNotEmpty) {
+            _logDebug('host: $message');
+          }
+        } else if (type == 'host_video_stats') {
+          final samples = _coerceInt(map['samples_sent']);
+          final bytes = _coerceInt(map['bytes_sent']);
+          final lastSample = _coerceInt(map['last_sample_bytes']);
+          final rtpPackets = _coerceInt(map['rtp_packets_sent']);
+          final rtpBytes = _coerceInt(map['rtp_bytes_sent']);
+          _updateDiagnostics(
+            hostSamplesSent: samples,
+            hostBytesSent: bytes,
+            hostLastSampleBytes: lastSample,
+            hostRtpPacketsSent: rtpPackets,
+            hostRtpBytesSent: rtpBytes,
+          );
+          _logDebug(
+            'host video → samples=${samples ?? 0} '
+            'bytes=${bytes ?? 0} last=${lastSample ?? 0} '
+            'rtp=${rtpPackets ?? 0}/${rtpBytes ?? 0}B',
+          );
         } else if (type == 'clipboard') {
           final text = map['text'] as String?;
           if (text != null) _hostClipboardController.add(text);
@@ -603,6 +848,13 @@ class WebRTCSession {
     return null;
   }
 
+  int? _coerceInt(dynamic value) {
+    if (value is int) return value;
+    if (value is num) return value.round();
+    if (value is String) return int.tryParse(value);
+    return null;
+  }
+
   void _sendSignalingMessage(Map<String, dynamic> message) {
     message['to'] = hostDeviceId;
     _signaling?.sink.add(jsonEncode(message));
@@ -611,6 +863,7 @@ class WebRTCSession {
   Future<void> _tearDownPeer() async {
     _answerTimeout?.cancel();
     _statsTimer?.cancel();
+    _frameProbeTimer?.cancel();
     _disconnectedRecoveryTimer?.cancel();
     _disconnectedRecoveryTimer = null;
     await _signalingSub?.cancel();
@@ -623,8 +876,30 @@ class WebRTCSession {
     _dataChannel = null;
     _peerConnection = null;
     _signaling = null;
+    if (_remoteRenderer != null) {
+      _remoteRenderer!.srcObject = null;
+    }
+    if (_ownsRemoteStream) {
+      await _remoteStream?.dispose();
+    }
+    _remoteStream = null;
+    _remoteVideoTrack = null;
+    _frameProbeInFlight = false;
+    _ownsRemoteStream = false;
     _remoteDescriptionSet = false;
     _pendingRemoteCandidates.clear();
+    _updateDiagnostics(
+      peerConnectionState: 'closed',
+      iceConnectionState: 'closed',
+      dataChannelState: 'closed',
+      remoteTrackAttached: false,
+      renderVideo: false,
+      rendererWidth: 0,
+      rendererHeight: 0,
+      capturedFrameBytes: 0,
+      capturedFrameMean: 0,
+      capturedFrameError: '',
+    );
   }
 
   void _startStatsCollection() {
@@ -647,7 +922,28 @@ class WebRTCSession {
           if (report.type == 'inbound-rtp' &&
               report.values['kind'] == 'video') {
             packetLoss = report.values['packetsLost'] ?? 0;
-            bitrate = (report.values['bytesReceived'] ?? 0) ~/ 1024;
+            final bytesReceived = report.values['bytesReceived'] ?? 0;
+            final framesDecoded = report.values['framesDecoded'] ?? 0;
+            final framesReceived = report.values['framesReceived'] ?? 0;
+            final keyFramesDecoded = report.values['keyFramesDecoded'] ?? 0;
+            bitrate = bytesReceived ~/ 1024;
+            _updateRendererDiagnostics();
+            _updateDiagnostics(
+              inboundBytes: bytesReceived,
+              framesDecoded: framesDecoded,
+              framesReceived: framesReceived,
+              keyFramesDecoded: keyFramesDecoded,
+              packetsLost: packetLoss,
+            );
+            if (kDebugMode) {
+              _logDebug(
+                'inbound video → bytes=$bytesReceived '
+                'framesDecoded=$framesDecoded '
+                'framesReceived=$framesReceived '
+                'keyFramesDecoded=$keyFramesDecoded '
+                'renderer=${_diagnostics.rendererWidth}x${_diagnostics.rendererHeight}',
+              );
+            }
           }
         }
 
@@ -660,6 +956,74 @@ class WebRTCSession {
         ));
       } catch (_) {}
     });
+  }
+
+  void _startFrameProbe() {
+    if (!kDebugMode) return;
+    _frameProbeTimer?.cancel();
+    _frameProbeTimer = Timer.periodic(const Duration(seconds: 5), (_) {
+      unawaited(_probeDecodedFrame());
+    });
+    unawaited(_probeDecodedFrame(delay: const Duration(seconds: 2)));
+  }
+
+  Future<void> _probeDecodedFrame({Duration delay = Duration.zero}) async {
+    if (delay != Duration.zero) {
+      await Future<void>.delayed(delay);
+    }
+    if (!kDebugMode ||
+        _frameProbeInFlight ||
+        _state != SessionState.connected) {
+      return;
+    }
+    final track = _remoteVideoTrack;
+    if (track == null) return;
+
+    _frameProbeInFlight = true;
+    try {
+      final buffer = await track.captureFrame();
+      final bytes = Uint8List.view(buffer);
+      final mean = await _meanBrightnessFromEncodedImage(bytes);
+      _updateDiagnostics(
+        capturedFrameBytes: bytes.length,
+        capturedFrameMean: mean,
+        capturedFrameError: '',
+      );
+      _logDebug('decoded frame probe → bytes=${bytes.length} mean=$mean');
+    } catch (e) {
+      final message = e.toString();
+      _updateDiagnostics(capturedFrameError: message);
+      _logDebug('decoded frame probe failed → $message');
+    } finally {
+      _frameProbeInFlight = false;
+    }
+  }
+
+  Future<int> _meanBrightnessFromEncodedImage(Uint8List bytes) async {
+    final codec = await ui.instantiateImageCodec(bytes);
+    final frame = await codec.getNextFrame();
+    final image = frame.image;
+    try {
+      final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+      if (data == null) return 0;
+      final rgba = data.buffer.asUint8List();
+      final pixels = image.width * image.height;
+      if (pixels == 0) return 0;
+      final sampleEvery = (pixels / 4096).ceil().clamp(1, pixels);
+      var sum = 0;
+      var count = 0;
+      for (var pixel = 0; pixel < pixels; pixel += sampleEvery) {
+        final offset = pixel * 4;
+        final r = rgba[offset];
+        final g = rgba[offset + 1];
+        final b = rgba[offset + 2];
+        sum += ((r * 299) + (g * 587) + (b * 114)) ~/ 1000;
+        count += 1;
+      }
+      return count == 0 ? 0 : sum ~/ count;
+    } finally {
+      image.dispose();
+    }
   }
 
   void sendMouseMove(double x, double y, {bool relative = false}) {
@@ -745,6 +1109,7 @@ class WebRTCSession {
   void dispose() {
     _answerTimeout?.cancel();
     _statsTimer?.cancel();
+    _frameProbeTimer?.cancel();
     _disconnectedRecoveryTimer?.cancel();
     unawaited(_tearDownPeer());
     unawaited(_remoteRenderer?.dispose());
@@ -757,6 +1122,7 @@ class WebRTCSession {
     _hostErrorController.close();
     _debugLogController.close();
     _reconnectController.close();
+    _diagnosticsController.close();
   }
 }
 

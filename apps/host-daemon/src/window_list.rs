@@ -1,6 +1,6 @@
 //! Visible top-level window enumeration and focus (Windows).
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize)]

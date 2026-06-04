@@ -75,13 +75,10 @@ impl Default for Config {
         Self {
             rendezvous_server: std::env::var("NEXUS_RENDEZVOUS_URL")
                 .unwrap_or_else(|_| "http://127.0.0.1:18080".to_string()),
-            stun_servers: vec![
-                "stun:stun.l.google.com:19302".to_string(),
-                "stun:stun1.l.google.com:19302".to_string(),
-            ],
+            stun_servers: vec!["stun:10.95.16.81:3478".to_string()],
             relay_server: Some(
                 std::env::var("NEXUS_RELAY_URL")
-                    .unwrap_or_else(|_| "http://127.0.0.1:18081".to_string()),
+                    .unwrap_or_else(|_| "http://10.95.16.81:18081".to_string()),
             ),
             display: DisplayConfig::default(),
             network: NetworkConfig::default(),

@@ -85,7 +85,9 @@ pub struct ScreenCapturer {
     selected_monitor: usize,
     #[cfg(target_os = "windows")]
     capturer: Option<DxgiCapturer>,
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    capturer: Option<MacCapturer>,
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     capturer: Option<GenericCapturer>,
 }
 
@@ -208,7 +210,32 @@ impl ScreenCapturer {
         Ok(monitors)
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    pub fn enumerate_monitors() -> Result<Vec<MonitorInfo>> {
+        let displays = scrap::Display::all().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let mut monitors = Vec::new();
+
+        for (index, display) in displays.iter().enumerate() {
+            monitors.push(MonitorInfo {
+                index,
+                name: format!("Display {}", index + 1),
+                width: display.width() as u32,
+                height: display.height() as u32,
+                x: 0,
+                y: 0,
+                is_primary: index == 0,
+                scale_factor: 1.0,
+            });
+        }
+
+        if monitors.is_empty() {
+            anyhow::bail!("no displays");
+        }
+
+        Ok(monitors)
+    }
+
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     pub fn enumerate_monitors() -> Result<Vec<MonitorInfo>> {
         // Generic fallback
         Ok(vec![MonitorInfo {
@@ -261,7 +288,7 @@ impl ScreenCapturer {
     /// Drop any active DXGI duplication handle so another session can capture.
     pub fn release_capturer(&mut self) {
         if self.capturer.take().is_some() {
-            debug!("DXGI capturer released");
+            debug!("screen capturer released");
         }
     }
 
@@ -287,7 +314,25 @@ impl ScreenCapturer {
         Ok(())
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    pub fn initialize(&mut self) -> Result<()> {
+        let (monitor_index, width, height) = {
+            let monitor = &self.monitors[self.selected_monitor];
+            (self.selected_monitor, monitor.width, monitor.height)
+        };
+
+        self.release_capturer();
+        self.capturer = Some(MacCapturer::new(self.selected_monitor)?);
+
+        info!(
+            "macOS capturer initialized for monitor {} ({}x{})",
+            monitor_index, width, height
+        );
+
+        Ok(())
+    }
+
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     pub fn initialize(&mut self) -> Result<()> {
         self.capturer = Some(GenericCapturer::new(self.selected_monitor)?);
         Ok(())
@@ -347,7 +392,7 @@ impl ScreenCapturer {
                     error_count = 0;
                     frame_count += 1;
 
-                    if frame_count % 300 == 0 {
+                    if frame_count.is_multiple_of(300) {
                         debug!("Captured {} frames", frame_count);
                     }
 
@@ -379,6 +424,59 @@ impl ScreenCapturer {
         }
 
         Ok(())
+    }
+}
+
+/// macOS capturer backed by scrap / CGDisplayStream.
+#[cfg(target_os = "macos")]
+pub struct MacCapturer {
+    monitor_index: usize,
+    width: u32,
+    height: u32,
+    inner: scrap::Capturer,
+}
+
+#[cfg(target_os = "macos")]
+impl MacCapturer {
+    pub fn new(monitor_index: usize) -> Result<Self> {
+        let mut displays =
+            scrap::Display::all().map_err(|e| anyhow::anyhow!("enumerate displays: {e}"))?;
+        if monitor_index >= displays.len() {
+            anyhow::bail!("invalid monitor {monitor_index}");
+        }
+
+        let display = displays.remove(monitor_index);
+        let width = display.width() as u32;
+        let height = display.height() as u32;
+        let inner = scrap::Capturer::new(display)
+            .map_err(|e| anyhow::anyhow!("open macOS capturer: {e}"))?;
+
+        Ok(Self {
+            monitor_index,
+            width,
+            height,
+            inner,
+        })
+    }
+
+    pub fn capture(&mut self) -> Result<Option<CapturedFrame>> {
+        match self.inner.frame() {
+            Ok(frame) => {
+                let stride = (frame.len() / self.height as usize) as u32;
+                Ok(Some(CapturedFrame {
+                    width: self.width,
+                    height: self.height,
+                    stride,
+                    data: frame.to_vec(),
+                    timestamp: std::time::Instant::now(),
+                    monitor_index: self.monitor_index,
+                    cursor_position: None,
+                    cursor_visible: true,
+                }))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(None),
+            Err(e) => Err(anyhow::anyhow!("capture frame: {e}")),
+        }
     }
 }
 
@@ -484,12 +582,12 @@ fn diagnose_dxgi_error(err: &std::io::Error, operation: &str) -> String {
 }
 
 /// Generic capturer for non-Windows platforms
-#[cfg(not(target_os = "windows"))]
+#[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
 pub struct GenericCapturer {
     monitor_index: usize,
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
 impl GenericCapturer {
     pub fn new(monitor_index: usize) -> Result<Self> {
         Ok(Self { monitor_index })
@@ -543,8 +641,8 @@ impl RegionDiffer {
             }
             Some(prev) if prev.len() == current.data.len() => {
                 // Compare block by block
-                let blocks_x = (current.width + self.block_size - 1) / self.block_size;
-                let blocks_y = (current.height + self.block_size - 1) / self.block_size;
+                let blocks_x = current.width.div_ceil(self.block_size);
+                let blocks_y = current.height.div_ceil(self.block_size);
 
                 for by in 0..blocks_y {
                     for bx in 0..blocks_x {
@@ -590,10 +688,11 @@ impl RegionDiffer {
         for y in start_y..end_y {
             for x in start_x..end_x {
                 let offset = ((y * frame.stride / 4 + x) * 4) as usize;
-                if offset + 4 <= prev.len() && offset + 4 <= curr.len() {
-                    if prev[offset..offset + 4] != curr[offset..offset + 4] {
-                        return true;
-                    }
+                if offset + 4 <= prev.len()
+                    && offset + 4 <= curr.len()
+                    && prev[offset..offset + 4] != curr[offset..offset + 4]
+                {
+                    return true;
                 }
             }
         }

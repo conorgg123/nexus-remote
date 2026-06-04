@@ -668,7 +668,7 @@ impl NetworkManager {
             "device_id": security.device_id(),
             "public_key": public_key,
             "name": std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Nexus Host".to_string()),
-            "platform": "windows",
+            "platform": std::env::consts::OS,
             "local_ip": crate::dashboard::detect_local_ip(),
         });
 

@@ -244,11 +244,7 @@ impl DashboardState {
         match self.pairing_registered_at {
             Some(at) => {
                 let elapsed = at.elapsed().as_secs();
-                if elapsed >= self.pairing_ttl_secs {
-                    0
-                } else {
-                    self.pairing_ttl_secs - elapsed
-                }
+                self.pairing_ttl_secs.saturating_sub(elapsed)
             }
             None => 0,
         }
@@ -646,7 +642,7 @@ fn os_label() -> String {
     }
     #[cfg(target_os = "macos")]
     {
-        return "macOS".to_string();
+        "macOS".to_string()
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {

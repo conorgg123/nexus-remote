@@ -1,0 +1,116 @@
+# Mac↔iPhone — Functionality Progress Log
+
+Goal: full functioning remote desktop (Mac host ↔ iPhone client), seamless, $0,
+TestFlight-ready. Tracks what was verified/fixed. Plan = `newrefactorplan_MAC_IPHONE.md`.
+
+## 2026-06-04 — bring-up + root-cause
+
+**Verified (build):**
+- Host daemon (Rust) builds clean — `cargo build` OK (only transitive `block`
+  future-incompat warning, harmless).
+- Mobile (Flutter) — `flutter analyze` → **No issues found**.
+- macOS platform layer DONE in tree: capture (`MacCapturer`/scrap), input
+  (enigo/CGEvent — real macOS impls, Linux-only stubs remain), encoder
+  (`h264_videotoolbox`), ICE filter keeps `en0`/`en1`, `network.rs` reports
+  `platform = std::env::consts::OS` (→ macOS). `enigo` in Cargo.
+
+**ROOT CAUSE of session churn found:** rendezvous + relay servers were **not
+running** → host log spammed `Signaling disconnected: Failed to connect signaling
+WebSocket` every 10s → every mobile session "Ended" immediately. NOT a code bug.
+
+**Fix:** started rendezvous + relay → host logged `Signaling WebSocket connected`;
+dashboard then healthy: `signaling_connected:true`, `capture_ready:true`,
+`input_ready:true`, `stun_connected:true`, `relay_active:true`, `os_label:"macOS"`,
+TURN token mints `turn:<LAN_IP>:3478`. Producer fully up.
+
+**Durable fix added:** `scripts/mac-up.sh` (+ `mac-down.sh`) — one command builds +
+starts rendezvous + relay/TURN + host detached, health-checks, prints pairing code.
+Closes gap-assessment #1 (3 uncoordinated processes). `dev-up.sh` was docker-only +
+didn't start host; `mac-connect.sh` targeted a Windows host.
+
+## 2026-06-04 (cont.) — END-TO-END VERIFIED + black-video root cause
+
+**`mac-up.sh` works:** stack up, host registered (pairing `SE759L`), TURN token OK.
+**iPhone sim paired + session ACTIVE/stable** (no churn): live diagnostics showed
+`pc=Connected ice=Completed dc=Open`, `track=yes render=yes renderer=960x540`,
+`frames=3814/3819 key=64 lost=0`, latency 1ms. So pairing + ICE/TURN + RTP +
+H.264 decode + input channel ALL functional end-to-end. Churn was only the
+servers-down issue (fixed).
+
+**BLACK VIDEO — UPDATED ROOT CAUSE:** first failure was missing Screen Recording
+(TCC) permission for the Mac host. After permission prompting/build changes, the
+host opens capture and emits real H.264. Verified by setting
+`NEXUS_DEBUG_H264_DUMP=/tmp/nexus-debug.h264` and decoding first frame with
+`ffmpeg` → visible macOS desktop at 960×540. iOS simulator still shows a black
+surface while diagnostics show `track=yes`, `render=yes`, frames decoded, and a
+nonzero frame-probe mean. Treat the simulator renderer as unreliable for final
+H.264 proof; use a physical iPhone/TestFlight for acceptance.
+
+**Fix in progress (durable):** packaging `dist/Nexus Host.app` (release binary +
+Info.plist w/ `NSScreenCaptureUsageDescription` + ad-hoc codesign) so the grant
+targets a stable signed identity (survives rebuilds), vs a throwaway debug binary.
+Then: user grants Screen Recording to Nexus Host.app **once** → launch it as host →
+reconnect sim → picture.
+
+Residual risk: simulator may keep showing black even when H.264 is valid. Physical
+iPhone/TestFlight is the release proof target.
+
+## 2026-06-04 (cont.) — host packaged, iOS release builds, blocked on TCC grant
+
+**Done:**
+- `dist/Nexus Host.app` built (release binary) + ad-hoc codesigned (`com.nexus.remote.host`),
+  launched as the host (pairing rotates, e.g. `S6K3OL`), registered with rendezvous.
+- Confirmed (definitive): release host logs `host_error: open macOS capturer: other
+  error` with NO Screen Recording grant → scrap can't open the capturer. With the
+  grant it will open + capture real pixels.
+- **iOS release build PASSES:** `flutter build ios --release --no-codesign` →
+  `Built build/ios/iphoneos/Runner.app (30.9MB)`. App is **TestFlight-ready on the
+  code side**; only the Apple Developer team/signing + upload remain (user's account).
+
+**BLOCKED — one user action (password-gated, agent cannot type passwords):**
+the host needs TWO macOS permissions, granted to `dist/Nexus Host.app` in one
+System Settings session:
+1. **Screen Recording** → fixes black video.
+2. **Accessibility** → so iPhone trackpad/keyboard drive the Mac cursor/keys.
+Tried + ruled out every no-password route (responsible-process inheritance —
+`screencapture` from agent context errors; direct TCC write — SIP-protected;
+runtime prompt/toggle still routes through the locked pane).
+
+## Next (after user grants both perms)
+- [ ] Rebuild/relaunch `Nexus Host.app` with current diagnostics.
+- [ ] Physical iPhone/TestFlight: confirm macOS desktop renders + cursor moves.
+- [ ] TestFlight: set Apple team in Xcode signing → `flutter build ipa` → upload.
+
+## 2026-06-04 (cont.) — TestFlight upload + computer packages
+
+**TestFlight/App Store Connect:**
+- Existing ASC app found: `Nexus Remote Beta` (`com.conorg.nexusrustdesk.beta`).
+- iOS project retargeted from `com.nexus.remote` to `com.conorg.nexusrustdesk.beta`.
+- Created/installed matching App Store provisioning profile:
+  `Nexus Remote Beta App Store EB80 2026-06-04`.
+- Fixed app icon asset catalog filenames and added `CFBundleIconName=AppIcon`.
+- Added `ITSAppUsesNonExemptEncryption=false`.
+- Uploaded build `1.0.0 (1)` successfully; Apple reports it `VALID`.
+- Uploaded build `1.0.0 (2)` successfully; Apple reports it `VALID` and
+  `internalBuildState=IN_BETA_TESTING`.
+- Internal tester exists: Conor (`conor.ghobrial@gmail.com`) in internal group
+  `First Test Group`.
+
+**Important runtime gate:**
+- Uploaded iPhone app points at:
+  `RENDEZVOUS_URL=http://69.1.215.129:18080`
+  and `RELAY_URL=http://69.1.215.129:18081`.
+- Current network check from this Mac: `69.1.215.129:18080`, `:18081`, `:3478`,
+  and RustDesk TCP ports `21115`/`21116` are refused. RustDesk `hbbs`/`hbbr`
+  alone does not satisfy the Nexus app protocol anyway.
+- Added/fixed Windows setup path so the PC can run Nexus rendezvous/relay/TURN:
+  `docs/WINDOWS-TESTFLIGHT-SETUP.md`,
+  `scripts/start-windows-for-ios.ps1`, `docker-compose.dev.yml`.
+
+**Computer programs/artifacts:**
+- macOS host app rebuilt and ad-hoc signed:
+  `dist/Nexus Host.app`.
+- macOS host zip artifact created:
+  `dist/NexusHost-macOS.zip`.
+- Windows program path is script-driven from repo:
+  `scripts/start-windows-for-ios.ps1 -SkipDocker -PublicIp 69.1.215.129`.

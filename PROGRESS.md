@@ -1,8 +1,8 @@
 # Nexus Remote - Progress Tracker
 
-## Current Phase: H.264 Video Track + TURN Rewrite (Honest Status)
+## Current Phase: TestFlight Internal Beta + Public Nexus Endpoint Bring-Up
 
-**Last Updated:** 2026-05-28 @ 7:25 PM CDT
+**Last Updated:** 2026-06-04 @ 5:45 AM CDT
 
 ---
 
@@ -23,7 +23,9 @@
 | CI: Rust + Flutter + Go | Done | `.github/workflows/ci.yml` |
 | E2E smoke script | Done | `scripts/e2e-local.ps1` |
 | Host web dashboard (localhost:9080) | Done | All sidebar pages + settings API |
-| Full LAN session on real device | In progress | Replaced the JPEG-over-DataChannel design with TURN + H.264 WebRTC track code in the Mac workspace. Local relay TURN allocation, `flutter analyze`, `flutter test`, and iPhone 13 Pro Max simulator launch pass. **Pending:** Windows host `cargo build --release`, `cargo clippy`, firewall rules, Windows service startup, and full Gate 3 live desktop verification. |
+| Full LAN/session on real device | In progress | iOS TestFlight build `1.0.0 (2)` is `VALID` and `IN_BETA_TESTING`; Conor is an internal tester. Host H.264 path emits real macOS frames, but simulator rendering remains unreliable. **Pending:** physical iPhone proof and live Nexus endpoints on `69.1.215.129:18080/18081` (currently refused from this Mac). |
+| TestFlight upload | Done | `Nexus Remote Beta` (`com.conorg.nexusrustdesk.beta`) build `1.0.0 (2)`, delivery UUID `4a048732-c22b-4236-9203-92344c185c7c`. |
+| Computer packages | In progress | macOS host app zip exists at `dist/NexusHost-macOS.zip`; Windows setup is script/doc based via `scripts/start-windows-for-ios.ps1` and `docs/WINDOWS-TESTFLIGHT-SETUP.md`. |
 
 ---
 
