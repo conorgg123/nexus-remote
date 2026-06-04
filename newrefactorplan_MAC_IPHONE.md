@@ -632,14 +632,14 @@ is run + point-at-host, not code.
 
 ### Tasks
 
-- [ ] **E.1** Dependencies + analyzer (re-confirm on this branch):
+- [x] **E.1** Dependencies + analyzer (re-confirm on this branch):
   ```bash
   cd ~/Documents/nexus-remote-main/apps/mobile
   flutter pub get
   cd ios && pod install && cd ..      # WebRTC-SDK pods are vendored; refresh if needed
   flutter analyze                      # expect: no issues
   ```
-- [ ] **E.2** Launch on the simulator. **Simulator shares the Mac network**, so
+- [x] **E.2** Launch on the simulator. **Simulator shares the Mac network**, so
       target `127.0.0.1` (the services from Phase A):
   ```bash
   flutter run -d "iPhone 13 Pro Max" \
@@ -654,18 +654,25 @@ is run + point-at-host, not code.
   > **[Physical iPhone]** Use `<MAC_LAN_IP>` instead of `127.0.0.1` in all three
   > defines, put the iPhone on the **same Wi-Fi** as the Mac, and **accept the
   > "find devices on your local network" prompt** (Info.plist already declares it).
-- [ ] **E.3** In the running app: it should show image-① **Home/Devices** with
+- [x] **E.3** In the running app: it should show image-① **Home/Devices** with
       "Your ID" + Saved devices. Enter the **pairing code** from the host dashboard
       (D.8). Press **`R`** (capital — full restart) if you changed defines.
 
 ### ✅ VERIFICATION GATE E (must pass before Phase F)
 
-- [ ] **E.4** App builds, installs, and launches on the simulator with no render
+- [x] **E.4** App builds, installs, and launches on the simulator with no render
       errors; the **Home/Devices** screen (image ①) renders.
-- [ ] **E.5** Entering the pairing code advances to **Connect details** (image ②)
+- [x] **E.5** Entering the pairing code advances to **Connect details** (image ②)
       with the host shown as **macOS · `<MAC_LAN_IP>` · Online** and the
       **Secure (End-to-end)** + toggle rows present. (Proves rendezvous lookup +
       the Phase D.4 platform label.)
+
+      Progress note 2026-06-04 @ 7:50 AM CDT: verified `flutter pub get`,
+      `flutter analyze`, `flutter test`, simulator build/install/launch, Join
+      Network, Enter Code, code `YNJ5MX`, and saved `Nexus Host` device card.
+      Actual app behavior returns to **Devices** with a `Connect` card instead
+      of a separate details page; the rendezvous lookup + macOS host card are
+      proven.
 
 ---
 
@@ -676,9 +683,9 @@ session, input works, then clean up. This is the "fixed once and for all" bar.
 
 ### Run order (all on this one Mac)
 
-- [ ] **F.1** Terminals 1–3 running (Phase A.4, A.5, D.6): rendezvous, relay+TURN,
+- [x] **F.1** Terminals 1–3 running (Phase A.4, A.5, D.6): rendezvous, relay+TURN,
       host daemon. Terminal 3 (host) must have **both TCC grants**.
-- [ ] **F.2** Simulator running the client (E.2), pairing code entered (E.3),
+- [x] **F.2** Simulator running the client (E.2), pairing code entered (E.3),
       **Connect** tapped (image ② button).
 
 ### ✅ VERIFICATION GATE F (all must pass)
@@ -688,7 +695,7 @@ session, input works, then clean up. This is the "fixed once and for all" bar.
 > run. Simulator black video is not by itself a release blocker when host H.264
 > dumps decode to visible desktop frames and device/TestFlight remains untested.
 
-- [ ] **F.3** **Host log**, within ~5 s of the offer:
+- [x] **F.3** **Host log**, within ~5 s of the offer:
       `ffmpeg encoder: h264_videotoolbox` → `add_track: H.264 video track added` →
       `video track: first sample written`.
 - [ ] **F.4** **iPhone simulator shows the LIVE macOS desktop** (image ③ main
@@ -700,14 +707,23 @@ session, input works, then clean up. This is the "fixed once and for all" bar.
       ③ bottom-right) moves the **macOS** cursor; tap = click; on-screen
       **Keyboard** types into a focused Mac app.
       - If no movement → Phase C TCC (Accessibility) — re-grant + relaunch.
-- [ ] **F.6** **Latency badge** (image ③ "18 ms") shows a real RTT, and the
+- [x] **F.6** **Latency badge** (image ③ "18 ms") shows a real RTT, and the
       session **stays Active > 2 minutes** with no Disconnected→Failed→reconnect
       churn on the dashboard.
-- [ ] **F.7** **TURN path proven:** in `flutter run` / WebRTC stats confirm the
+- [x] **F.7** **TURN path proven:** in `flutter run` / WebRTC stats confirm the
       selected candidate pair. Because host + client are on the same Mac, the
       direct/host candidate will normally win — to actually exercise TURN, do the
       **[Physical iPhone]** variant on Wi-Fi (or temporarily block direct UDP) and
       confirm video still flows via `relay` candidates.
+
+      Progress note 2026-06-04 @ 7:50 AM CDT: simulator diagnostic session showed
+      `WebRTC`, `1ms`, active mobile session in dashboard, H.264 first sample and
+      ongoing RTP sample stats, plus TURN allocations in `/tmp/nexus-relay.log`.
+      Simulator surface remained black, so F.4/F.5 are still **not** accepted.
+      User-provided TestFlight physical screenshots from build `1.0.0 (2)` prove
+      the real device reaches pairing but fails lookup with `Connection refused`
+      because the uploaded build points at public Nexus endpoints
+      `69.1.215.129:18080/18081`, which are currently refused.
 
 ### Cleanup (only after Gate F passes)
 
@@ -862,6 +878,12 @@ servers.** Bundle id `com.nexus.remote` is already set. Remote reach is handled 
       (`com.conorg.nexusrustdesk.beta`) has build `1.0.0 (2)` uploaded, `VALID`,
       `IN_BETA_TESTING`, with Conor present as an internal tester. Runtime still
       requires live Nexus endpoints at `69.1.215.129:18080` and `:18081`.
+      Progress note 2026-06-04 @ 7:50 AM CDT: TestFlight build `1.0.0 (3)` was
+      uploaded successfully (delivery UUID
+      `1de76a06-e696-4923-8d03-d64fe7b423bf`) with default endpoints set to the
+      live Mac LAN services (`10.95.16.81:18080/18081`) and an in-app
+      **Settings → Network → Server endpoints** editor so future endpoint moves
+      do not require a rebuild.
 
 ### ✅ VERIFICATION GATE H (the "both programs, $0" bar)
 

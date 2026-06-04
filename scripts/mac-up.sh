@@ -27,12 +27,30 @@ echo "LAN_IP=$LAN_IP  rendezvous:$RENDEZVOUS_PORT  relay/TURN:$RELAY_PORT(+3478)
 port_up() { lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1; }
 start() { # name cmd... (logs to /tmp/nexus-<name>.log, pid to .pid)
   local name="$1"; shift
-  if [[ -f "$RUN/nexus-$name.pid" ]] && kill -0 "$(cat "$RUN/nexus-$name.pid")" 2>/dev/null; then
-    echo "  $name already running (pid $(cat "$RUN/nexus-$name.pid"))"; return
+  local pidf="$RUN/nexus-$name.pid"
+  local logf="$RUN/nexus-$name.log"
+  if [[ -f "$pidf" ]]; then
+    local old_pid
+    old_pid="$(cat "$pidf")"
+    if kill -0 "$old_pid" 2>/dev/null; then
+      echo "  $name already running (pid $old_pid)"
+      return
+    fi
+    rm -f "$pidf"
   fi
-  nohup "$@" >"$RUN/nexus-$name.log" 2>&1 &
-  echo $! >"$RUN/nexus-$name.pid"; disown || true
-  echo "  $name started (pid $!) -> $RUN/nexus-$name.log"
+  : >"$logf"
+  nohup "$@" >"$logf" 2>&1 < /dev/null &
+  local pid=$!
+  echo "$pid" >"$pidf"
+  disown "$pid" 2>/dev/null || true
+  sleep 0.3
+  if ! kill -0 "$pid" 2>/dev/null; then
+    echo "  ERROR $name exited immediately; last log lines:"
+    tail -20 "$logf" || true
+    rm -f "$pidf"
+    return 1
+  fi
+  echo "  $name started (pid $pid) -> $logf"
 }
 
 # --- build ---
@@ -79,10 +97,12 @@ for i in {1..30}; do
   [[ -n "${CODE:-}" ]] && break; sleep 1
 done
 # --- screen-recording permission check (the #1 black-video cause) ---
-CAPERR="$(curl -sf -m2 "$DASH/api/status" 2>/dev/null | python3 -c 'import sys,json
+CAPTURE_BAD="$(curl -sf -m2 "$DASH/api/status" 2>/dev/null | python3 -c 'import sys,json
 d=json.load(sys.stdin)
-print(sum(1 for l in d.get("logs",[]) if "capturer" in l.get("message","").lower() or "capture frame" in l.get("message","").lower()))' 2>/dev/null || echo 0)"
-if [[ "${CAPERR:-0}" != "0" ]]; then
+messages=" ".join(l.get("message","").lower() for l in d.get("logs",[]))
+bad=(not d.get("capture_ready", False)) or "host_error" in messages or "cannot capture" in messages or "open macos capturer" in messages
+print("1" if bad else "0")' 2>/dev/null || echo 0)"
+if [[ "${CAPTURE_BAD:-0}" != "0" ]]; then
   echo ""
   echo "⚠️  HOST CANNOT CAPTURE THE SCREEN → video will be BLACK until you grant macOS"
   echo "    permissions to 'Nexus Host' (one-time, needs your password):"

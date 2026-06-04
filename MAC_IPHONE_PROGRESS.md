@@ -153,3 +153,36 @@ TestFlight (or equivalent free-provisioned device build).
   `69.1.215.129:18080`, `69.1.215.129:18081`, and TCP `69.1.215.129:3478`.
   Windows/VPS must run Nexus rendezvous + relay/TURN before pairing can be
   proven from TestFlight.
+
+## 2026-06-04 @ 7:50 AM CDT — real-device TestFlight endpoint fix uploaded
+
+**Physical iPhone evidence from Conor:** TestFlight build `1.0.0 (2)` reaches
+Join Network and the AES/session transition, then fails pairing lookup with
+`Connection refused`. This matches the current network state: public Nexus
+endpoints `69.1.215.129:18080` and `69.1.215.129:18081` are refused from this
+Mac, while the live Mac LAN endpoints are healthy at `10.95.16.81:18080/18081`.
+
+**Fix shipped in code:**
+- Removed the duplicate compile-only mobile `ServerConfig`; `DeviceService`
+  now uses the persisted `serverEndpointsProvider`, so on-device endpoint edits
+  actually affect pairing, health checks, relay tokens, and saved-device refresh.
+- Added **Settings → Network → Server endpoints** to edit rendezvous/relay URLs
+  on-device.
+- Improved pairing lookup failures so they name the unreachable Nexus server
+  and point to Settings instead of showing the raw Dio/library text.
+- Fixed Join Network segmented tabs so `Scan QR` / `Enter Code` expose real
+  semantic tap targets.
+- Hardened `scripts/mac-up.sh` detached process startup and permission warning
+  detection.
+
+**New TestFlight upload:**
+- Built and uploaded `Nexus Remote Beta` build `1.0.0 (3)` with defaults:
+  `RENDEZVOUS_URL=http://10.95.16.81:18080`
+  and `RELAY_URL=http://10.95.16.81:18081`.
+- Upload succeeded, delivery UUID:
+  `1de76a06-e696-4923-8d03-d64fe7b423bf`.
+- App Store Connect processing/indexing is pending as of 7:50 AM CDT.
+
+**Local verification:** `flutter analyze` clean, `flutter test` 12/12 passing,
+and `flutter build ipa --release --build-name=1.0.0 --build-number=3 ...`
+succeeded.
