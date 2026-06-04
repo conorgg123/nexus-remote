@@ -724,6 +724,13 @@ session, input works, then clean up. This is the "fixed once and for all" bar.
       the real device reaches pairing but fails lookup with `Connection refused`
       because the uploaded build points at public Nexus endpoints
       `69.1.215.129:18080/18081`, which are currently refused.
+      Progress note 2026-06-04 @ 9:02 AM CDT: current Mac host dashboard, opened
+      in the in-app browser, shows `Workstation`, `macOS`, Capture `Ready`, Input
+      `Ready`, Relay `Active`, Signaling `Connected`, Relay `Connected`, local IP
+      `10.95.16.81`, and a live pairing code. Direct LAN lookup for that code
+      returns `Nexus Host`, `platform=macos`, `local_ip=10.95.16.81`, and
+      `status=online`. F.4/F.5 remain unchecked because physical iPhone build 3
+      video/input proof is still missing.
 
 ### Cleanup (only after Gate F passes)
 
@@ -888,6 +895,13 @@ servers.** Bundle id `com.nexus.remote` is already set. Remote reach is handled 
       shows build `1.0.0 (3)` is `VALID` and attached to internal group
       `First Test Group`; Conor is present as internal tester. Next proof is
       installing build 3 on the physical iPhone and verifying live video + input.
+      Progress note 2026-06-04 @ 9:02 AM CDT: direct App Store Connect API checks
+      show build `1.0.0 (3)` / build id
+      `1de76a06-e696-4923-8d03-d64fe7b423bf` is `VALID`, `expired=false`,
+      uploaded `2026-06-04T05:50:02-07:00`, belongs to marketing version
+      `1.0.0`, and is present in internal group `First Test Group`. Conor
+      (`conor.ghobrial@gmail.com`) is present as tester. H.6/H.7 remain unchecked
+      because physical install/live-video/input proof is still pending.
 
 ### ✅ VERIFICATION GATE H (the "both programs, $0" bar)
 

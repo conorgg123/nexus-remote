@@ -193,3 +193,28 @@ succeeded.
 **Next physical gate:** install/update to TestFlight build `1.0.0 (3)`, enter the
 current Mac host pairing code from `http://127.0.0.1:9080`, then verify live
 desktop video and input on the iPhone.
+
+## 2026-06-04 @ 9:02 AM CDT — current local/TestFlight proof refreshed
+
+**Mac host/dashboard proof:**
+- In-app browser opened `http://127.0.0.1:9080` and showed `Nexus Remote — Host
+  Daemon`, `Workstation`, `macOS`, Capture `Ready`, Input `Ready`, Relay `Active`,
+  Signaling `Connected`, Relay `Connected`, local IP `10.95.16.81`, and a live
+  pairing code.
+- Dashboard API showed `daemon_running=true`, `signaling_connected=true`,
+  `capture_ready=true`, `input_ready=true`, `relay_active=true`, and
+  `stun_connected=true`.
+- Rendezvous lookup over LAN for the current code returned `Nexus Host`,
+  `platform=macos`, `local_ip=10.95.16.81`, and `status=online`.
+
+**TestFlight/App Store Connect proof:**
+- Direct App Store Connect API query shows build `1.0.0 (3)` / build id
+  `1de76a06-e696-4923-8d03-d64fe7b423bf` is `VALID`, `expired=false`, uploaded
+  `2026-06-04T05:50:02-07:00`.
+- Direct pre-release query shows build 3 belongs to marketing version `1.0.0`.
+- Internal group `First Test Group` is present/internal; its build list contains
+  build 3, and Conor (`conor.ghobrial@gmail.com`) is present as tester.
+
+**Still not complete:** F.4/F.5/H.7 remain open until a physical iPhone running
+TestFlight build `1.0.0 (3)` shows live macOS desktop video and working
+trackpad/keyboard.
