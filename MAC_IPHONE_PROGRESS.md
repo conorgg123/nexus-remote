@@ -292,3 +292,27 @@ the Mac Wi-Fi subnet.
 
 **Still not complete:** physical iPhone must pair against `10.95.160.3` and show
 live desktop video plus working input.
+
+## 2026-06-04 @ 10:15 AM CDT — TestFlight build 4 uploaded and valid
+
+**Build/upload:**
+- Built `Nexus Remote Beta` build `1.0.0 (4)` from
+  `codex/nexus-testflight-beta` commit `fd16ad7`.
+- Dart defines embedded:
+  `RENDEZVOUS_URL=http://10.95.160.3:18080`,
+  `SIGNALING_URL=ws://10.95.160.3:18080/api/v1/signaling`,
+  `RELAY_URL=http://10.95.160.3:18081`.
+- IPA metadata verified before upload:
+  `CFBundleIdentifier=com.conorg.nexusrustdesk.beta`,
+  `CFBundleShortVersionString=1.0.0`, `CFBundleVersion=4`.
+- Upload succeeded with delivery UUID/build id
+  `b71689ac-f85a-488f-acd7-34f02fb65e4c`.
+
+**App Store Connect proof:**
+- `verify-testflight-build.mjs --require-ready --wait` reports build
+  `1.0.0 (4)` present and `processingState=VALID`.
+- Internal group `First Test Group` is present/internal, has 1 tester, and
+  already contains build 4.
+
+**Still not complete:** physical iPhone must install TestFlight build 4, pair
+with the current Mac code, and prove live desktop video plus working input.

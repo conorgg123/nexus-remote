@@ -756,6 +756,11 @@ session, input works, then clean up. This is the "fixed once and for all" bar.
       `http://10.95.160.3:18081`, TURN is `10.95.160.3:3478`, and fresh pairing
       code is `Y7IPOL`. F.4/F.5 remain open until the phone shows live desktop
       video and working input.
+      Progress note 2026-06-04 @ 10:15 AM CDT: TestFlight build `1.0.0 (4)` was
+      built, uploaded, processed `VALID`, and is already attached to internal
+      group `First Test Group`. Build 4 embeds the Wi-Fi endpoints
+      `10.95.160.3:18080/18081` and resets stale saved `10.95.16.81` endpoints.
+      F.4/F.5 remain open until physical iPhone build 4 proves live video/input.
 
 ### Cleanup (only after Gate F passes)
 

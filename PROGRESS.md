@@ -2,7 +2,7 @@
 
 ## Current Phase: TestFlight Internal Beta + Public Nexus Endpoint Bring-Up
 
-**Last Updated:** 2026-06-04 @ 10:03 AM CDT
+**Last Updated:** 2026-06-04 @ 10:15 AM CDT
 
 ---
 
@@ -23,8 +23,8 @@
 | CI: Rust + Flutter + Go | Done | PR #2 run `26949367865` green: Rust Checks, Rust Build, Go Checks, Flutter Checks, Android/iOS builds |
 | E2E smoke script | Done | `scripts/e2e-local.ps1` |
 | Host web dashboard (localhost:9080) | Done | All sidebar pages + settings API |
-| Full LAN/session on real device | Blocked on physical proof | Latest physical iPhone/TestFlight screenshot proves build `1.0.0 (3)` reaches the improved pairing path but cannot reach `http://10.95.16.81:18080`; this is the Mac Ethernet IP, not the phone-reachable Wi-Fi IP. 10:03 AM CDT proof: patched Mac stack is live at `10.95.160.3`, pairing code `Y7IPOL`, daemon/signaling/capture/input/relay/STUN all true, LAN lookup returns `Nexus Host`, and relay returns TURN URLs on `10.95.160.3:3478`. Simulator decode remains diagnostic only. **Only remaining hard gate:** physical iPhone/TestFlight live video + input proof after using/uploading Wi-Fi endpoint build. |
-| TestFlight upload | Done | `Nexus Remote Beta` (`com.conorg.nexusrustdesk.beta`) build `1.0.0 (3)`, delivery UUID/build id `1de76a06-e696-4923-8d03-d64fe7b423bf`, App Store Connect `processingState=VALID`, `expired=false`, group `First Test Group` contains build 3, Conor present as tester. 9:07 AM CDT: release helper `verify-testflight-build.mjs --require-ready` now passes live for build 3 after fixing sparse App Store Connect payload matching. |
+| Full LAN/session on real device | Blocked on physical proof | Latest physical iPhone/TestFlight screenshot proves build `1.0.0 (3)` reaches the improved pairing path but cannot reach `http://10.95.16.81:18080`; this is the Mac Ethernet IP, not the phone-reachable Wi-Fi IP. 10:15 AM CDT proof: patched Mac stack is live at `10.95.160.3`, pairing code `Y7IPOL`, daemon/signaling/capture/input/relay/STUN all true, LAN lookup returns `Nexus Host`, relay returns TURN URLs on `10.95.160.3:3478`, and TestFlight build `1.0.0 (4)` is VALID with Wi-Fi endpoint defaults. Simulator decode remains diagnostic only. **Only remaining hard gate:** physical iPhone/TestFlight build 4 live video + input proof. |
+| TestFlight upload | Done | `Nexus Remote Beta` (`com.conorg.nexusrustdesk.beta`) build `1.0.0 (4)`, delivery UUID/build id `b71689ac-f85a-488f-acd7-34f02fb65e4c`, App Store Connect `processingState=VALID`, group `First Test Group` already contains build 4, Conor present as tester. Build 4 defaults to `10.95.160.3:18080/18081` and resets stale saved `10.95.16.81` endpoints. |
 | Computer packages | In progress | macOS host app zip exists at `dist/NexusHost-macOS.zip`; Windows setup is script/doc based via `scripts/start-windows-for-ios.ps1` and `docs/WINDOWS-TESTFLIGHT-SETUP.md`. |
 
 ---
