@@ -114,3 +114,24 @@ runtime prompt/toggle still routes through the locked pane).
   `dist/NexusHost-macOS.zip`.
 - Windows program path is script-driven from repo:
   `scripts/start-windows-for-ios.ps1 -SkipDocker -PublicIp 69.1.215.129`.
+
+## 2026-06-04 @ 6:02 AM CDT — simulator demoted, merge branch repaired
+
+**Simulator/device rule now explicit:** simulator video decode is diagnostic only.
+It may show a black or inaccurate H.264 surface even when WebRTC stats and host
+H.264 dumps are valid. Final video acceptance must be a physical iPhone running
+TestFlight (or equivalent free-provisioned device build).
+
+**GitHub/private repo:**
+- Merged latest `origin/main` into private PR branch
+  `codex/nexus-testflight-beta` (`dc9502e`).
+- Resolved host merge drift by keeping the live-debug H.264 loop and adapting it
+  to upstream's settings-only `SessionControl`.
+- Local verification after merge: `cargo check`, rendezvous `go build`, relay
+  `go build`, `flutter analyze`, and `git diff --check` all pass.
+
+**Still blocked for real TestFlight pairing:**
+- Public checks from this Mac still refuse:
+  `69.1.215.129:18080`, `69.1.215.129:18081`, and TCP `69.1.215.129:3478`.
+- Until the Windows/VPS side starts Nexus rendezvous + relay/TURN on those
+  public ports, the TestFlight app cannot complete the live pairing path.

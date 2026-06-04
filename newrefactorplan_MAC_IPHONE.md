@@ -140,6 +140,12 @@ development provisioning** (Phase H). Remote (off-Wi-Fi) use goes over a
 **TestFlight + notarization stay optional** (the only paid extras). Physical-iPhone
 steps remain inline as **[Physical iPhone]** notes.
 
+> **2026-06-04 correction after TestFlight bring-up:** keep the simulator as a
+> signaling/UI diagnostic only. It can report valid WebRTC state, decoded frames,
+> and renderer attachment while still showing an inaccurate black H.264 surface.
+> The release video proof is now a **physical iPhone running the TestFlight build**
+> (or the free-provisioned equivalent) showing the live desktop.
+
 ---
 
 ## 0.2 Reference image — the product UX we are building toward
@@ -676,6 +682,11 @@ session, input works, then clean up. This is the "fixed once and for all" bar.
       **Connect** tapped (image ② button).
 
 ### ✅ VERIFICATION GATE F (all must pass)
+
+> **2026-06-04 verification correction:** F.3/F.6/F.7 may be diagnosed in the
+> simulator, but F.4/F.5 acceptance must be proven on a physical iPhone/TestFlight
+> run. Simulator black video is not by itself a release blocker when host H.264
+> dumps decode to visible desktop frames and device/TestFlight remains untested.
 
 - [ ] **F.3** **Host log**, within ~5 s of the offer:
       `ffmpeg encoder: h264_videotoolbox` → `add_track: H.264 video track added` →

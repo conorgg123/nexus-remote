@@ -2,7 +2,7 @@
 
 ## Current Phase: TestFlight Internal Beta + Public Nexus Endpoint Bring-Up
 
-**Last Updated:** 2026-06-04 @ 5:45 AM CDT
+**Last Updated:** 2026-06-04 @ 6:02 AM CDT
 
 ---
 
@@ -23,7 +23,7 @@
 | CI: Rust + Flutter + Go | Done | `.github/workflows/ci.yml` |
 | E2E smoke script | Done | `scripts/e2e-local.ps1` |
 | Host web dashboard (localhost:9080) | Done | All sidebar pages + settings API |
-| Full LAN/session on real device | In progress | iOS TestFlight build `1.0.0 (2)` is `VALID` and `IN_BETA_TESTING`; Conor is an internal tester. Host H.264 path emits real macOS frames, but simulator rendering remains unreliable. **Pending:** physical iPhone proof and live Nexus endpoints on `69.1.215.129:18080/18081` (currently refused from this Mac). |
+| Full LAN/session on real device | In progress | iOS TestFlight build `1.0.0 (2)` is `VALID` and `IN_BETA_TESTING`; Conor is an internal tester. Host H.264 path emits real macOS frames. Simulator decode is diagnostic only and may be inaccurate/black. **Pending:** physical iPhone/TestFlight proof and live Nexus endpoints on `69.1.215.129:18080/18081` (currently refused from this Mac). |
 | TestFlight upload | Done | `Nexus Remote Beta` (`com.conorg.nexusrustdesk.beta`) build `1.0.0 (2)`, delivery UUID `4a048732-c22b-4236-9203-92344c185c7c`. |
 | Computer packages | In progress | macOS host app zip exists at `dist/NexusHost-macOS.zip`; Windows setup is script/doc based via `scripts/start-windows-for-ios.ps1` and `docs/WINDOWS-TESTFLIGHT-SETUP.md`. |
 
