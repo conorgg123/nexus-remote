@@ -238,3 +238,22 @@ queries `/v1/builds/{id}/preReleaseVersion` for build-number candidates.
 
 **Still not complete:** this proves TestFlight readiness only. Physical iPhone
 build 3 live desktop + input proof remains the acceptance gate.
+
+## 2026-06-04 @ 9:09 AM CDT — blocked on physical iPhone proof
+
+**Current readiness:**
+- Mac host dashboard API: `pairing_code=DO3IM7`, `daemon_running=true`,
+  `signaling_connected=true`, `capture_ready=true`, `input_ready=true`,
+  `relay_active=true`, `stun_connected=true`, `local_ip=10.95.16.81`,
+  `os_label=macOS`.
+- Live TestFlight verifier:
+  `NEXUS_TESTFLIGHT_BUILD=present`,
+  `NEXUS_TESTFLIGHT_BUILD_VERSION=1.0.0`,
+  `NEXUS_TESTFLIGHT_BUILD_NUMBER=3`,
+  `NEXUS_TESTFLIGHT_PROCESSING_STATE=VALID`.
+
+**Blocking gate:** F.4/F.5/H.7 require physical iPhone TestFlight build 3 proof.
+Codex cannot operate the user's iPhone or inspect TestFlight device video/input
+without a user-provided screenshot/report/live diagnostic from that device.
+No later phase may be honestly marked complete under the plan until that evidence
+exists.

@@ -731,6 +731,11 @@ session, input works, then clean up. This is the "fixed once and for all" bar.
       returns `Nexus Host`, `platform=macos`, `local_ip=10.95.16.81`, and
       `status=online`. F.4/F.5 remain unchecked because physical iPhone build 3
       video/input proof is still missing.
+      Progress note 2026-06-04 @ 9:09 AM CDT: Mac host remains live with
+      `pairing_code=DO3IM7`, `os_label=macOS`, `local_ip=10.95.16.81`, and
+      daemon/signaling/capture/input/relay/STUN all true. F.4/F.5 remain blocked
+      on physical iPhone TestFlight build 3 video/input proof; simulator evidence
+      is explicitly non-authoritative per this gate.
 
 ### Cleanup (only after Gate F passes)
 
@@ -910,6 +915,10 @@ servers.** Bundle id `com.nexus.remote` is already set. Remote reach is handled 
       `NEXUS_TESTFLIGHT_BUILD=present` and `NEXUS_TESTFLIGHT_PROCESSING_STATE=VALID`.
       H.6/H.7 remain unchecked because physical install/live-video/input proof is
       still pending.
+      Progress note 2026-06-04 @ 9:09 AM CDT: live TestFlight verifier still
+      reports build `1.0.0 (3)` present/VALID. H.6/H.7 remain blocked because
+      Codex cannot operate the physical iPhone or inspect real-device video/input
+      without a user-provided screenshot/report/live diagnostic from that device.
 
 ### ✅ VERIFICATION GATE H (the "both programs, $0" bar)
 
