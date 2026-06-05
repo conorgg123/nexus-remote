@@ -288,6 +288,12 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
 
     ref.listen(sessionStateProvider(widget.deviceId), (previous, next) {
       next.whenData((state) {
+        if (state != SessionState.connected && _fallbackFrame != null) {
+          setState(() {
+            _fallbackFrame = null;
+            _fallbackFrameReceivedAt = null;
+          });
+        }
         if (state == SessionState.connected &&
             previous?.valueOrNull != SessionState.connected &&
             settings.hapticFeedback) {
@@ -1093,7 +1099,7 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
 
     final message = switch (state) {
       SessionState.connecting => 'Connecting to host…',
-      SessionState.signaling => 'Waiting for Windows to answer…',
+      SessionState.signaling => 'Waiting for host to answer…',
       SessionState.reconnecting => attempt > 0
           ? 'Reconnecting… (attempt $attempt of $maxAttempts)'
           : 'Reconnecting via relay…',

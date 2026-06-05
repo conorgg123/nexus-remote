@@ -137,18 +137,41 @@ async fn main() -> Result<()> {
     drop(cfg);
 
     match ScreenCapturer::new(capture_config.clone()) {
-        Ok(mut capturer) => {
+        Ok(capturer) => {
             let monitor_count = capturer.monitors().len();
-            match capturer.initialize() {
-                Ok(()) => {
-                    info!("Screen capture initialized ({monitor_count} monitors)");
-                    dashboard_state.write().await.capture_ready = true;
+
+            #[cfg(target_os = "macos")]
+            {
+                let ready = macos_permissions::screen_recording_granted();
+                info!(
+                    "Screen capture monitors enumerated ({monitor_count} monitors); live macOS capturer opens per session"
+                );
+                let mut dash = dashboard_state.write().await;
+                dash.capture_ready = ready;
+                if ready {
+                    dash.push_log("info", "Screen capture permission ready");
+                } else {
+                    dash.push_log(
+                        "warn",
+                        "Screen Recording permission missing; enable Nexus Host in System Settings",
+                    );
                 }
-                Err(e) => {
-                    warn!("Screen capture probe failed: {e:#}");
-                    let mut dash = dashboard_state.write().await;
-                    dash.capture_ready = false;
-                    dash.push_log("warn", format!("Screen capture unavailable: {e}"));
+            }
+
+            #[cfg(not(target_os = "macos"))]
+            {
+                let mut capturer = capturer;
+                match capturer.initialize() {
+                    Ok(()) => {
+                        info!("Screen capture initialized ({monitor_count} monitors)");
+                        dashboard_state.write().await.capture_ready = true;
+                    }
+                    Err(e) => {
+                        warn!("Screen capture probe failed: {e:#}");
+                        let mut dash = dashboard_state.write().await;
+                        dash.capture_ready = false;
+                        dash.push_log("warn", format!("Screen capture unavailable: {e}"));
+                    }
                 }
             }
         }

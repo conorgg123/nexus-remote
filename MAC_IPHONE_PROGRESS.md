@@ -450,3 +450,54 @@ black.
 
 **Still not complete:** physical iPhone must install TestFlight build 6 and prove
 visible live desktop plus working input.
+
+## 2026-06-04 @ 10:08 PM CDT — build 7 fixes stale fallback UI and macOS launch crash
+
+**Real-device finding:** TestFlight build 6 showed a visible fallback frame, but
+the overlay said `Waiting for Windows to answer...` and diagnostics showed
+`pc=Closed`, `ice=Closed`, `dc=closed`, `frame_rx=0`. That meant the visible
+image was stale fallback content from a prior session while the current session
+was not connected.
+
+**Mac-side finding:** The host was relaunching/crashing under launchd. Crash
+reports pointed at Apple `CGYDisplayStreamFrameAvailable`, triggered by the
+startup capture probe opening a macOS `scrap`/CGDisplayStream before any real
+session. The signed app itself had permissions; the readiness probe was the bad
+part.
+
+**Fix applied:**
+- Mobile clears `_fallbackFrame` whenever session state leaves `connected`, so a
+  closed/reconnecting session cannot look like a live stream.
+- Mobile overlay now says `Waiting for host to answer...`, not Windows.
+- macOS host no longer calls `capturer.initialize()` at daemon startup. It only
+  enumerates monitors and checks Screen Recording permission; the live capturer
+  opens inside the WebRTC video session.
+- `scripts/mac-up.sh` forces host debug logging via
+  `NEXUS_HOST_RUST_LOG` default `nexus_host_daemon=debug,webrtc=warn,webrtc_ice=warn`.
+
+**Build/upload:**
+- Rebuilt signed `/Users/conorg/Documents/nexus-remote-main/dist/Nexus Host.app`.
+- Restarted Mac stack successfully; dashboard stayed up after a 15s stability
+  probe with `capture_ready=true`, `input_ready=true`,
+  `signaling_connected=true`, `relay_active=true`, `stun_connected=true`.
+- Built and uploaded `Nexus Remote Beta` build `1.0.0 (7)`.
+- Delivery/build id: `bf0c44cd-7c62-4695-b40c-cc47198c137c`.
+
+**App Store Connect proof:**
+- `verify-testflight-build.mjs --require-ready --wait` reports build
+  `1.0.0 (7)` present and `processingState=VALID`.
+- Internal group `First Test Group` already contains build 7.
+
+**Verification run:**
+- `flutter analyze`
+- `flutter test`
+- `cargo fmt`
+- `cargo check`
+- `cargo test`
+- `bash -n scripts/mac-up.sh scripts/mac-down.sh scripts/build-host-app.sh`
+- `git diff --check`
+- `scripts/build-host-app.sh`
+- `scripts/mac-down.sh && scripts/mac-up.sh`
+
+**Still not complete:** physical iPhone must install TestFlight build 7 and prove
+visible live desktop plus working input.

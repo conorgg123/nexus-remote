@@ -105,7 +105,7 @@ set_host_env() {
   launchctl setenv NEXUS_RELAY_URL "http://$LAN_IP:$RELAY_PORT"
   launchctl setenv NEXUS_VIDEO_CODEC "$VIDEO_CODEC"
   launchctl setenv NEXUS_LOG_DIR "$RUN/nexus-host-daemon-logs"
-  launchctl setenv RUST_LOG "${RUST_LOG:-nexus_host_daemon=info,webrtc=warn}"
+  launchctl setenv RUST_LOG "${NEXUS_HOST_RUST_LOG:-nexus_host_daemon=debug,webrtc=warn,webrtc_ice=warn}"
 }
 
 stop_host_if_running() {

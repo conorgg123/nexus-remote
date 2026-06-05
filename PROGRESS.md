@@ -2,7 +2,7 @@
 
 ## Current Phase: TestFlight Internal Beta + Public Nexus Endpoint Bring-Up
 
-**Last Updated:** 2026-06-04 @ 9:51 PM CDT
+**Last Updated:** 2026-06-04 @ 10:08 PM CDT
 
 ---
 
@@ -23,9 +23,9 @@
 | CI: Rust + Flutter + Go | Done | PR #2 run `26949367865` green: Rust Checks, Rust Build, Go Checks, Flutter Checks, Android/iOS builds |
 | E2E smoke script | Done | `scripts/e2e-local.ps1` |
 | Host web dashboard (localhost:9080) | Done | All sidebar pages + settings API |
-| Full LAN/session on real device | Blocked on physical proof | Real iPhone/TestFlight build 6 has the latest fix: mobile now prefers verified fallback JPEG frames over the black native `RTCVideoView`, while still keeping H.264/WebRTC and all Nexus controls. Live diagnostics now report app-side data-channel/message/frame counts plus Mac-side capture/fallback/RTP pipeline state. Mac dashboard is healthy: `capture_ready=true`, `input_ready=true`, signaling/relay/STUN true. **Only remaining hard gate:** physical iPhone/TestFlight build 6 visible live desktop + input proof. |
-| TestFlight upload | Done | `Nexus Remote Beta` (`com.conorg.nexusrustdesk.beta`) build `1.0.0 (6)`, delivery/build id `75cb4e45-9124-4fe5-be90-8323358749db`, App Store Connect `processingState=VALID`, group `First Test Group` already contains build 6, Conor present as tester. Build 6 defaults to `10.95.160.3:18080/18081` and includes fallback-preferred rendering plus comprehensive live diagnostics. |
-| Computer packages | In progress | macOS host app was rebuilt in `dist/Nexus Host.app` with H.264 + fallback-frame support and launchd-safe env/logging (`PATH`, `NEXUS_LOG_DIR`, direct signed-binary launch); macOS host zip exists at `dist/NexusHost-macOS.zip`; Windows setup is script/doc based via `scripts/start-windows-for-ios.ps1` and `docs/WINDOWS-TESTFLIGHT-SETUP.md`. |
+| Full LAN/session on real device | Blocked on physical proof | Real iPhone/TestFlight build 7 has the latest fix: mobile clears stale fallback frames when the session leaves `connected`, says “host” instead of “Windows,” and still prefers verified fallback JPEG frames over the black native `RTCVideoView` while keeping H.264/WebRTC and all Nexus controls. Mac host launch crash was fixed by skipping the startup CGDisplayStream probe on macOS; live capturer now opens only inside a real session. **Only remaining hard gate:** physical iPhone/TestFlight build 7 visible live desktop + input proof. |
+| TestFlight upload | Done | `Nexus Remote Beta` (`com.conorg.nexusrustdesk.beta`) build `1.0.0 (7)`, delivery/build id `bf0c44cd-7c62-4695-b40c-cc47198c137c`, App Store Connect `processingState=VALID`, group `First Test Group` already contains build 7, Conor present as tester. Build 7 defaults to `10.95.160.3:18080/18081`. |
+| Computer packages | In progress | macOS host app was rebuilt in `dist/Nexus Host.app` with H.264 + fallback-frame support and launchd-safe env/logging (`PATH`, `NEXUS_LOG_DIR`, direct signed-binary launch, debug `RUST_LOG`); startup no longer opens/crashes a CGDisplayStream. macOS host zip exists at `dist/NexusHost-macOS.zip`; Windows setup is script/doc based via `scripts/start-windows-for-ios.ps1` and `docs/WINDOWS-TESTFLIGHT-SETUP.md`. |
 
 ---
 

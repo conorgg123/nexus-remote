@@ -977,6 +977,18 @@ servers.** Bundle id `com.nexus.remote` is already set. Remote reach is handled 
       Homebrew `ffmpeg` on PATH, and a longer dashboard wait; dashboard reports
       capture/input/signaling/relay/STUN healthy. H.6/H.7 remain unchecked until
       physical iPhone build 6 proves visible live desktop plus working input.
+      Progress note 2026-06-04 @ 10:08 PM CDT: build 6 proved fallback rendering
+      worked but also exposed stale fallback UI during reconnect (`pc=Closed`,
+      `dc=closed`, `frame_rx=0`) and the overlay still said Windows. Build
+      `1.0.0 (7)` now clears fallback frames whenever the session leaves
+      `connected` and says `Waiting for host to answer...`. Mac launch crash was
+      traced to Apple `CGYDisplayStreamFrameAvailable` from the startup
+      `scrap`/CGDisplayStream probe; macOS startup now only enumerates monitors
+      and checks Screen Recording permission, opening the live capturer only
+      inside a real WebRTC video session. Build/upload id
+      `bf0c44cd-7c62-4695-b40c-cc47198c137c` is `VALID` and attached to
+      internal group `First Test Group`. H.6/H.7 remain unchecked until physical
+      iPhone build 7 proves visible live desktop plus working input.
 
 ### ✅ VERIFICATION GATE H (the "both programs, $0" bar)
 
