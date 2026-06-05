@@ -954,6 +954,16 @@ servers.** Bundle id `com.nexus.remote` is already set. Remote reach is handled 
       (delivery/build id `8ca89c4f-390c-4561-9e2d-f63e067a427c`). H.6/H.7
       remain unchecked until the physical iPhone installs build 5 and proves
       live desktop video plus working input.
+      Progress note 2026-06-04 @ 9:25 PM CDT: build 5 diagnostics then showed
+      `host_error: open macOS capturer: other error`. Root cause was a stale
+      macOS TCC grant after the host app was rebuilt with an ad-hoc signature.
+      `scripts/build-host-app.sh` now uses the stable Apple Development signing
+      identity when available, host startup probes the real capturer before
+      setting `capture_ready=true`, and the macOS capturer error now names the
+      Screen Recording fix. The current signed `Nexus Host.app` was removed and
+      re-added in Screen & System Audio Recording and Accessibility; logs now
+      show both permissions granted and `macOS capturer initialized for monitor
+      0 (2560x1440)`. H.6/H.7 remain unchecked until physical iPhone proof.
 
 ### ✅ VERIFICATION GATE H (the "both programs, $0" bar)
 

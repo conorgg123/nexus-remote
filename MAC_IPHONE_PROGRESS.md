@@ -366,3 +366,34 @@ H.264 proof on Mac. Failure was the iOS renderer/decode path, not screen capture
 
 **Still not complete:** physical iPhone must install TestFlight build 5, pair
 with the current Mac code, and prove live desktop video plus working input.
+
+## 2026-06-04 @ 9:25 PM CDT — macOS Screen Recording grant repaired
+
+**Real-device finding:** TestFlight build 5 still showed black video, but live
+diagnostics changed to `host_error: open macOS capturer: other error`.
+
+**Root cause:** the rebuilt host app was ad-hoc signed, changing the macOS TCC
+identity. System Settings still showed `Nexus Host.app` enabled, but the runtime
+API reported Screen Recording/Accessibility missing for the current build.
+
+**Fix applied:**
+- `scripts/build-host-app.sh` now signs `Nexus Host.app` with the stable Apple
+  Development identity when available, falling back to ad-hoc only if no local
+  identity exists.
+- Host startup now probes the real capturer, not just monitor enumeration, before
+  reporting `capture_ready=true`.
+- macOS capturer errors now explain the Screen Recording fix instead of returning
+  only `other error`.
+- Removed/re-added current `/Users/conorg/Documents/nexus-remote-main/dist/Nexus Host.app`
+  in Screen & System Audio Recording and Accessibility, then restarted the stack.
+
+**Current proof:**
+- Logs report `macOS Screen Recording permission granted`.
+- Logs report `macOS Accessibility permission granted`.
+- Logs report `macOS capturer initialized for monitor 0 (2560x1440)`.
+- Dashboard API reports `capture_ready=true`, `input_ready=true`,
+  `signaling_connected=true`, `relay_active=true`, `stun_connected=true`.
+- Fresh pairing code: `KKUTF6`.
+
+**Still not complete:** physical iPhone must pair with build 5 and prove visible
+desktop plus working input.

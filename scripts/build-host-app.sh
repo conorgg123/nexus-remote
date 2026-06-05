@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Build dist/Nexus Host.app — release host binary, bundled + ad-hoc signed.
-# Stable signed identity (com.nexus.remote.host) so the macOS Screen-Recording /
-# Accessibility grants stick. Free (ad-hoc); Developer-ID notarization optional/paid.
+# Build dist/Nexus Host.app — release host binary, bundled + signed.
+# Prefer a stable Apple codesigning identity so macOS Screen Recording /
+# Accessibility grants survive rebuilds. Falls back to ad-hoc only when no local
+# signing identity exists.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT"
 export PATH="$HOME/.cargo/bin:$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH"
@@ -34,8 +35,26 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 PLIST
 fi
 
-echo "==> ad-hoc codesign"
-codesign --force --deep --sign - "$APP"
+signing_identity="${NEXUS_HOST_CODESIGN_IDENTITY:-}"
+if [[ -z "$signing_identity" ]]; then
+  signing_identity="$(
+    security find-identity -v -p codesigning 2>/dev/null \
+      | awk -F'"' '/Apple Development:/ { print $2; exit }'
+  )"
+fi
+if [[ -z "$signing_identity" ]]; then
+  signing_identity="$(
+    security find-identity -v -p codesigning 2>/dev/null \
+      | awk -F'"' '/Apple Distribution:/ { print $2; exit }'
+  )"
+fi
+if [[ -z "$signing_identity" ]]; then
+  signing_identity="-"
+  echo "==> codesign: ad-hoc fallback"
+else
+  echo "==> codesign: $signing_identity"
+fi
+codesign --force --deep --sign "$signing_identity" "$APP"
 codesign --verify --verbose=2 "$APP"
 xattr -dr com.apple.quarantine "$APP" 2>/dev/null || true
 echo "==> built: $ROOT/$APP"

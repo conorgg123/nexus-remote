@@ -103,7 +103,20 @@ async fn main() -> Result<()> {
         dash.apply_config(&cfg);
         dash.auto_start = auto_start_enabled;
         dash.input_ready = true;
-        dash.capture_ready = true;
+        #[cfg(target_os = "macos")]
+        {
+            dash.capture_ready = macos_permissions::screen_recording_granted();
+            if !dash.capture_ready {
+                dash.push_log(
+                    "warn",
+                    "Screen Recording permission missing; enable Nexus Host in System Settings",
+                );
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            dash.capture_ready = true;
+        }
         dash.public_key_preview = pk_b64.chars().take(20).collect::<String>() + "…";
         dash.public_key_fingerprint = dashboard::fingerprint_public_key(&pk_b64);
         dash.push_log("info", "Daemon started successfully");
@@ -124,11 +137,29 @@ async fn main() -> Result<()> {
     };
     drop(cfg);
 
-    let _capturer = ScreenCapturer::new(capture_config.clone())?;
-    info!(
-        "Screen capture initialized ({} monitors)",
-        _capturer.monitors().len()
-    );
+    match ScreenCapturer::new(capture_config.clone()) {
+        Ok(mut capturer) => {
+            let monitor_count = capturer.monitors().len();
+            match capturer.initialize() {
+                Ok(()) => {
+                    info!("Screen capture initialized ({monitor_count} monitors)");
+                    dashboard_state.write().await.capture_ready = true;
+                }
+                Err(e) => {
+                    warn!("Screen capture probe failed: {e:#}");
+                    let mut dash = dashboard_state.write().await;
+                    dash.capture_ready = false;
+                    dash.push_log("warn", format!("Screen capture unavailable: {e}"));
+                }
+            }
+        }
+        Err(e) => {
+            warn!("Screen capture setup failed: {e:#}");
+            let mut dash = dashboard_state.write().await;
+            dash.capture_ready = false;
+            dash.push_log("warn", format!("Screen capture unavailable: {e}"));
+        }
+    }
 
     let input = Arc::new(Mutex::new(InputHandler::new()?));
     info!("Input handler initialized");

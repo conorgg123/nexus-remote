@@ -21,6 +21,10 @@ pub fn request_macos_privacy_permissions() {
     request_accessibility();
 }
 
+pub fn screen_recording_granted() -> bool {
+    unsafe { CGPreflightScreenCaptureAccess() }
+}
+
 fn request_screen_recording() {
     let allowed = unsafe { CGPreflightScreenCaptureAccess() };
     if allowed {

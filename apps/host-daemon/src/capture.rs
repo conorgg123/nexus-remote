@@ -448,8 +448,15 @@ impl MacCapturer {
         let display = displays.remove(monitor_index);
         let width = display.width() as u32;
         let height = display.height() as u32;
-        let inner = scrap::Capturer::new(display)
-            .map_err(|e| anyhow::anyhow!("open macOS capturer: {e}"))?;
+        let inner = scrap::Capturer::new(display).map_err(|e| {
+            if !crate::macos_permissions::screen_recording_granted() {
+                anyhow::anyhow!(
+                    "open macOS capturer: Screen Recording permission missing for Nexus Host. Enable it in System Settings > Privacy & Security > Screen & System Audio Recording, then restart Nexus Host."
+                )
+            } else {
+                anyhow::anyhow!("open macOS capturer: {e}")
+            }
+        })?;
 
         Ok(Self {
             monitor_index,

@@ -2,7 +2,7 @@
 
 ## Current Phase: TestFlight Internal Beta + Public Nexus Endpoint Bring-Up
 
-**Last Updated:** 2026-06-04 @ 9:03 PM CDT
+**Last Updated:** 2026-06-04 @ 9:25 PM CDT
 
 ---
 
@@ -23,7 +23,7 @@
 | CI: Rust + Flutter + Go | Done | PR #2 run `26949367865` green: Rust Checks, Rust Build, Go Checks, Flutter Checks, Android/iOS builds |
 | E2E smoke script | Done | `scripts/e2e-local.ps1` |
 | Host web dashboard (localhost:9080) | Done | All sidebar pages + settings API |
-| Full LAN/session on real device | Blocked on physical proof | Real iPhone/TestFlight build 4 proved WebRTC connects with low latency but native iOS video rendering stayed black. Option 1 is now implemented: host sends a RustDesk-style fallback live JPEG frame stream over the existing encrypted WebRTC data channel while keeping Nexus pairing/UI/control. 9:03 PM CDT proof: patched Mac stack is live at `10.95.160.3`, daemon/signaling/capture/input/relay/STUN all true, and TestFlight build `1.0.0 (5)` is VALID + attached to internal group. **Only remaining hard gate:** physical iPhone/TestFlight build 5 live desktop + input proof. |
+| Full LAN/session on real device | Blocked on physical proof | Real iPhone/TestFlight build 4 proved WebRTC connects with low latency but native iOS video rendering stayed black. Option 1 is now implemented: host sends a RustDesk-style fallback live JPEG frame stream over the existing encrypted WebRTC data channel while keeping Nexus pairing/UI/control. 9:25 PM CDT proof: Mac TCC stale entry was removed/re-added for the Apple-signed `Nexus Host.app`; dashboard now reports `capture_ready=true`, `input_ready=true`, signaling/relay/STUN true, and TestFlight build `1.0.0 (5)` is VALID + attached to internal group. **Only remaining hard gate:** physical iPhone/TestFlight build 5 live desktop + input proof. |
 | TestFlight upload | Done | `Nexus Remote Beta` (`com.conorg.nexusrustdesk.beta`) build `1.0.0 (5)`, delivery UUID/build id `8ca89c4f-390c-4561-9e2d-f63e067a427c`, App Store Connect `processingState=VALID`, group `First Test Group` already contains build 5, Conor present as tester. Build 5 defaults to `10.95.160.3:18080/18081` and includes the fallback host-frame stream for iOS renderer failures. |
 | Computer packages | In progress | macOS host app was rebuilt in `dist/Nexus Host.app` with H.264 + fallback-frame support; macOS host zip exists at `dist/NexusHost-macOS.zip`; Windows setup is script/doc based via `scripts/start-windows-for-ios.ps1` and `docs/WINDOWS-TESTFLIGHT-SETUP.md`. |
 
