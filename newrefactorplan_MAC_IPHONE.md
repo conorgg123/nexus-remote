@@ -996,6 +996,23 @@ servers.** Bundle id `com.nexus.remote` is already set. Remote reach is handled 
       `bf0c44cd-7c62-4695-b40c-cc47198c137c` is `VALID` and attached to
       internal group `First Test Group`. H.6/H.7 remain unchecked until physical
       iPhone build 7 proves visible live desktop plus working input.
+      Progress note 2026-06-05 @ 4:58 PM CDT: live dashboard proof showed the
+      Mac host was capturing and publishing valid JPEG desktop frames
+      (`/api/latest-frame.jpg` showed the desktop, frame sequence advancing,
+      frame age under ~300ms) while TestFlight still rendered black. Root cause
+      is architectural: Nexus is not the RustDesk iOS client core; it currently
+      uses Nexus WebRTC/control code plus RustDesk-compatible `scrap` capture
+      ideas. Short-term fix build `1.0.0 (9)` removes the risky manual
+      `ui.Image` decode/dispose path from the iPhone fallback renderer and uses
+      Flutter's managed `Image` pipeline with a new `FallbackFrameView`; live
+      diagnostics now show `fallback_view=#...`. Verification passed:
+      `flutter analyze`, `flutter test`, Apple validation. Build/upload id
+      `a1b362e2-e771-49c3-bffe-32cb65c21d3b` is `VALID` and attached to
+      internal group `First Test Group`. H.6/H.7 remain unchecked until the
+      physical iPhone installs build 9 and proves visible live desktop plus
+      working input. Full RustDesk behavior still requires replacing/embedding
+      the Nexus custom stream/control stack with RustDesk-compatible client core
+      instead of only borrowing capture patterns.
 
 ### ✅ VERIFICATION GATE H (the "both programs, $0" bar)
 

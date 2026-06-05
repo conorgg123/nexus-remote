@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -19,6 +18,7 @@ import '../services/webrtc_service.dart';
 import '../theme/nexus_theme.dart';
 import '../utils/remote_coordinate_mapper.dart';
 import '../widgets/app_picker_sheet.dart';
+import '../widgets/fallback_frame_view.dart';
 import '../widgets/quality_indicator.dart';
 import '../widgets/session_text_input_bar.dart';
 import '../widgets/session_toolbar.dart';
@@ -58,7 +58,6 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
   StreamSubscription<HostFrame>? _hostFrameSub;
   String? _hostError;
   HostFrame? _fallbackFrame;
-  ui.Image? _fallbackImage;
   int _fallbackImageSequence = 0;
   String? _fallbackDecodeError;
   DateTime? _fallbackFrameReceivedAt;
@@ -114,11 +113,9 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
 
     final latestFrame = session.latestHostFrame;
     if (latestFrame != null) {
-      unawaited(_handleHostFrame(latestFrame));
+      _handleHostFrame(latestFrame);
     }
-    _hostFrameSub = session.hostFrameStream.listen((frame) {
-      unawaited(_handleHostFrame(frame));
-    });
+    _hostFrameSub = session.hostFrameStream.listen(_handleHostFrame);
 
     _debugLines.addAll(session.debugLogLines);
     _debugLogSub = session.debugLogStream.listen((line) {
@@ -168,61 +165,28 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
     if (renderer != null && rendererListener != null) {
       renderer.removeListener(rendererListener);
     }
-    _fallbackImage?.dispose();
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     _session?.disconnect();
     super.dispose();
   }
 
-  Future<void> _handleHostFrame(HostFrame frame) async {
+  void _handleHostFrame(HostFrame frame) {
     if (!mounted) return;
     setState(() {
       _fallbackFrame = frame;
       _fallbackFrameReceivedAt = DateTime.now();
+      _fallbackImageSequence = frame.sequence;
       _fallbackDecodeError = null;
     });
-
-    try {
-      final codec = await ui.instantiateImageCodec(frame.bytes);
-      final decoded = await codec.getNextFrame();
-      codec.dispose();
-      if (!mounted || _fallbackFrame?.sequence != frame.sequence) {
-        decoded.image.dispose();
-        return;
-      }
-      final previous = _fallbackImage;
-      setState(() {
-        _fallbackImage = decoded.image;
-        _fallbackImageSequence = frame.sequence;
-        _fallbackDecodeError = null;
-      });
-      if (previous != null) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          previous.dispose();
-        });
-      }
-    } catch (e) {
-      if (!mounted || _fallbackFrame?.sequence != frame.sequence) return;
-      setState(() {
-        _fallbackDecodeError = e.toString();
-      });
-    }
   }
 
   void _clearFallbackFrame() {
-    final previous = _fallbackImage;
     setState(() {
       _fallbackFrame = null;
       _fallbackFrameReceivedAt = null;
-      _fallbackImage = null;
       _fallbackImageSequence = 0;
       _fallbackDecodeError = null;
     });
-    if (previous != null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        previous.dispose();
-      });
-    }
   }
 
   void _cycleScaling() {
@@ -700,8 +664,7 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
         'capture_error=${d.capturedFrameError}',
       if (d.fallbackFrameSequence > 0)
         'fallback=#${d.fallbackFrameSequence} ${d.fallbackFrameWidth}x${d.fallbackFrameHeight} ${d.fallbackFrameBytes}B age=${_fallbackFrameAgeMs()}ms',
-      if (_fallbackImageSequence > 0)
-        'fallback_decoded=#$_fallbackImageSequence',
+      if (_fallbackImageSequence > 0) 'fallback_view=#$_fallbackImageSequence',
       if (_fallbackDecodeError != null)
         'fallback_decode_error=$_fallbackDecodeError',
       if (d.hostPipelineState.isNotEmpty) 'mac=${d.hostPipelineState}',
@@ -920,10 +883,9 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
   Widget _buildVideoRenderer(WebRTCSession session, String scalingMode) {
     final renderer = session.remoteRenderer;
     final fallbackFrame = _fallbackFrame;
-    final fallbackImage = _fallbackImage;
     final renderMode = chooseVideoRenderMode(
       hasRenderer: renderer != null,
-      hasFallbackFrame: fallbackImage != null,
+      hasFallbackFrame: fallbackFrame != null,
     );
     if (_diagnostics.videoRenderMode != renderMode.name) {
       scheduleMicrotask(() {
@@ -932,12 +894,26 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
     }
 
     Widget? content;
-    if (renderMode == VideoRenderMode.fallback && fallbackImage != null) {
-      content = RawImage(
-        key: ValueKey(_fallbackImageSequence),
-        image: fallbackImage,
+    if (renderMode == VideoRenderMode.fallback && fallbackFrame != null) {
+      content = FallbackFrameView(
+        sequence: fallbackFrame.sequence,
+        bytes: fallbackFrame.bytes,
         fit: _getImageFit(scalingMode),
-        filterQuality: FilterQuality.low,
+        onDecoded: (sequence) {
+          if (!mounted || _fallbackFrame?.sequence != sequence) return;
+          if (_fallbackImageSequence == sequence &&
+              _fallbackDecodeError == null) {
+            return;
+          }
+          setState(() {
+            _fallbackImageSequence = sequence;
+            _fallbackDecodeError = null;
+          });
+        },
+        onDecodeError: (sequence, error) {
+          if (!mounted || _fallbackFrame?.sequence != sequence) return;
+          setState(() => _fallbackDecodeError = error);
+        },
       );
     } else if (renderMode == VideoRenderMode.native && renderer != null) {
       content = RTCVideoView(
