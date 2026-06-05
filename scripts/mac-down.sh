@@ -2,7 +2,7 @@
 # Stop the Nexus Remote macOS stack started by mac-up.sh.
 set -uo pipefail
 RUN=/tmp
-for label in com.nexus.relay com.nexus.rendezvous; do
+for label in com.nexus.host com.nexus.relay com.nexus.rendezvous; do
   if launchctl list "$label" >/dev/null 2>&1; then
     launchctl remove "$label" >/dev/null 2>&1 && echo "removed $label"
   fi

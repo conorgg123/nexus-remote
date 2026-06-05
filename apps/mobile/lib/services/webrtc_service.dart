@@ -58,6 +58,12 @@ class SessionDiagnostics {
   final int fallbackFrameBytes;
   final int fallbackFrameWidth;
   final int fallbackFrameHeight;
+  final int dataMessagesReceived;
+  final int hostFrameMessagesReceived;
+  final int hostDebugMessagesReceived;
+  final String lastDataMessageType;
+  final String hostPipelineState;
+  final String videoRenderMode;
   final String hostError;
 
   const SessionDiagnostics({
@@ -86,6 +92,12 @@ class SessionDiagnostics {
     this.fallbackFrameBytes = 0,
     this.fallbackFrameWidth = 0,
     this.fallbackFrameHeight = 0,
+    this.dataMessagesReceived = 0,
+    this.hostFrameMessagesReceived = 0,
+    this.hostDebugMessagesReceived = 0,
+    this.lastDataMessageType = '',
+    this.hostPipelineState = '',
+    this.videoRenderMode = 'placeholder',
     this.hostError = '',
   });
 
@@ -115,6 +127,12 @@ class SessionDiagnostics {
     int? fallbackFrameBytes,
     int? fallbackFrameWidth,
     int? fallbackFrameHeight,
+    int? dataMessagesReceived,
+    int? hostFrameMessagesReceived,
+    int? hostDebugMessagesReceived,
+    String? lastDataMessageType,
+    String? hostPipelineState,
+    String? videoRenderMode,
     String? hostError,
   }) {
     return SessionDiagnostics(
@@ -144,6 +162,14 @@ class SessionDiagnostics {
       fallbackFrameBytes: fallbackFrameBytes ?? this.fallbackFrameBytes,
       fallbackFrameWidth: fallbackFrameWidth ?? this.fallbackFrameWidth,
       fallbackFrameHeight: fallbackFrameHeight ?? this.fallbackFrameHeight,
+      dataMessagesReceived: dataMessagesReceived ?? this.dataMessagesReceived,
+      hostFrameMessagesReceived:
+          hostFrameMessagesReceived ?? this.hostFrameMessagesReceived,
+      hostDebugMessagesReceived:
+          hostDebugMessagesReceived ?? this.hostDebugMessagesReceived,
+      lastDataMessageType: lastDataMessageType ?? this.lastDataMessageType,
+      hostPipelineState: hostPipelineState ?? this.hostPipelineState,
+      videoRenderMode: videoRenderMode ?? this.videoRenderMode,
       hostError: hostError ?? this.hostError,
     );
   }
@@ -277,6 +303,12 @@ class WebRTCSession {
   RTCVideoRenderer? get remoteRenderer => _remoteRenderer;
   SessionDiagnostics get diagnostics => _diagnostics;
 
+  void setVideoRenderMode(String mode) {
+    if (_diagnostics.videoRenderMode == mode) return;
+    _updateDiagnostics(videoRenderMode: mode);
+    _logDebug('view mode -> $mode');
+  }
+
   void _setState(SessionState newState, {String? reason}) {
     _state = newState;
     if (reason != null) _failureReason = reason;
@@ -311,6 +343,12 @@ class WebRTCSession {
     int? fallbackFrameBytes,
     int? fallbackFrameWidth,
     int? fallbackFrameHeight,
+    int? dataMessagesReceived,
+    int? hostFrameMessagesReceived,
+    int? hostDebugMessagesReceived,
+    String? lastDataMessageType,
+    String? hostPipelineState,
+    String? videoRenderMode,
     String? hostError,
   }) {
     _diagnostics = _diagnostics.copyWith(
@@ -339,6 +377,12 @@ class WebRTCSession {
       fallbackFrameBytes: fallbackFrameBytes,
       fallbackFrameWidth: fallbackFrameWidth,
       fallbackFrameHeight: fallbackFrameHeight,
+      dataMessagesReceived: dataMessagesReceived,
+      hostFrameMessagesReceived: hostFrameMessagesReceived,
+      hostDebugMessagesReceived: hostDebugMessagesReceived,
+      lastDataMessageType: lastDataMessageType,
+      hostPipelineState: hostPipelineState,
+      videoRenderMode: videoRenderMode,
       hostError: hostError,
     );
     if (!_diagnosticsController.isClosed) {
@@ -692,6 +736,10 @@ class WebRTCSession {
         if (decoded is! Map) return;
         final map = Map<String, dynamic>.from(decoded);
         final type = map['type'] as String?;
+        _updateDiagnostics(
+          dataMessagesReceived: _diagnostics.dataMessagesReceived + 1,
+          lastDataMessageType: type ?? '<missing>',
+        );
         final hostFrame = HostFrame.tryParse(map);
         if (hostFrame != null) {
           _latestHostFrame = hostFrame;
@@ -700,6 +748,8 @@ class WebRTCSession {
             fallbackFrameBytes: hostFrame.bytes.length,
             fallbackFrameWidth: hostFrame.width,
             fallbackFrameHeight: hostFrame.height,
+            hostFrameMessagesReceived:
+                _diagnostics.hostFrameMessagesReceived + 1,
           );
           _hostFrameController.add(hostFrame);
           if (hostFrame.sequence == 1 || hostFrame.sequence % 30 == 0) {
@@ -731,8 +781,16 @@ class WebRTCSession {
         } else if (type == 'host_debug') {
           final message = map['message'] as String?;
           if (message != null && message.isNotEmpty) {
+            _updateDiagnostics(
+              hostDebugMessagesReceived:
+                  _diagnostics.hostDebugMessagesReceived + 1,
+            );
             _logDebug('host: $message');
           }
+        } else if (type == 'host_pipeline_state') {
+          final summary = _hostPipelineSummary(map);
+          _updateDiagnostics(hostPipelineState: summary);
+          _logDebug('host pipeline → $summary');
         } else if (type == 'host_video_stats') {
           final samples = _coerceInt(map['samples_sent']);
           final bytes = _coerceInt(map['bytes_sent']);
@@ -951,7 +1009,34 @@ class WebRTCSession {
       fallbackFrameBytes: 0,
       fallbackFrameWidth: 0,
       fallbackFrameHeight: 0,
+      dataMessagesReceived: 0,
+      hostFrameMessagesReceived: 0,
+      hostDebugMessagesReceived: 0,
+      lastDataMessageType: '',
+      hostPipelineState: '',
+      videoRenderMode: 'placeholder',
     );
+  }
+
+  String _hostPipelineSummary(Map<String, dynamic> map) {
+    final codec = map['codec'] ?? '?';
+    final pc = map['pc'] ?? '?';
+    final ice = map['ice'] ?? '?';
+    final sourceWidth = _coerceInt(map['source_width']) ?? 0;
+    final sourceHeight = _coerceInt(map['source_height']) ?? 0;
+    final sourceBytes = _coerceInt(map['source_bytes']) ?? 0;
+    final sourceMean = _coerceInt(map['source_mean']) ?? 0;
+    final fallbackSeq = _coerceInt(map['fallback_seq']) ?? 0;
+    final fallbackWidth = _coerceInt(map['fallback_width']) ?? 0;
+    final fallbackHeight = _coerceInt(map['fallback_height']) ?? 0;
+    final fallbackBytes = _coerceInt(map['fallback_bytes']) ?? 0;
+    final samples = _coerceInt(map['samples_sent']) ?? 0;
+    final packets = _coerceInt(map['rtp_packets_sent']) ?? 0;
+    final rtpBytes = _coerceInt(map['rtp_bytes_sent']) ?? 0;
+    return 'codec=$codec pc=$pc ice=$ice '
+        'src=${sourceWidth}x$sourceHeight ${sourceBytes}B mean=$sourceMean '
+        'fb=#$fallbackSeq ${fallbackWidth}x$fallbackHeight ${fallbackBytes}B '
+        'h264=$samples rtp=$packets/${rtpBytes}B';
   }
 
   void _startStatsCollection() {

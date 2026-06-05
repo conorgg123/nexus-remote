@@ -964,6 +964,19 @@ servers.** Bundle id `com.nexus.remote` is already set. Remote reach is handled 
       re-added in Screen & System Audio Recording and Accessibility; logs now
       show both permissions granted and `macOS capturer initialized for monitor
       0 (2560x1440)`. H.6/H.7 remain unchecked until physical iPhone proof.
+      Progress note 2026-06-04 @ 9:51 PM CDT: real-device build 5 diagnostics
+      proved Mac capture, RTP, and fallback JPEG delivery were alive while the
+      native iOS `RTCVideoView` still rendered black. Build `1.0.0 (6)` now
+      prefers verified `host_frame` fallback JPEGs over native renderer output
+      whenever fallback frames arrive, and live diagnostics include mobile
+      data-channel/message/frame counts plus Mac-side `host_pipeline_state`
+      (codec, peer/ICE, source capture, fallback, H.264 samples, RTP counters).
+      Upload/build id `75cb4e45-9124-4fe5-be90-8323358749db` is `VALID` and
+      attached to internal group `First Test Group`. `scripts/mac-up.sh` now
+      launches the stable signed host binary via launchd with writable logs,
+      Homebrew `ffmpeg` on PATH, and a longer dashboard wait; dashboard reports
+      capture/input/signaling/relay/STUN healthy. H.6/H.7 remain unchecked until
+      physical iPhone build 6 proves visible live desktop plus working input.
 
 ### ✅ VERIFICATION GATE H (the "both programs, $0" bar)
 

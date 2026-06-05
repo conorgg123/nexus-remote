@@ -10,6 +10,7 @@ import 'package:go_router/go_router.dart';
 import '../models/device.dart';
 import '../models/host_frame.dart';
 import '../models/monitor.dart';
+import '../models/video_render_strategy.dart';
 import '../providers/recent_devices_provider.dart';
 import '../providers/theme_provider.dart';
 import '../services/device_service.dart';
@@ -56,6 +57,7 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
   StreamSubscription<HostFrame>? _hostFrameSub;
   String? _hostError;
   HostFrame? _fallbackFrame;
+  DateTime? _fallbackFrameReceivedAt;
   bool _showDebugLog = false;
   final List<String> _debugLines = [];
   SessionDiagnostics _diagnostics = const SessionDiagnostics();
@@ -106,7 +108,12 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
 
     _fallbackFrame = session.latestHostFrame;
     _hostFrameSub = session.hostFrameStream.listen((frame) {
-      if (mounted) setState(() => _fallbackFrame = frame);
+      if (mounted) {
+        setState(() {
+          _fallbackFrame = frame;
+          _fallbackFrameReceivedAt = DateTime.now();
+        });
+      }
     });
 
     _debugLines.addAll(session.debugLogLines);
@@ -602,6 +609,7 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
   Widget _buildDiagnosticsSummary() {
     final d = _diagnostics;
     final rows = [
+      'view=${d.videoRenderMode} last_msg=${d.lastDataMessageType} dc_rx=${d.dataMessagesReceived} frame_rx=${d.hostFrameMessagesReceived} dbg_rx=${d.hostDebugMessagesReceived}',
       'pc=${d.peerConnectionState} ice=${d.iceConnectionState} dc=${d.dataChannelState}',
       'track=${d.remoteTrackAttached ? 'yes' : 'no'} render=${d.renderVideo ? 'yes' : 'no'} renderer=${d.rendererWidth}x${d.rendererHeight}',
       'rtp=${d.inboundBytes}B frames=${d.framesDecoded}/${d.framesReceived} key=${d.keyFramesDecoded} lost=${d.packetsLost}',
@@ -614,7 +622,8 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
       if (d.capturedFrameError.isNotEmpty)
         'capture_error=${d.capturedFrameError}',
       if (d.fallbackFrameSequence > 0)
-        'fallback=#${d.fallbackFrameSequence} ${d.fallbackFrameWidth}x${d.fallbackFrameHeight} ${d.fallbackFrameBytes}B',
+        'fallback=#${d.fallbackFrameSequence} ${d.fallbackFrameWidth}x${d.fallbackFrameHeight} ${d.fallbackFrameBytes}B age=${_fallbackFrameAgeMs()}ms',
+      if (d.hostPipelineState.isNotEmpty) 'mac=${d.hostPipelineState}',
       if (d.hostError.isNotEmpty) 'host_error=${d.hostError}',
     ];
 
@@ -830,16 +839,25 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
   Widget _buildVideoRenderer(WebRTCSession session, String scalingMode) {
     final renderer = session.remoteRenderer;
     final fallbackFrame = _fallbackFrame;
+    final renderMode = chooseVideoRenderMode(
+      hasRenderer: renderer != null,
+      hasFallbackFrame: fallbackFrame != null,
+    );
+    if (_diagnostics.videoRenderMode != renderMode.name) {
+      scheduleMicrotask(() {
+        session.setVideoRenderMode(renderMode.name);
+      });
+    }
 
     Widget? content;
-    if (fallbackFrame != null && (renderer == null || !renderer.renderVideo)) {
+    if (renderMode == VideoRenderMode.fallback && fallbackFrame != null) {
       content = Image.memory(
         fallbackFrame.bytes,
         fit: _getImageFit(scalingMode),
         gaplessPlayback: true,
         filterQuality: FilterQuality.low,
       );
-    } else if (renderer != null) {
+    } else if (renderMode == VideoRenderMode.native && renderer != null) {
       content = RTCVideoView(
         renderer,
         objectFit: _getObjectFit(scalingMode),
@@ -870,6 +888,12 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
       color: Colors.black,
       child: SizedBox.expand(child: content),
     );
+  }
+
+  int _fallbackFrameAgeMs() {
+    final receivedAt = _fallbackFrameReceivedAt;
+    if (receivedAt == null) return 0;
+    return DateTime.now().difference(receivedAt).inMilliseconds;
   }
 
   RTCVideoViewObjectFit _getObjectFit(String scalingMode) {

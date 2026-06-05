@@ -42,9 +42,8 @@ async fn main() -> Result<()> {
     // Daily-rotated under App Support/logs/host-daemon.log.<date>. The returned guard
     // must stay alive for the lifetime of the process so the non-blocking writer
     // is flushed; we bind it to `_log_guard` below.
-    let log_dir = host_log_dir();
-    std::fs::create_dir_all(&log_dir)?;
-    let file_appender = tracing_appender::rolling::daily(log_dir, "host-daemon.log");
+    let log_dir = prepared_host_log_dir();
+    let file_appender = tracing_appender::rolling::daily(&log_dir, "host-daemon.log");
     let (file_writer, _log_guard) = tracing_appender::non_blocking(file_appender);
 
     tracing_subscriber::registry()
@@ -247,14 +246,32 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-fn host_log_dir() -> PathBuf {
+fn prepared_host_log_dir() -> PathBuf {
+    let mut candidates = Vec::new();
+    if let Some(path) = configured_host_log_dir() {
+        candidates.push(path);
+    }
+    if let Some(dirs) = ProjectDirs::from("com", "nexus", "host-daemon") {
+        candidates.push(dirs.data_local_dir().join("logs"));
+    }
+    candidates.push(std::env::temp_dir().join("nexus-host-daemon-logs"));
+
+    for path in candidates {
+        if std::fs::create_dir_all(&path).is_ok() {
+            return path;
+        }
+        eprintln!("Nexus Host: cannot create log directory {}", path.display());
+    }
+
+    std::env::temp_dir()
+}
+
+fn configured_host_log_dir() -> Option<PathBuf> {
     if let Ok(path) = std::env::var("NEXUS_LOG_DIR") {
         if !path.is_empty() {
-            return PathBuf::from(path);
+            return Some(PathBuf::from(path));
         }
     }
 
-    ProjectDirs::from("com", "nexus", "host-daemon")
-        .map(|dirs| dirs.data_local_dir().join("logs"))
-        .unwrap_or_else(|| std::env::temp_dir().join("nexus-host-daemon-logs"))
+    None
 }

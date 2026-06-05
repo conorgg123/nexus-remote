@@ -606,6 +606,55 @@ fn push_host_frame_to_input(
     });
 }
 
+#[allow(clippy::too_many_arguments)]
+fn push_pipeline_state_to_input(
+    runtime: &tokio::runtime::Handle,
+    input: &Arc<Mutex<InputHandler>>,
+    pc: &Arc<RTCPeerConnection>,
+    video_codec: VideoCodec,
+    source_width: u32,
+    source_height: u32,
+    source_bytes: usize,
+    source_mean: u8,
+    fallback_seq: u64,
+    fallback_width: u32,
+    fallback_height: u32,
+    fallback_bytes: usize,
+    fallback_settings: FallbackFrameSettings,
+    stats: &VideoSampleStats,
+) {
+    let (rtp_packets_sent, rtp_bytes_sent) = host_outbound_video_stats(runtime, pc);
+    let payload = serde_json::json!({
+        "type": "host_pipeline_state",
+        "codec": video_codec.label(),
+        "pc": format!("{:?}", pc.connection_state()),
+        "ice": format!("{:?}", pc.ice_connection_state()),
+        "source_width": source_width,
+        "source_height": source_height,
+        "source_bytes": source_bytes,
+        "source_mean": source_mean,
+        "fallback_seq": fallback_seq,
+        "fallback_width": fallback_width,
+        "fallback_height": fallback_height,
+        "fallback_bytes": fallback_bytes,
+        "fallback_fps": fallback_settings.fps,
+        "fallback_quality": fallback_settings.quality,
+        "samples_sent": stats.samples_sent,
+        "bytes_sent": stats.bytes_sent,
+        "last_sample_bytes": stats.last_sample_bytes,
+        "rtp_packets_sent": rtp_packets_sent,
+        "rtp_bytes_sent": rtp_bytes_sent,
+    })
+    .to_string();
+    let input = input.clone();
+    runtime.spawn(async move {
+        let guard = input.lock().await;
+        if let Some(dc) = guard.input_dc() {
+            let _ = dc.send_text(payload).await;
+        }
+    });
+}
+
 #[derive(Clone, Copy, Debug)]
 struct FallbackFrameSettings {
     fps: u32,
@@ -732,6 +781,7 @@ struct VideoSampleStats {
     sent_first: bool,
     samples_sent: u64,
     bytes_sent: u64,
+    last_sample_bytes: usize,
     last_report_at: std::time::Instant,
 }
 
@@ -741,6 +791,7 @@ impl VideoSampleStats {
             sent_first: false,
             samples_sent: 0,
             bytes_sent: 0,
+            last_sample_bytes: 0,
             last_report_at: std::time::Instant::now(),
         }
     }
@@ -755,6 +806,7 @@ fn record_video_sample_written(
 ) {
     stats.samples_sent += 1;
     stats.bytes_sent += len as u64;
+    stats.last_sample_bytes = len;
 
     if !stats.sent_first {
         stats.sent_first = true;
@@ -876,6 +928,10 @@ fn stream_video_loop(
     let mut last_fallback_frame_at = std::time::Instant::now()
         .checked_sub(fallback_settings.interval())
         .unwrap_or_else(std::time::Instant::now);
+    let mut last_pipeline_state_at = std::time::Instant::now()
+        .checked_sub(std::time::Duration::from_secs(1))
+        .unwrap_or_else(std::time::Instant::now);
+    let mut last_fallback_frame_shape = (0u32, 0u32, 0usize);
     let mut logged_first_fallback_frame = false;
     let mut debug_h264_dump =
         std::env::var_os("NEXUS_DEBUG_H264_DUMP").and_then(|path| std::fs::File::create(path).ok());
@@ -982,11 +1038,11 @@ fn stream_video_loop(
                 }
 
                 let bgra = contiguous_bgra(&frame.data, frame.width, frame.height, frame.stride);
+                let source_mean = mean_bgra_brightness(&bgra);
                 if !logged_first_source_frame {
                     logged_first_source_frame = true;
-                    let mean = mean_bgra_brightness(&bgra);
                     let message = format!(
-                        "source frame: {}x{} stride={} bytes={} mean={mean}",
+                        "source frame: {}x{} stride={} bytes={} mean={source_mean}",
                         frame.width,
                         frame.height,
                         frame.stride,
@@ -1006,6 +1062,9 @@ fn stream_video_loop(
                         Ok((jpeg, fallback_width, fallback_height)) => {
                             fallback_frame_sequence += 1;
                             last_fallback_frame_at = std::time::Instant::now();
+                            let fallback_bytes = jpeg.len();
+                            last_fallback_frame_shape =
+                                (fallback_width, fallback_height, fallback_bytes);
                             if !logged_first_fallback_frame {
                                 logged_first_fallback_frame = true;
                                 let message = format!(
@@ -1014,7 +1073,7 @@ fn stream_video_loop(
                                     fallback_height,
                                     fallback_settings.fps,
                                     fallback_settings.quality,
-                                    jpeg.len()
+                                    fallback_bytes
                                 );
                                 info!("{message}");
                                 push_debug_to_input(&runtime, &input, &message);
@@ -1061,6 +1120,25 @@ fn stream_video_loop(
                             len,
                         );
                     }
+                }
+                if last_pipeline_state_at.elapsed() >= std::time::Duration::from_secs(1) {
+                    push_pipeline_state_to_input(
+                        &runtime,
+                        &input,
+                        &pc,
+                        video_codec,
+                        frame.width,
+                        frame.height,
+                        bgra.len(),
+                        source_mean,
+                        fallback_frame_sequence,
+                        last_fallback_frame_shape.0,
+                        last_fallback_frame_shape.1,
+                        last_fallback_frame_shape.2,
+                        fallback_settings,
+                        &video_sample_stats,
+                    );
+                    last_pipeline_state_at = std::time::Instant::now();
                 }
             }
             Ok(None) => {

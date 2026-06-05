@@ -397,3 +397,56 @@ API reported Screen Recording/Accessibility missing for the current build.
 
 **Still not complete:** physical iPhone must pair with build 5 and prove visible
 desktop plus working input.
+
+## 2026-06-04 @ 9:51 PM CDT — build 6 prefers fallback frames and adds full pipeline diagnostics
+
+**Real-device finding:** TestFlight build 5 diagnostics proved the Mac was
+capturing and sending data: `track=yes`, `render=yes`, decoded RTP counts,
+`capture=...`, `host_rtp=...`, and `fallback=#...`. The screen still appeared
+black because the iOS UI trusted native `RTCVideoView` whenever
+`renderer.renderVideo=true`, even though TestFlight rendered that native view as
+black.
+
+**Fix applied:**
+- Added a render strategy so mobile prefers verified fallback `host_frame` JPEGs
+  whenever they arrive, instead of showing a black native WebRTC surface.
+- Added mobile diagnostics for data-channel receive count, host-frame count,
+  host-debug count, last message type, and selected render mode.
+- Added Mac `host_pipeline_state` messages with codec, peer/ICE state, source
+  capture dimensions/bytes/mean, fallback frame dimensions/bytes, H.264 samples,
+  and outbound RTP packet/byte counters.
+- Fixed macOS host launch reliability: writable log fallback, launchd `PATH` for
+  `/opt/homebrew/bin/ffmpeg`, direct launchd start of the stable signed app
+  binary, and a longer dashboard wait in `scripts/mac-up.sh`.
+
+**Build/upload:**
+- Built `Nexus Remote Beta` build `1.0.0 (6)` with Wi-Fi Mac endpoints:
+  `RENDEZVOUS_URL=http://10.95.160.3:18080`,
+  `SIGNALING_URL=ws://10.95.160.3:18080/api/v1/signaling`,
+  `RELAY_URL=http://10.95.160.3:18081`.
+- Upload succeeded with delivery/build id
+  `75cb4e45-9124-4fe5-be90-8323358749db`.
+
+**App Store Connect proof:**
+- `verify-testflight-build.mjs --require-ready --wait` reports build
+  `1.0.0 (6)` present and `processingState=VALID`.
+- Internal group `First Test Group` is present/internal, has 1 tester, and
+  already contains build 6.
+
+**Verification run:**
+- `flutter test test/video_render_strategy_test.dart`
+- `flutter test`
+- `flutter analyze`
+- `cargo check`
+- `cargo test`
+- `git diff --check`
+- `bash -n scripts/mac-up.sh scripts/mac-down.sh scripts/build-host-app.sh`
+- `scripts/build-host-app.sh`
+- `scripts/mac-down.sh && scripts/mac-up.sh`
+
+**Current proof:** dashboard API reports `capture_ready=true`,
+`input_ready=true`, `signaling_connected=true`, `relay_active=true`,
+`stun_connected=true`, local IP `10.95.160.3`.
+
+**Still not complete:** physical iPhone must install TestFlight build 6 and prove
+visible live desktop plus working input.

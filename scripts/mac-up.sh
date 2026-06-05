@@ -100,9 +100,11 @@ install_runtime_binary() {
 }
 
 set_host_env() {
+  launchctl setenv PATH "$HOME/.cargo/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
   launchctl setenv NEXUS_RENDEZVOUS_URL "http://$LAN_IP:$RENDEZVOUS_PORT"
   launchctl setenv NEXUS_RELAY_URL "http://$LAN_IP:$RELAY_PORT"
   launchctl setenv NEXUS_VIDEO_CODEC "$VIDEO_CODEC"
+  launchctl setenv NEXUS_LOG_DIR "$RUN/nexus-host-daemon-logs"
   launchctl setenv RUST_LOG "${RUST_LOG:-nexus_host_daemon=info,webrtc=warn}"
 }
 
@@ -121,8 +123,8 @@ stop_host_if_running() {
 
 launch_host_app() {
   set_host_env
-  open -n "$HOST_APP"
-  for _ in {1..20}; do
+  start_launchd host "$HOST_APP_BIN"
+  for _ in {1..60}; do
     if port_up 9080; then
       pgrep -f "$HOST_APP_BIN" | head -1 >"$RUN/nexus-host.pid" || true
       echo "  host app started -> $HOST_APP"
