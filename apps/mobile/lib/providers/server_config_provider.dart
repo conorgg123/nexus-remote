@@ -1,8 +1,12 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// Rendezvous / relay endpoints (compile-time defaults + persisted overrides).
 class ServerEndpoints {
+  static const macWifiRendezvousUrl = 'http://10.95.160.3:18080';
+  static const macWifiRelayUrl = 'http://10.95.160.3:18081';
+
   final String rendezvousUrl;
   final String relayUrl;
 
@@ -31,12 +35,14 @@ class ServerEndpoints {
   static String _compileRendezvous() {
     const fromEnv = String.fromEnvironment('RENDEZVOUS_URL');
     if (fromEnv.isNotEmpty) return fromEnv;
+    if (kReleaseMode) return macWifiRendezvousUrl;
     return 'http://127.0.0.1:18080';
   }
 
   static String _compileRelay() {
     const fromEnv = String.fromEnvironment('RELAY_URL');
     if (fromEnv.isNotEmpty) return fromEnv;
+    if (kReleaseMode) return macWifiRelayUrl;
     return 'http://127.0.0.1:18081';
   }
 
@@ -70,7 +76,7 @@ class ServerEndpointsNotifier extends StateNotifier<ServerEndpoints> {
         rendezvousUrl: rendezvous,
         relayUrl: relay,
       );
-      if (_isStaleMacEndpoint(saved)) {
+      if (shouldResetSavedEndpoints(saved)) {
         final defaults = ServerEndpoints.defaults();
         state = defaults;
         await prefs.setString(_rendezvousKey, defaults.rendezvousUrl);
@@ -103,9 +109,19 @@ class ServerEndpointsNotifier extends StateNotifier<ServerEndpoints> {
     return trimmed.replaceAll('/api/v1', '');
   }
 
-  static bool _isStaleMacEndpoint(ServerEndpoints endpoints) {
-    return endpoints.rendezvousUrl.contains('10.95.16.81') ||
-        endpoints.relayUrl.contains('10.95.16.81');
+  @visibleForTesting
+  static bool shouldResetSavedEndpoints(ServerEndpoints endpoints) {
+    return _isUnusablePhysicalEndpoint(endpoints.rendezvousUrl) ||
+        _isUnusablePhysicalEndpoint(endpoints.relayUrl);
+  }
+
+  static bool _isUnusablePhysicalEndpoint(String endpoint) {
+    final host = Uri.tryParse(endpoint)?.host.toLowerCase();
+    return host == '127.0.0.1' ||
+        host == 'localhost' ||
+        host == '::1' ||
+        host == '0.0.0.0' ||
+        host == '10.95.16.81';
   }
 }
 

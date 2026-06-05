@@ -146,13 +146,14 @@ steps remain inline as **[Physical iPhone]** notes.
 > The release video proof is now a **physical iPhone running the TestFlight build**
 > (or the free-provisioned equivalent) showing the live desktop.
 
-> **2026-06-05 status update:** TestFlight build `1.0.0 (13)` is the active
+> **2026-06-05 status update:** TestFlight build `1.0.0 (14)` is the active
 > physical-device proof build. It contains the decoded fallback renderer,
 > persistent saved-host reconnect by host ID, Mac-aware toolbar/app commands,
 > higher-resolution fallback frames, macOS app/window list + focus, selected-window
-> zoom, and dashboard `/api/latest-frame.jpg` plus live client render telemetry for
-> host-side proof. Do not mark Gate F complete until the physical iPhone shows live
-> macOS desktop video and input/app controls working.
+> zoom, physical-iPhone-safe server endpoint defaults, and dashboard
+> `/api/latest-frame.jpg` plus live client render telemetry for host-side proof.
+> Do not mark Gate F complete until the physical iPhone shows live macOS desktop
+> video and input/app controls working.
 
 ---
 
@@ -1069,6 +1070,21 @@ servers.** Bundle id `com.nexus.remote` is already set. Remote reach is handled 
       `hasAccessToAllBuilds=true`, and tester `Conor G` is `INSTALLED`. H.6/H.7
       remain open until the physical iPhone installs build 13 and proves visible,
       sharper live desktop plus working input/app controls.
+      Progress note 2026-06-05 @ 11:55 PM CDT: user-provided TestFlight
+      screenshot showed pairing failed because the app tried
+      `http://127.0.0.1:18080`. Root cause: build 13 was created without endpoint
+      dart-defines, so the no-env compile fallback remained simulator-localhost;
+      saved localhost endpoints also survived app updates. Build `1.0.0 (14)`
+      makes release defaults use the current Mac Wi-Fi endpoint
+      (`http://10.95.160.3:18080` / `http://10.95.160.3:18081`) and auto-resets
+      saved loopback/old Ethernet endpoints (`127.0.0.1`, `localhost`, `::1`,
+      `0.0.0.0`, `10.95.16.81`) back to the safe defaults. Verification passed:
+      `flutter analyze`, `flutter test`, Apple validation, Apple upload, and
+      App Store Connect processing. Build/upload id
+      `71561fdc-d9c1-4ac0-9409-baab6590e38e` is `VALID`,
+      `internalBuildState=IN_BETA_TESTING`. H.6/H.7 remain open until the
+      physical iPhone installs build 14 and proves pairing reaches the Mac Wi-Fi
+      endpoint plus live desktop/input/app controls.
 
 ### ✅ VERIFICATION GATE H (the "both programs, $0" bar)
 
