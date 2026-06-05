@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -10,6 +11,7 @@ import 'package:go_router/go_router.dart';
 import '../models/device.dart';
 import '../models/host_frame.dart';
 import '../models/monitor.dart';
+import '../models/remote_window.dart';
 import '../models/video_render_strategy.dart';
 import '../providers/recent_devices_provider.dart';
 import '../providers/theme_provider.dart';
@@ -66,6 +68,7 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
   SessionDiagnostics _diagnostics = const SessionDiagnostics();
   VoidCallback? _rendererListener;
   DateTime? _lastRenderTelemetryAt;
+  Size _lastStageSize = Size.zero;
 
   bool get _isMacHost => _device?.platform == DevicePlatform.macos;
 
@@ -307,8 +310,61 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
       builder: (ctx) => AppPickerSheet(
         session: session,
         platform: _device?.platform ?? DevicePlatform.windows,
+        onFocusWindow: _focusWindowFromPicker,
       ),
     );
+  }
+
+  void _focusWindowFromPicker(RemoteWindow window) {
+    if (window.bounds == null) {
+      unawaited(ref.read(settingsProvider.notifier).setScalingMode('readable'));
+      return;
+    }
+
+    final session = _session;
+    final viewport = _lastStageSize;
+    if (session == null || viewport.width <= 0 || viewport.height <= 0) {
+      unawaited(ref.read(settingsProvider.notifier).setScalingMode('readable'));
+      return;
+    }
+
+    final remoteSize = _remoteDesktopSize(session);
+    if (remoteSize.width <= 0 || remoteSize.height <= 0) return;
+
+    final fullRemote = Offset.zero & remoteSize;
+    final target = window.bounds!.inflate(20).intersect(fullRemote);
+    if (target.width <= 20 || target.height <= 20) {
+      unawaited(ref.read(settingsProvider.notifier).setScalingMode('readable'));
+      return;
+    }
+
+    final baseScale = math.min(
+      viewport.width / remoteSize.width,
+      viewport.height / remoteSize.height,
+    );
+    final desiredScale = math
+        .min(viewport.width * 0.98 / target.width,
+            viewport.height * 0.92 / target.height)
+        .clamp(baseScale, baseScale * 6.0)
+        .toDouble();
+    final pixelScale = (desiredScale / baseScale).clamp(1.0, 6.0).toDouble();
+    final actualScale = baseScale * pixelScale;
+    final remoteCenter = target.center;
+    final contentOrigin = Offset(
+      (viewport.width - remoteSize.width * actualScale) / 2,
+      (viewport.height - remoteSize.height * actualScale) / 2,
+    );
+    final pan = Offset(viewport.width / 2, viewport.height / 2) -
+        (contentOrigin + remoteCenter * actualScale);
+
+    unawaited(ref.read(settingsProvider.notifier).setScalingMode('pixel'));
+    setState(() {
+      _currentScale = pixelScale;
+      _scaleStart = pixelScale;
+      _panOffset = pan;
+      _panStart = pan;
+      _scaleFocalStart = Offset.zero;
+    });
   }
 
   @override
@@ -965,6 +1021,7 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final stageSize = Size(constraints.maxWidth, constraints.maxHeight);
+        _lastStageSize = stageSize;
         scheduleMicrotask(
           () => _sendRenderTelemetry('stage', stageSize: stageSize),
         );
@@ -1079,7 +1136,7 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
   }
 
   void _handlePixelScaleUpdate(ScaleUpdateDetails details, Size viewport) {
-    final nextScale = (_scaleStart * details.scale).clamp(0.5, 4.0).toDouble();
+    final nextScale = (_scaleStart * details.scale).clamp(0.5, 6.0).toDouble();
     final viewportCenter = Offset(viewport.width / 2, viewport.height / 2);
     final focalVector =
         (_scaleFocalStart - viewportCenter - _panStart) / _scaleStart;

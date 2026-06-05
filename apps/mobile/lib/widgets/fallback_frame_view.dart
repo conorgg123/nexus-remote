@@ -143,7 +143,7 @@ class _FallbackFrameViewState extends State<FallbackFrameView> {
       key: ValueKey('fallback-frame-${_decodedSequence ?? widget.sequence}'),
       image: image,
       fit: widget.fit,
-      filterQuality: FilterQuality.low,
+      filterQuality: FilterQuality.medium,
     );
   }
 }

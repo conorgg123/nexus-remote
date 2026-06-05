@@ -44,9 +44,9 @@ use crate::security::SecurityContext;
 use crate::session_control::SessionControl;
 
 const SIGNALING_PATH: &str = "/api/v1/signaling";
-const FALLBACK_FRAME_DEFAULT_FPS: u32 = 8;
-const FALLBACK_FRAME_DEFAULT_MAX_WIDTH: u32 = 640;
-const FALLBACK_FRAME_DEFAULT_QUALITY: u8 = 52;
+const FALLBACK_FRAME_DEFAULT_FPS: u32 = 10;
+const FALLBACK_FRAME_DEFAULT_MAX_WIDTH: u32 = 1920;
+const FALLBACK_FRAME_DEFAULT_QUALITY: u8 = 72;
 
 #[derive(Debug, Deserialize)]
 struct SignalingMessage {
@@ -719,12 +719,12 @@ impl FallbackFrameSettings {
                 "NEXUS_FALLBACK_FRAME_MAX_WIDTH",
                 FALLBACK_FRAME_DEFAULT_MAX_WIDTH,
             )
-            .clamp(240, 960),
+            .clamp(480, 1920),
             quality: env_u32(
                 "NEXUS_FALLBACK_FRAME_QUALITY",
                 FALLBACK_FRAME_DEFAULT_QUALITY as u32,
             )
-            .clamp(30, 80) as u8,
+            .clamp(45, 86) as u8,
         }
     }
 
@@ -1102,11 +1102,12 @@ fn stream_video_loop(
                     push_debug_to_input(&runtime, &input, &message);
                 }
                 if last_fallback_frame_at.elapsed() >= fallback_settings.interval() {
+                    let fallback_max_width = fallback_settings.max_width.max(max_width).min(1920);
                     match encode_fallback_jpeg(
                         &bgra,
                         frame.width,
                         frame.height,
-                        fallback_settings.max_width,
+                        fallback_max_width,
                         fallback_settings.quality,
                     ) {
                         Ok((jpeg, fallback_width, fallback_height)) => {

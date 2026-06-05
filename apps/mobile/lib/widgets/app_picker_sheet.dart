@@ -12,11 +12,13 @@ import '../theme/nexus_theme.dart';
 class AppPickerSheet extends StatefulWidget {
   final WebRTCSession session;
   final DevicePlatform platform;
+  final ValueChanged<RemoteWindow>? onFocusWindow;
 
   const AppPickerSheet({
     super.key,
     required this.session,
     required this.platform,
+    this.onFocusWindow,
   });
 
   @override
@@ -126,7 +128,13 @@ class _AppPickerSheetState extends State<AppPickerSheet> {
     final query = _searchQuery.trim().toLowerCase();
     final filtered = query.isEmpty
         ? _windows
-        : _windows.where((w) => w.title.toLowerCase().contains(query)).toList();
+        : _windows
+            .where(
+              (w) =>
+                  w.title.toLowerCase().contains(query) ||
+                  w.app.toLowerCase().contains(query),
+            )
+            .toList();
 
     return SafeArea(
       child: DraggableScrollableSheet(
@@ -262,8 +270,12 @@ class _AppPickerSheetState extends State<AppPickerSheet> {
                         itemBuilder: (context, index) {
                           final window = filtered[index];
                           return ListTile(
-                            leading: const Icon(Icons.app_shortcut,
-                                color: NexusTheme.primary),
+                            leading: Icon(
+                              window.isAppOnly
+                                  ? Icons.apps
+                                  : Icons.app_shortcut,
+                              color: NexusTheme.primary,
+                            ),
                             title: Text(
                               window.title,
                               maxLines: 2,
@@ -271,8 +283,21 @@ class _AppPickerSheetState extends State<AppPickerSheet> {
                               style: const TextStyle(
                                   color: NexusTheme.textPrimary),
                             ),
-                            onTap: () =>
-                                _run(() => session.focusWindow(window.hwnd)),
+                            subtitle: window.app.isNotEmpty &&
+                                    !window.title.startsWith(window.app)
+                                ? Text(
+                                    window.app,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      color: NexusTheme.textSecondary,
+                                    ),
+                                  )
+                                : null,
+                            onTap: () => _run(() {
+                              session.focusWindow(window.hwnd);
+                              widget.onFocusWindow?.call(window);
+                            }),
                           );
                         },
                       ),

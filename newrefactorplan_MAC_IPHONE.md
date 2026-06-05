@@ -146,12 +146,13 @@ steps remain inline as **[Physical iPhone]** notes.
 > The release video proof is now a **physical iPhone running the TestFlight build**
 > (or the free-provisioned equivalent) showing the live desktop.
 
-> **2026-06-05 status update:** TestFlight build `1.0.0 (8)` is the active
-> physical-device proof build. It contains a decoded `RawImage` fallback renderer,
+> **2026-06-05 status update:** TestFlight build `1.0.0 (13)` is the active
+> physical-device proof build. It contains the decoded fallback renderer,
 > persistent saved-host reconnect by host ID, Mac-aware toolbar/app commands,
-> macOS window list/focus, and dashboard `/api/latest-frame.jpg` for host-side
-> live-frame proof. Do not mark Gate F complete until the physical iPhone shows
-> live macOS desktop video and input/app controls working.
+> higher-resolution fallback frames, macOS app/window list + focus, selected-window
+> zoom, and dashboard `/api/latest-frame.jpg` plus live client render telemetry for
+> host-side proof. Do not mark Gate F complete until the physical iPhone shows live
+> macOS desktop video and input/app controls working.
 
 ---
 
@@ -1052,6 +1053,22 @@ servers.** Bundle id `com.nexus.remote` is already set. Remote reach is handled 
       id `a27e4334-dda0-4573-912f-e203e28cc074` is `VALID` and attached to
       internal group `First Test Group`. H.6/H.7 remain unchecked until physical
       iPhone build 11 proves visible live desktop plus working input.
+      Progress note 2026-06-05 @ 11:25 PM CDT: user-provided build 11/12
+      screenshots proved the desktop stream is now visible, but also exposed two
+      usability gaps: fallback frames were too soft (`640x360`/low JPEG filtering)
+      and the Mac app picker did not enumerate enough running apps or zoom clearly
+      to a selected window. Build `1.0.0 (13)` raises fallback JPEG defaults to
+      1920px wide at quality 72, uses medium image filtering, expands macOS
+      app/window enumeration to include foreground-capable apps plus app-only rows,
+      returns window bounds to the iPhone, and switches to Pixel zoom centered on
+      the selected window. Verification passed: `cargo check`, `cargo test`,
+      `flutter analyze`, `flutter test`, Apple validation, Apple upload, and
+      App Store Connect processing. Build/upload id
+      `dfd4dcec-beff-4ef1-9b7b-e8e3df6aefcf` is `VALID`,
+      `internalBuildState=IN_BETA_TESTING`; internal group `First Test Group` has
+      `hasAccessToAllBuilds=true`, and tester `Conor G` is `INSTALLED`. H.6/H.7
+      remain open until the physical iPhone installs build 13 and proves visible,
+      sharper live desktop plus working input/app controls.
 
 ### ✅ VERIFICATION GATE H (the "both programs, $0" bar)
 
@@ -1068,7 +1085,7 @@ servers.** Bundle id `com.nexus.remote` is already set. Remote reach is handled 
 **Goal:** the macOS desktop fits/fills the iPhone screen and **touches land on the
 right pixel**. Mostly **verification** — the client already implements this:
 `RTCVideoView` `objectFit`, pinch-zoom + two-finger pan (`session_screen.dart`
-`_currentScale`, clamp 0.5–4.0), persisted **scaling modes** `fit / readable / pixel
+`_currentScale`, clamp 0.5–6.0), persisted **scaling modes** `fit / readable / pixel
 / fill` (`providers/theme_provider.dart`), and a coordinate mapper
 (`utils/remote_coordinate_mapper.dart` `mapLocalToRemote`). New work = make it
 correct against the **macOS Retina** capture resolution from Phase B.
@@ -1086,9 +1103,12 @@ correct against the **macOS Retina** capture resolution from Phase B.
       (Phase C `Coordinate::Abs`) may expect **points**. If the cursor lands at
       half/double offset, that's the 2× backing scale — reconcile once and document
       whether the mapper or the host owns the divide-by-`scale_factor`.
-- [ ] **I.4** Expose the modes in session **Settings** (already persisted): `fit`
+- [x] **I.4** Expose the modes in session **Settings** (already persisted): `fit`
       (whole desktop), `fill` (fill width, pan vertically), `pixel` (1:1 + pan),
       `readable` (zoomed for legibility). Default `fit`.
+      Progress note 2026-06-05: selected app/window rows now switch to Pixel mode
+      and center/scale the chosen window so the stream fills the iPhone stage more
+      clearly.
 
 ### ✅ VERIFICATION GATE I
 
@@ -1109,19 +1129,16 @@ windows on **Windows only**; non-Windows returns empty + a no-op.
 
 ### Tasks
 
-- [ ] **J.1** Implement macOS `list_visible_windows()` in `window_list.rs` via
-      `CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | excludeDesktop)`:
-      collect `kCGWindowOwnerName` (app), `kCGWindowName` (title), `kCGWindowNumber`,
-      `kCGWindowOwnerPID`. Return `WindowEntry { id, title }` (reuse the struct; map
-      `hwnd` → window number or PID). Reading titles uses the Screen-Recording TCC
-      grant from Phase B.
-- [ ] **J.2** Implement macOS `focus_window(id)`: activate the owning app via
-      `NSRunningApplication(processIdentifier:).activate(.activateAllWindows)` (AppKit),
-      or the zero-dep fallback `open -a "<AppName>"` / AppleScript `tell app "<name>"
-      to activate`. App-level activation = the "seamless switch between apps"
-      behavior; raising a *specific* window needs the Accessibility AX API
-      (`AXUIElement`) — do app-level first, per-window raise as a follow-up.
-- [ ] **J.3** Wire the input-channel handlers (`input.rs process_json` / `session.rs`)
+- [x] **J.1** Implement macOS `list_visible_windows()` in `window_list.rs` via
+      System Events accessibility enumeration: collect foreground-capable apps,
+      window titles, app-only rows, and window bounds (`x/y/width/height`) for
+      iPhone-side selected-window zoom. Manual host-side enumeration on this Mac
+      returned Finder, Simulator, Claude, Code, TextEdit, Chrome, Calendar,
+      Preview, System Settings, and Codex rows.
+- [x] **J.2** Implement macOS `focus_window(id)`: activate the owning app via
+      System Events and AXRaise the specific named window when present. App-only
+      rows activate the app without zoom bounds.
+- [x] **J.3** Wire the input-channel handlers (`input.rs process_json` / `session.rs`)
       so `list_windows` → `window_list::windows_json()` (already returns the list) and
       `focus_window` → `window_list::focus_window(id)` on macOS. Fix the stale "Windows
       host" copy in `app_picker_sheet.dart` (cosmetic).
