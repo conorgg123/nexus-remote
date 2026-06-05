@@ -360,6 +360,10 @@ impl InputHandler {
                 }
                 Ok(None)
             }
+            "system_command" => {
+                self.system_command(value["command"].as_str().unwrap_or(""))?;
+                Ok(None)
+            }
             "list_windows" => Ok(Some(crate::window_list::windows_json().to_string())),
             "focus_window" => {
                 let hwnd = value["hwnd"].as_i64().unwrap_or(0);
@@ -370,6 +374,75 @@ impl InputHandler {
             }
             _ => Ok(None),
         }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn system_command(&mut self, command: &str) -> Result<()> {
+        match command {
+            "spotlight" | "start" => self.process(InputEvent::KeyPress {
+                key: KeyCode::LeftMeta,
+                modifiers: Modifiers::default(),
+            })?,
+            "app_switcher" => self.process(InputEvent::KeyPress {
+                key: KeyCode::Tab,
+                modifiers: Modifiers {
+                    alt: true,
+                    ..Modifiers::default()
+                },
+            })?,
+            "mission_control" | "task_view" => self.process(InputEvent::KeyPress {
+                key: KeyCode::Tab,
+                modifiers: Modifiers {
+                    meta: true,
+                    ..Modifiers::default()
+                },
+            })?,
+            "finder" | "explorer" => self.process(InputEvent::KeyPress {
+                key: KeyCode::E,
+                modifiers: Modifiers {
+                    meta: true,
+                    ..Modifiers::default()
+                },
+            })?,
+            "show_desktop" => self.process(InputEvent::KeyPress {
+                key: KeyCode::D,
+                modifiers: Modifiers {
+                    meta: true,
+                    ..Modifiers::default()
+                },
+            })?,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn system_command(&mut self, command: &str) -> Result<()> {
+        match command {
+            "spotlight" | "start" => macos_key_code(49, true)?,
+            "app_switcher" => macos_key_code(48, true)?,
+            "mission_control" | "task_view" => macos_key_code(99, false)?,
+            "show_desktop" => macos_key_code(103, true)?,
+            "finder" | "explorer" => {
+                std::process::Command::new("open")
+                    .args(["-a", "Finder"])
+                    .status()
+                    .map_err(|e| anyhow::anyhow!("open Finder: {e}"))?;
+            }
+            "launchpad" => {
+                std::process::Command::new("open")
+                    .args(["-a", "Launchpad"])
+                    .status()
+                    .map_err(|e| anyhow::anyhow!("open Launchpad: {e}"))?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    fn system_command(&mut self, _command: &str) -> Result<()> {
+        Ok(())
     }
 
     /// Move mouse cursor (Task 048)
@@ -1128,6 +1201,24 @@ fn macos_send_paste_shortcut() -> Result<()> {
         event.post(CGEventTapLocation::HID);
     }
 
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn macos_key_code(key_code: u16, command: bool) -> Result<()> {
+    use core_graphics::event::{CGEvent, CGEventFlags, CGEventTapLocation};
+    use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
+
+    let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
+        .map_err(|_| anyhow::anyhow!("create macOS event source"))?;
+    for key_down in [true, false] {
+        let event = CGEvent::new_keyboard_event(source.clone(), key_code, key_down)
+            .map_err(|_| anyhow::anyhow!("create macOS key event"))?;
+        if command {
+            event.set_flags(CGEventFlags::CGEventFlagCommand);
+        }
+        event.post(CGEventTapLocation::HID);
+    }
     Ok(())
 }
 

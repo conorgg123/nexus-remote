@@ -219,6 +219,52 @@ desktop video and input on the iPhone.
 TestFlight build `1.0.0 (3)` shows live macOS desktop video and working
 trackpad/keyboard.
 
+## 2026-06-05 @ 12:26 AM CDT — build 8 render/debugger fix uploaded
+
+**Physical iPhone evidence from builds 7/8 path:** the phone reached a connected
+session and live diagnostics showed the important transport pieces were alive:
+`pc=Connected`, `ice=Completed`, `dc=Open`, `frame_rx>0`, `host_pipeline_state`
+present, and input events reached the Mac host logs. The remaining symptom was
+visual: the session surface initially showed a partial/dim fallback frame, then
+black, even while fallback JPEG bytes kept arriving.
+
+**Fix shipped:**
+- Mobile fallback renderer now decodes each host JPEG into a `ui.Image` and
+  displays it with `RawImage`, instead of relying on rapid `Image.memory`
+  replacement. Live diagnostics now show `fallback_decoded=#...` or a decode
+  error.
+- Mobile no longer requires a fresh pairing code once a host is saved: pairing
+  updates the saved host record, and saved/offline host cards can still attempt
+  reconnect by persistent host ID.
+- macOS host dashboard now exposes `/api/latest-frame.jpg` and shows a live
+  frame preview. This lets Codex/user verify host capture separately from the
+  iPhone UI.
+- macOS host now returns a real window list via AppleScript and can focus Mac
+  windows from the app. Toolbar/app-sheet commands are Mac-aware (`Spotlight`,
+  `Cmd+Tab`, `Mission`, `Finder`) instead of Windows-only labels.
+
+**Verification:**
+- `flutter analyze` clean.
+- `flutter test` passed.
+- `cargo fmt --manifest-path apps/host-daemon/Cargo.toml` passed.
+- `cargo check --manifest-path apps/host-daemon/Cargo.toml` passed.
+- `cargo test --manifest-path apps/host-daemon/Cargo.toml` passed (only existing
+  `pairing_integration.rs` warnings).
+- `bash -n scripts/mac-up.sh scripts/mac-down.sh scripts/build-host-app.sh`
+  passed.
+- `scripts/build-host-app.sh` rebuilt and signed `dist/Nexus Host.app`.
+- `scripts/mac-down.sh && scripts/mac-up.sh` relaunched the Mac stack; dashboard
+  healthy with pairing code `NZ2QX3` at the time of verification.
+
+**TestFlight:**
+- Uploaded build `1.0.0 (8)` successfully.
+- Delivery/build id: `903a731d-c318-4add-9fd0-559994b2528f`.
+- App Store Connect reports `processingState=VALID`.
+- Internal group `First Test Group` contains build 8 and has 1 tester.
+
+**Still not complete:** physical iPhone must install TestFlight build 8 and prove
+live macOS desktop video plus keyboard/trackpad/app-window controls.
+
 ## 2026-06-04 @ 9:07 AM CDT — TestFlight verifier false-negative fixed
 
 **Release tooling fix:** `/Users/conorg/Documents/rustdesk-nexus/nexus/ios/verify-testflight-build.mjs`

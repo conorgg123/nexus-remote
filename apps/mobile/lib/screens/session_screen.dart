@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -57,11 +58,16 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
   StreamSubscription<HostFrame>? _hostFrameSub;
   String? _hostError;
   HostFrame? _fallbackFrame;
+  ui.Image? _fallbackImage;
+  int _fallbackImageSequence = 0;
+  String? _fallbackDecodeError;
   DateTime? _fallbackFrameReceivedAt;
   bool _showDebugLog = false;
   final List<String> _debugLines = [];
   SessionDiagnostics _diagnostics = const SessionDiagnostics();
   VoidCallback? _rendererListener;
+
+  bool get _isMacHost => _device?.platform == DevicePlatform.macos;
 
   @override
   void initState() {
@@ -106,14 +112,12 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
       if (mounted) setState(() => _hostError = message);
     });
 
-    _fallbackFrame = session.latestHostFrame;
+    final latestFrame = session.latestHostFrame;
+    if (latestFrame != null) {
+      unawaited(_handleHostFrame(latestFrame));
+    }
     _hostFrameSub = session.hostFrameStream.listen((frame) {
-      if (mounted) {
-        setState(() {
-          _fallbackFrame = frame;
-          _fallbackFrameReceivedAt = DateTime.now();
-        });
-      }
+      unawaited(_handleHostFrame(frame));
     });
 
     _debugLines.addAll(session.debugLogLines);
@@ -164,9 +168,61 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
     if (renderer != null && rendererListener != null) {
       renderer.removeListener(rendererListener);
     }
+    _fallbackImage?.dispose();
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     _session?.disconnect();
     super.dispose();
+  }
+
+  Future<void> _handleHostFrame(HostFrame frame) async {
+    if (!mounted) return;
+    setState(() {
+      _fallbackFrame = frame;
+      _fallbackFrameReceivedAt = DateTime.now();
+      _fallbackDecodeError = null;
+    });
+
+    try {
+      final codec = await ui.instantiateImageCodec(frame.bytes);
+      final decoded = await codec.getNextFrame();
+      codec.dispose();
+      if (!mounted || _fallbackFrame?.sequence != frame.sequence) {
+        decoded.image.dispose();
+        return;
+      }
+      final previous = _fallbackImage;
+      setState(() {
+        _fallbackImage = decoded.image;
+        _fallbackImageSequence = frame.sequence;
+        _fallbackDecodeError = null;
+      });
+      if (previous != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          previous.dispose();
+        });
+      }
+    } catch (e) {
+      if (!mounted || _fallbackFrame?.sequence != frame.sequence) return;
+      setState(() {
+        _fallbackDecodeError = e.toString();
+      });
+    }
+  }
+
+  void _clearFallbackFrame() {
+    final previous = _fallbackImage;
+    setState(() {
+      _fallbackFrame = null;
+      _fallbackFrameReceivedAt = null;
+      _fallbackImage = null;
+      _fallbackImageSequence = 0;
+      _fallbackDecodeError = null;
+    });
+    if (previous != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        previous.dispose();
+      });
+    }
   }
 
   void _cycleScaling() {
@@ -238,6 +294,7 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
   void _sendCtrlAltDel() {
     final session = _session;
     if (session == null) return;
+    if (_isMacHost) return;
     session.sendKeyEvent('Delete', true, ctrl: true, alt: true);
     session.sendKeyEvent('Delete', false, ctrl: true, alt: true);
     if (ref.read(settingsProvider).hapticFeedback) {
@@ -248,7 +305,11 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
   void _sendAltTab() {
     final session = _session;
     if (session == null) return;
-    session.sendAltTab();
+    if (_isMacHost) {
+      session.sendSystemCommand('app_switcher');
+    } else {
+      session.sendAltTab();
+    }
     if (ref.read(settingsProvider).hapticFeedback) {
       HapticFeedback.mediumImpact();
     }
@@ -257,7 +318,11 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
   void _sendStartMenu() {
     final session = _session;
     if (session == null) return;
-    session.sendStartMenu();
+    if (_isMacHost) {
+      session.sendSystemCommand('spotlight');
+    } else {
+      session.sendStartMenu();
+    }
     if (ref.read(settingsProvider).hapticFeedback) {
       HapticFeedback.mediumImpact();
     }
@@ -273,7 +338,10 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
-      builder: (ctx) => AppPickerSheet(session: session),
+      builder: (ctx) => AppPickerSheet(
+        session: session,
+        platform: _device?.platform ?? DevicePlatform.windows,
+      ),
     );
   }
 
@@ -289,10 +357,7 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
     ref.listen(sessionStateProvider(widget.deviceId), (previous, next) {
       next.whenData((state) {
         if (state != SessionState.connected && _fallbackFrame != null) {
-          setState(() {
-            _fallbackFrame = null;
-            _fallbackFrameReceivedAt = null;
-          });
+          _clearFallbackFrame();
         }
         if (state == SessionState.connected &&
             previous?.valueOrNull != SessionState.connected &&
@@ -387,8 +452,11 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
           onStartMenu: _sendStartMenu,
           onAppPicker: _showAppPicker,
           onAltTab: _sendAltTab,
-          onCtrlAltDel: _sendCtrlAltDel,
+          onCtrlAltDel: _isMacHost ? null : _sendCtrlAltDel,
           onDisconnect: _handleDisconnect,
+          startMenuLabel: _isMacHost ? 'Spotlight' : 'Start',
+          appPickerLabel: _isMacHost ? 'Mac Apps' : 'Apps',
+          altTabLabel: _isMacHost ? 'Cmd+Tab' : 'Alt+Tab',
         ),
         if (_showKeyboard) ...[
           const SizedBox(height: 8),
@@ -494,8 +562,11 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
               onStartMenu: _sendStartMenu,
               onAppPicker: _showAppPicker,
               onAltTab: _sendAltTab,
-              onCtrlAltDel: _sendCtrlAltDel,
+              onCtrlAltDel: _isMacHost ? null : _sendCtrlAltDel,
               onDisconnect: _handleDisconnect,
+              startMenuLabel: _isMacHost ? 'Spotlight' : 'Start',
+              appPickerLabel: _isMacHost ? 'Mac Apps' : 'Apps',
+              altTabLabel: _isMacHost ? 'Cmd+Tab' : 'Alt+Tab',
             ),
           ),
         if (_showKeyboard && session != null) ...[
@@ -629,6 +700,10 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
         'capture_error=${d.capturedFrameError}',
       if (d.fallbackFrameSequence > 0)
         'fallback=#${d.fallbackFrameSequence} ${d.fallbackFrameWidth}x${d.fallbackFrameHeight} ${d.fallbackFrameBytes}B age=${_fallbackFrameAgeMs()}ms',
+      if (_fallbackImageSequence > 0)
+        'fallback_decoded=#$_fallbackImageSequence',
+      if (_fallbackDecodeError != null)
+        'fallback_decode_error=$_fallbackDecodeError',
       if (d.hostPipelineState.isNotEmpty) 'mac=${d.hostPipelineState}',
       if (d.hostError.isNotEmpty) 'host_error=${d.hostError}',
     ];
@@ -845,9 +920,10 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
   Widget _buildVideoRenderer(WebRTCSession session, String scalingMode) {
     final renderer = session.remoteRenderer;
     final fallbackFrame = _fallbackFrame;
+    final fallbackImage = _fallbackImage;
     final renderMode = chooseVideoRenderMode(
       hasRenderer: renderer != null,
-      hasFallbackFrame: fallbackFrame != null,
+      hasFallbackFrame: fallbackImage != null,
     );
     if (_diagnostics.videoRenderMode != renderMode.name) {
       scheduleMicrotask(() {
@@ -856,11 +932,11 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
     }
 
     Widget? content;
-    if (renderMode == VideoRenderMode.fallback && fallbackFrame != null) {
-      content = Image.memory(
-        fallbackFrame.bytes,
+    if (renderMode == VideoRenderMode.fallback && fallbackImage != null) {
+      content = RawImage(
+        key: ValueKey(_fallbackImageSequence),
+        image: fallbackImage,
         fit: _getImageFit(scalingMode),
-        gaplessPlayback: true,
         filterQuality: FilterQuality.low,
       );
     } else if (renderMode == VideoRenderMode.native && renderer != null) {
@@ -876,9 +952,21 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
       );
     }
 
-    content ??= const Center(
-      child:
-          Icon(Icons.desktop_windows_outlined, size: 72, color: Colors.white24),
+    content ??= Center(
+      child: fallbackFrame != null && _fallbackDecodeError != null
+          ? Padding(
+              padding: const EdgeInsets.all(24),
+              child: Text(
+                'Fallback decode failed\n$_fallbackDecodeError',
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: NexusTheme.error),
+              ),
+            )
+          : const Icon(
+              Icons.desktop_windows_outlined,
+              size: 72,
+              color: Colors.white24,
+            ),
     );
 
     if (scalingMode == 'readable') {

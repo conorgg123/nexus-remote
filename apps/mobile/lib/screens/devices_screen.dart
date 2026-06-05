@@ -288,7 +288,7 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
                 const SizedBox(height: 8),
                 Text(
                   noDevices
-                      ? 'Tap Join Network to pair your first PC'
+                      ? 'Tap Join Network to pair your first host'
                       : 'Try a different filter or search term',
                   style: const TextStyle(color: NexusTheme.textSecondary),
                 ),

@@ -16,6 +16,9 @@ class SessionToolbar extends ConsumerWidget {
   final VoidCallback? onAppPicker;
   final VoidCallback onDisconnect;
   final VoidCallback? onCtrlAltDel;
+  final String startMenuLabel;
+  final String appPickerLabel;
+  final String altTabLabel;
   final String scalingMode;
   final bool keyboardVisible;
   final bool trackpadActive;
@@ -32,6 +35,9 @@ class SessionToolbar extends ConsumerWidget {
     this.onAppPicker,
     required this.onDisconnect,
     this.onCtrlAltDel,
+    this.startMenuLabel = 'Start',
+    this.appPickerLabel = 'Apps',
+    this.altTabLabel = 'Alt+Tab',
     required this.scalingMode,
     required this.keyboardVisible,
     required this.trackpadActive,
@@ -102,19 +108,19 @@ class SessionToolbar extends ConsumerWidget {
               if (onStartMenu != null)
                 _ToolbarButton(
                   icon: Icons.window,
-                  label: 'Start',
+                  label: startMenuLabel,
                   onPressed: onStartMenu!,
                 ),
               if (onAppPicker != null)
                 _ToolbarButton(
                   icon: Icons.grid_view,
-                  label: 'Apps',
+                  label: appPickerLabel,
                   onPressed: onAppPicker!,
                 ),
               if (onAltTab != null)
                 _ToolbarButton(
                   icon: Icons.swap_horiz,
-                  label: 'Alt+Tab',
+                  label: altTabLabel,
                   onPressed: onAltTab!,
                 ),
               if (settings.mapCtrlAltDel && onCtrlAltDel != null)

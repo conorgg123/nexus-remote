@@ -415,6 +415,7 @@ async fn start_session(
         input.clone(),
         video_cancel.clone(),
         video_codec,
+        dashboard.clone(),
     );
 
     if let Some(dash) = &dashboard {
@@ -438,6 +439,7 @@ fn start_video_stream(
     input: Arc<Mutex<InputHandler>>,
     video_cancel: Arc<AtomicBool>,
     video_codec: VideoCodec,
+    dashboard: Option<Arc<RwLock<DashboardState>>>,
 ) {
     info!("Video track negotiated — starting capture stream");
     std::thread::spawn(move || {
@@ -450,6 +452,7 @@ fn start_video_stream(
             input,
             video_cancel,
             video_codec,
+            dashboard,
         );
     });
 }
@@ -467,6 +470,7 @@ fn run_video_loop_with_restart(
     input: Arc<Mutex<InputHandler>>,
     video_cancel: Arc<AtomicBool>,
     video_codec: VideoCodec,
+    dashboard: Option<Arc<RwLock<DashboardState>>>,
 ) {
     let mut attempt: u32 = 0;
     loop {
@@ -484,6 +488,7 @@ fn run_video_loop_with_restart(
             input.clone(),
             video_cancel.clone(),
             video_codec,
+            dashboard.clone(),
         ) {
             Ok(_) => {
                 debug!("Video loop ended cleanly (peer closed)");
@@ -902,6 +907,7 @@ fn stream_video_loop(
     input: Arc<Mutex<InputHandler>>,
     video_cancel: Arc<AtomicBool>,
     video_codec: VideoCodec,
+    dashboard: Option<Arc<RwLock<DashboardState>>>,
 ) -> Result<()> {
     if video_cancel.load(Ordering::SeqCst) {
         return Ok(());
@@ -1065,6 +1071,19 @@ fn stream_video_loop(
                             let fallback_bytes = jpeg.len();
                             last_fallback_frame_shape =
                                 (fallback_width, fallback_height, fallback_bytes);
+                            if let Some(dash) = &dashboard {
+                                let dash = dash.clone();
+                                let jpeg_for_dashboard = jpeg.clone();
+                                let seq = fallback_frame_sequence;
+                                runtime.spawn(async move {
+                                    dash.write().await.set_latest_frame(
+                                        seq,
+                                        fallback_width,
+                                        fallback_height,
+                                        jpeg_for_dashboard,
+                                    );
+                                });
+                            }
                             if !logged_first_fallback_frame {
                                 logged_first_fallback_frame = true;
                                 let message = format!(

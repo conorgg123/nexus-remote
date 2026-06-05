@@ -21,7 +21,7 @@ class DeviceCardWidget extends StatelessWidget {
 
   bool get _isOnline => device.status == DeviceStatus.online;
   bool get _isAway => device.status == DeviceStatus.away;
-  bool get _canConnect => _isOnline || _isAway;
+  bool get _canConnect => device.id.isNotEmpty;
 
   void _handleConnect() {
     HapticFeedback.lightImpact();

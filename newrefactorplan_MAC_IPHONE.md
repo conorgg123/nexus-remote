@@ -146,6 +146,13 @@ steps remain inline as **[Physical iPhone]** notes.
 > The release video proof is now a **physical iPhone running the TestFlight build**
 > (or the free-provisioned equivalent) showing the live desktop.
 
+> **2026-06-05 status update:** TestFlight build `1.0.0 (8)` is the active
+> physical-device proof build. It contains a decoded `RawImage` fallback renderer,
+> persistent saved-host reconnect by host ID, Mac-aware toolbar/app commands,
+> macOS window list/focus, and dashboard `/api/latest-frame.jpg` for host-side
+> live-frame proof. Do not mark Gate F complete until the physical iPhone shows
+> live macOS desktop video and input/app controls working.
+
 ---
 
 ## 0.2 Reference image — the product UX we are building toward

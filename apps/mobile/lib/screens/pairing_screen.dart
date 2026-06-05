@@ -197,7 +197,7 @@ class _PairingScreenState extends ConsumerState<PairingScreen> {
         ),
         const SizedBox(height: 16),
         const Text(
-          'Point your camera at the QR code on your PC',
+          'Point your camera at the QR code on your host',
           textAlign: TextAlign.center,
           style: TextStyle(color: NexusTheme.textSecondary),
         ),
@@ -442,7 +442,7 @@ class _PairingScreenState extends ConsumerState<PairingScreen> {
         setState(() {
           _phase = _PairingPhase.error;
           _errorMessage =
-              'No PC registered with that code. Get a fresh code from the Windows dashboard (http://127.0.0.1:9080) — codes expire after 10 minutes.';
+              'No host registered with that code. Get a fresh code from the Mac dashboard (http://127.0.0.1:9080) — codes expire after 10 minutes.';
         });
         return;
       }
@@ -462,7 +462,7 @@ class _PairingScreenState extends ConsumerState<PairingScreen> {
       if (!mounted) return;
       setState(() {
         _phase = _PairingPhase.error;
-        _errorMessage = 'Code expired — generate a new one on your PC';
+        _errorMessage = 'Code expired — generate a new one on your host';
       });
     } on DeviceConnectionException catch (e) {
       if (!mounted) return;

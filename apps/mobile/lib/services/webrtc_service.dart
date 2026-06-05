@@ -578,7 +578,7 @@ class WebRTCSession {
         if (_state != SessionState.connected) {
           unawaited(_handleConnectionFailure(
             reason:
-                'Host did not respond. Is the Windows host daemon running and online?',
+                'Host did not respond. Is the host daemon running and online?',
           ));
         }
       });
@@ -871,6 +871,10 @@ class WebRTCSession {
   void sendExplorer() => sendKeyChord('E', meta: true);
 
   void sendShowDesktop() => sendKeyChord('D', meta: true);
+
+  void sendSystemCommand(String command) {
+    _sendInputEvent({'type': 'system_command', 'command': command});
+  }
 
   void pushHostClipboard(String text) {
     _sendInputEvent({'type': 'clipboard_set', 'text': text});

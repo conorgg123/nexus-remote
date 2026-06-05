@@ -3,15 +3,21 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../models/device.dart';
 import '../models/remote_window.dart';
 import '../services/webrtc_service.dart';
 import '../theme/nexus_theme.dart';
 
-/// Start menu shortcuts and live window list from the Windows host.
+/// Start/app shortcuts and live window list from the host.
 class AppPickerSheet extends StatefulWidget {
   final WebRTCSession session;
+  final DevicePlatform platform;
 
-  const AppPickerSheet({super.key, required this.session});
+  const AppPickerSheet({
+    super.key,
+    required this.session,
+    required this.platform,
+  });
 
   @override
   State<AppPickerSheet> createState() => _AppPickerSheetState();
@@ -43,7 +49,9 @@ class _AppPickerSheetState extends State<AppPickerSheet> {
       setState(() {
         _refreshing = false;
         _loadError = widget.session.isInputChannelOpen
-            ? 'PC did not return a window list. Rebuild and restart the Windows host daemon (latest main), then press R in the simulator.'
+            ? _isMac
+                ? 'Mac did not return a window list. Confirm Accessibility permission for Nexus Host, then refresh.'
+                : 'PC did not return a window list. Rebuild and restart the Windows host daemon, then refresh.'
             : 'Input channel not open yet. Wait for WebRTC to connect, or full-restart the session (R).';
       });
     });
@@ -70,6 +78,48 @@ class _AppPickerSheetState extends State<AppPickerSheet> {
     Navigator.pop(context);
   }
 
+  bool get _isMac => widget.platform == DevicePlatform.macos;
+
+  void _spotlightOrStart() {
+    if (_isMac) {
+      widget.session.sendSystemCommand('spotlight');
+    } else {
+      widget.session.sendStartMenu();
+    }
+  }
+
+  void _switcher() {
+    if (_isMac) {
+      widget.session.sendSystemCommand('app_switcher');
+    } else {
+      widget.session.sendAltTab();
+    }
+  }
+
+  void _taskView() {
+    if (_isMac) {
+      widget.session.sendSystemCommand('mission_control');
+    } else {
+      widget.session.sendTaskView();
+    }
+  }
+
+  void _openFiles() {
+    if (_isMac) {
+      widget.session.sendSystemCommand('finder');
+    } else {
+      widget.session.sendExplorer();
+    }
+  }
+
+  void _showDesktop() {
+    if (_isMac) {
+      widget.session.sendSystemCommand('show_desktop');
+    } else {
+      widget.session.sendShowDesktop();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final session = widget.session;
@@ -94,7 +144,7 @@ class _AppPickerSheetState extends State<AppPickerSheet> {
                   children: [
                     const Expanded(
                       child: Text(
-                        'Apps & Start',
+                        'Apps & Windows',
                         style: TextStyle(
                           fontSize: 20,
                           fontWeight: FontWeight.bold,
@@ -124,33 +174,34 @@ class _AppPickerSheetState extends State<AppPickerSheet> {
                   children: [
                     _QuickChip(
                       icon: Icons.window,
-                      label: 'Start',
-                      onTap: () => _run(session.sendStartMenu),
+                      label: _isMac ? 'Spotlight' : 'Start',
+                      onTap: () => _run(_spotlightOrStart),
                     ),
                     _QuickChip(
                       icon: Icons.apps,
-                      label: 'Alt+Tab',
-                      onTap: () => _run(session.sendAltTab),
+                      label: _isMac ? 'Cmd+Tab' : 'Alt+Tab',
+                      onTap: () => _run(_switcher),
                     ),
                     _QuickChip(
                       icon: Icons.view_carousel,
-                      label: 'Task view',
-                      onTap: () => _run(session.sendTaskView),
+                      label: _isMac ? 'Mission' : 'Task view',
+                      onTap: () => _run(_taskView),
                     ),
-                    _QuickChip(
-                      icon: Icons.terminal,
-                      label: 'Run',
-                      onTap: () => _run(session.sendRunDialog),
-                    ),
+                    if (!_isMac)
+                      _QuickChip(
+                        icon: Icons.terminal,
+                        label: 'Run',
+                        onTap: () => _run(session.sendRunDialog),
+                      ),
                     _QuickChip(
                       icon: Icons.folder,
-                      label: 'Explorer',
-                      onTap: () => _run(session.sendExplorer),
+                      label: _isMac ? 'Finder' : 'Explorer',
+                      onTap: () => _run(_openFiles),
                     ),
                     _QuickChip(
                       icon: Icons.desktop_windows,
                       label: 'Desktop',
-                      onTap: () => _run(session.sendShowDesktop),
+                      onTap: () => _run(_showDesktop),
                     ),
                   ],
                 ),
@@ -173,11 +224,11 @@ class _AppPickerSheetState extends State<AppPickerSheet> {
                   onChanged: (value) => setState(() => _searchQuery = value),
                 ),
               ),
-              const Padding(
-                padding: EdgeInsets.fromLTRB(16, 4, 16, 8),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
                 child: Text(
-                  'Open windows on PC',
-                  style: TextStyle(
+                  _isMac ? 'Open windows on Mac' : 'Open windows on PC',
+                  style: const TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
                     color: NexusTheme.textSecondary,

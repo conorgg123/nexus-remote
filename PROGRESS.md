@@ -2,7 +2,7 @@
 
 ## Current Phase: TestFlight Internal Beta + Public Nexus Endpoint Bring-Up
 
-**Last Updated:** 2026-06-04 @ 10:08 PM CDT
+**Last Updated:** 2026-06-05 @ 12:26 AM CDT
 
 ---
 
@@ -23,9 +23,9 @@
 | CI: Rust + Flutter + Go | Done | PR #2 run `26949367865` green: Rust Checks, Rust Build, Go Checks, Flutter Checks, Android/iOS builds |
 | E2E smoke script | Done | `scripts/e2e-local.ps1` |
 | Host web dashboard (localhost:9080) | Done | All sidebar pages + settings API |
-| Full LAN/session on real device | Blocked on physical proof | Real iPhone/TestFlight build 7 has the latest fix: mobile clears stale fallback frames when the session leaves `connected`, says “host” instead of “Windows,” and still prefers verified fallback JPEG frames over the black native `RTCVideoView` while keeping H.264/WebRTC and all Nexus controls. Mac host launch crash was fixed by skipping the startup CGDisplayStream probe on macOS; live capturer now opens only inside a real session. **Only remaining hard gate:** physical iPhone/TestFlight build 7 visible live desktop + input proof. |
-| TestFlight upload | Done | `Nexus Remote Beta` (`com.conorg.nexusrustdesk.beta`) build `1.0.0 (7)`, delivery/build id `bf0c44cd-7c62-4695-b40c-cc47198c137c`, App Store Connect `processingState=VALID`, group `First Test Group` already contains build 7, Conor present as tester. Build 7 defaults to `10.95.160.3:18080/18081`. |
-| Computer packages | In progress | macOS host app was rebuilt in `dist/Nexus Host.app` with H.264 + fallback-frame support and launchd-safe env/logging (`PATH`, `NEXUS_LOG_DIR`, direct signed-binary launch, debug `RUST_LOG`); startup no longer opens/crashes a CGDisplayStream. macOS host zip exists at `dist/NexusHost-macOS.zip`; Windows setup is script/doc based via `scripts/start-windows-for-ios.ps1` and `docs/WINDOWS-TESTFLIGHT-SETUP.md`. |
+| Full LAN/session on real device | Blocked on physical proof | Real iPhone/TestFlight build 8 is the current acceptance build. Physical evidence from build 7 showed WebRTC/data channel/fallback frames flowing (`pc=Connected`, `dc=Open`, `frame_rx>0`) but client display stayed black/partial. Build 8 decodes fallback JPEGs into `ui.Image` and renders via `RawImage`, adds fallback decode status to live diagnostics, keeps stale frames cleared on disconnect, and adds a Mac dashboard live-frame endpoint so host capture can be verified independently. **Only remaining hard gate:** physical iPhone/TestFlight build 8 visible live desktop + working input proof. |
+| TestFlight upload | Done | `Nexus Remote Beta` (`com.conorg.nexusrustdesk.beta`) build `1.0.0 (8)`, delivery/build id `903a731d-c318-4add-9fd0-559994b2528f`, App Store Connect `processingState=VALID`, group `First Test Group` contains build 8, Conor present as tester. Build 8 defaults to `10.95.160.3:18080/18081`. |
+| Computer packages | In progress | macOS host app was rebuilt in `dist/Nexus Host.app` with H.264 + fallback-frame support, launchd-safe env/logging (`PATH`, `NEXUS_LOG_DIR`, direct signed-binary launch, debug `RUST_LOG`), dashboard `/api/latest-frame.jpg`, and macOS window list/focus/system-command support. Startup no longer opens/crashes a CGDisplayStream. macOS host zip exists at `dist/NexusHost-macOS.zip`; Windows setup is script/doc based via `scripts/start-windows-for-ios.ps1` and `docs/WINDOWS-TESTFLIGHT-SETUP.md`. |
 
 ---
 

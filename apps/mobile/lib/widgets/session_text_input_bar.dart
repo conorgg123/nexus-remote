@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../theme/nexus_theme.dart';
 
-/// Native iOS/Android keyboard bar — sends text to the Windows host on submit.
+/// Native iOS/Android keyboard bar — sends text to the host on submit.
 class SessionTextInputBar extends StatefulWidget {
   final ValueChanged<String> onSubmit;
   final VoidCallback? onDismiss;
@@ -54,7 +54,7 @@ class _SessionTextInputBarState extends State<SessionTextInputBar> {
                   textInputAction: TextInputAction.send,
                   onSubmitted: (_) => _submit(),
                   decoration: InputDecoration(
-                    hintText: 'Type to send to PC…',
+                    hintText: 'Type to send to host…',
                     filled: true,
                     fillColor: NexusTheme.background,
                     border: OutlineInputBorder(
@@ -71,7 +71,7 @@ class _SessionTextInputBarState extends State<SessionTextInputBar> {
               IconButton(
                 icon: const Icon(Icons.send, color: NexusTheme.primary),
                 onPressed: _submit,
-                tooltip: 'Send to PC',
+                tooltip: 'Send to host',
               ),
               if (widget.onDismiss != null)
                 IconButton(

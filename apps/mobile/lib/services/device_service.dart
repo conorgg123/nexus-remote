@@ -194,8 +194,13 @@ class DevicesNotifier extends StateNotifier<AsyncValue<List<Device>>> {
 
   Future<void> addDevice(Device device) async {
     final current = state.value ?? [];
-    if (current.any((d) => d.id == device.id)) return;
-    final updated = [...current, device];
+    final index = current.indexWhere((d) => d.id == device.id);
+    final updated = [...current];
+    if (index >= 0) {
+      updated[index] = device;
+    } else {
+      updated.add(device);
+    }
     state = AsyncValue.data(updated);
     await _service.saveDevices(updated);
   }
