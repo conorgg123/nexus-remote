@@ -58,6 +58,9 @@ uuid = { version = "1.6", features = ["v4"] }
 # Base64 encoding
 base64 = "0.21"
 
+# Fallback still-frame stream for iOS when native WebRTC renderer is black.
+image = { version = "0.24", default-features = false, features = ["jpeg"] }
+
 # Secure random
 getrandom = "0.2"
 

@@ -944,6 +944,16 @@ servers.** Bundle id `com.nexus.remote` is already set. Remote reach is handled 
       reports build `1.0.0 (3)` present/VALID. H.6/H.7 remain blocked because
       Codex cannot operate the physical iPhone or inspect real-device video/input
       without a user-provided screenshot/report/live diagnostic from that device.
+      Progress note 2026-06-04 @ 9:03 PM CDT: real-device TestFlight build
+      `1.0.0 (4)` paired and established WebRTC but showed a black video area.
+      Host evidence proved macOS capture/H.264 encode were alive, so Option 1
+      was implemented instead of switching apps: keep Nexus UI/pairing/control
+      and add a RustDesk-style fallback live JPEG frame stream over the existing
+      WebRTC data channel. Build `1.0.0 (5)` was uploaded to TestFlight, is
+      `VALID`, and is attached to internal group `First Test Group`
+      (delivery/build id `8ca89c4f-390c-4561-9e2d-f63e067a427c`). H.6/H.7
+      remain unchecked until the physical iPhone installs build 5 and proves
+      live desktop video plus working input.
 
 ### ✅ VERIFICATION GATE H (the "both programs, $0" bar)
 

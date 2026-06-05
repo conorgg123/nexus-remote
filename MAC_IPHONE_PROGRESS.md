@@ -316,3 +316,53 @@ live desktop video plus working input.
 
 **Still not complete:** physical iPhone must install TestFlight build 4, pair
 with the current Mac code, and prove live desktop video plus working input.
+
+## 2026-06-04 @ 9:03 PM CDT — Option 1 fallback stream shipped to TestFlight build 5
+
+**Real-device finding:** TestFlight build `1.0.0 (4)` could pair/connect with low
+latency, but the iOS `RTCVideoView` stayed black. Host-side evidence showed macOS
+capture and H.264 encode were alive, including first video samples and decoded
+H.264 proof on Mac. Failure was the iOS renderer/decode path, not screen capture.
+
+**Option 1 fix applied:**
+- Kept Nexus UI, pairing, WebRTC signaling, toolbar, diagnostics, and input path.
+- Added `HostFrame` fallback model on mobile.
+- Host now encodes downscaled JPEG frames from the live BGRA capture stream and
+  sends `host_frame` JSON over the existing WebRTC data channel.
+- Mobile now renders `Image.memory` fallback frames whenever native WebRTC video
+  is connected but not rendering.
+- Live diagnostics are enabled in TestFlight and now show fallback frame sequence,
+  size, and bytes.
+- Mac host app was rebuilt in `dist/Nexus Host.app` and relaunched with
+  `NEXUS_VIDEO_CODEC=h264`.
+
+**Build/upload:**
+- Built `Nexus Remote Beta` build `1.0.0 (5)` with Wi-Fi Mac endpoints:
+  `RENDEZVOUS_URL=http://10.95.160.3:18080`,
+  `SIGNALING_URL=ws://10.95.160.3:18080/api/v1/signaling`,
+  `RELAY_URL=http://10.95.160.3:18081`.
+- IPA metadata verified:
+  `CFBundleIdentifier=com.conorg.nexusrustdesk.beta`,
+  `CFBundleShortVersionString=1.0.0`, `CFBundleVersion=5`.
+- Upload succeeded with delivery UUID/build id
+  `8ca89c4f-390c-4561-9e2d-f63e067a427c`.
+
+**App Store Connect proof:**
+- `verify-testflight-build.mjs --require-ready --wait` reports build
+  `1.0.0 (5)` present and `processingState=VALID`.
+- Internal group `First Test Group` is present/internal, has 1 tester, and
+  already contains build 5.
+
+**Verification run:**
+- `flutter test test/host_frame_test.dart`
+- `flutter test`
+- `flutter analyze`
+- `cargo fmt`
+- `cargo test fallback_frame_tests`
+- `cargo check`
+- `git diff --check`
+- `bash -n scripts/mac-up.sh scripts/mac-down.sh`
+- `scripts/build-host-app.sh`
+
+**Still not complete:** physical iPhone must install TestFlight build 5, pair
+with the current Mac code, and prove live desktop video plus working input.

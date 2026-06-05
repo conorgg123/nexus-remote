@@ -1,8 +1,10 @@
 //! Session orchestrator — signaling, WebRTC (host as answerer), capture, input
 
 use anyhow::{Context, Result};
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
+use image::codecs::jpeg::JpegEncoder;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::net::IpAddr;
@@ -19,6 +21,7 @@ use webrtc::api::setting_engine::SettingEngine;
 use webrtc::api::APIBuilder;
 use webrtc::data_channel::data_channel_message::DataChannelMessage;
 use webrtc::ice_transport::ice_candidate::{RTCIceCandidate, RTCIceCandidateInit};
+use webrtc::ice_transport::ice_connection_state::RTCIceConnectionState;
 use webrtc::ice_transport::ice_credential_type::RTCIceCredentialType;
 use webrtc::ice_transport::ice_server::RTCIceServer;
 use webrtc::interceptor::registry::Registry;
@@ -41,6 +44,9 @@ use crate::security::SecurityContext;
 use crate::session_control::SessionControl;
 
 const SIGNALING_PATH: &str = "/api/v1/signaling";
+const FALLBACK_FRAME_DEFAULT_FPS: u32 = 8;
+const FALLBACK_FRAME_DEFAULT_MAX_WIDTH: u32 = 640;
+const FALLBACK_FRAME_DEFAULT_QUALITY: u8 = 52;
 
 #[derive(Debug, Deserialize)]
 struct SignalingMessage {
@@ -230,6 +236,30 @@ async fn start_session(
         .await?,
     );
 
+    let dashboard_for_state = dashboard.clone();
+    let peer_id_for_state = peer_id.to_string();
+    pc.on_peer_connection_state_change(Box::new(move |state: RTCPeerConnectionState| {
+        let dash = dashboard_for_state.clone();
+        let peer_id = peer_id_for_state.clone();
+        Box::pin(async move {
+            info!("Peer connection state: {state:?}");
+            if matches!(
+                state,
+                RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed
+            ) {
+                if let Some(d) = dash {
+                    d.write().await.record_session_end(&peer_id);
+                }
+            }
+        })
+    }));
+
+    pc.on_ice_connection_state_change(Box::new(move |state: RTCIceConnectionState| {
+        Box::pin(async move {
+            info!("ICE connection state: {state:?}");
+        })
+    }));
+
     let peer_id_owned = peer_id.to_string();
     let write_for_ice = write.clone();
     pc.on_ice_candidate(Box::new(move |candidate: Option<RTCIceCandidate>| {
@@ -391,23 +421,6 @@ async fn start_session(
         dash.write().await.record_session_start(peer_id);
     }
 
-    let dashboard_for_state = dashboard.clone();
-    let peer_id_for_state = peer_id.to_string();
-    pc.on_peer_connection_state_change(Box::new(move |state: RTCPeerConnectionState| {
-        let dash = dashboard_for_state.clone();
-        let peer_id = peer_id_for_state.clone();
-        Box::pin(async move {
-            if matches!(
-                state,
-                RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed
-            ) {
-                if let Some(d) = dash {
-                    d.write().await.record_session_end(&peer_id);
-                }
-            }
-        })
-    }));
-
     Ok(ActiveSession {
         peer_id: peer_id.to_string(),
         pc,
@@ -566,6 +579,155 @@ fn push_video_stats_to_input(
     });
 }
 
+fn push_host_frame_to_input(
+    runtime: &tokio::runtime::Handle,
+    input: &Arc<Mutex<InputHandler>>,
+    sequence: u64,
+    width: u32,
+    height: u32,
+    jpeg: Vec<u8>,
+) {
+    let payload = serde_json::json!({
+        "type": "host_frame",
+        "seq": sequence,
+        "width": width,
+        "height": height,
+        "format": "jpeg",
+        "bytes": jpeg.len(),
+        "data": BASE64.encode(jpeg),
+    })
+    .to_string();
+    let input = input.clone();
+    runtime.spawn(async move {
+        let guard = input.lock().await;
+        if let Some(dc) = guard.input_dc() {
+            let _ = dc.send_text(payload).await;
+        }
+    });
+}
+
+#[derive(Clone, Copy, Debug)]
+struct FallbackFrameSettings {
+    fps: u32,
+    max_width: u32,
+    quality: u8,
+}
+
+impl FallbackFrameSettings {
+    fn from_env() -> Self {
+        Self {
+            fps: env_u32("NEXUS_FALLBACK_FRAME_FPS", FALLBACK_FRAME_DEFAULT_FPS).clamp(1, 15),
+            max_width: env_u32(
+                "NEXUS_FALLBACK_FRAME_MAX_WIDTH",
+                FALLBACK_FRAME_DEFAULT_MAX_WIDTH,
+            )
+            .clamp(240, 960),
+            quality: env_u32(
+                "NEXUS_FALLBACK_FRAME_QUALITY",
+                FALLBACK_FRAME_DEFAULT_QUALITY as u32,
+            )
+            .clamp(30, 80) as u8,
+        }
+    }
+
+    fn interval(self) -> std::time::Duration {
+        std::time::Duration::from_millis(1000 / self.fps as u64)
+    }
+}
+
+fn env_u32(name: &str, default: u32) -> u32 {
+    std::env::var(name)
+        .ok()
+        .and_then(|value| value.parse::<u32>().ok())
+        .unwrap_or(default)
+}
+
+fn encode_fallback_jpeg(
+    bgra: &[u8],
+    width: u32,
+    height: u32,
+    max_width: u32,
+    quality: u8,
+) -> Result<(Vec<u8>, u32, u32)> {
+    let (dst_width, dst_height) = fallback_dimensions(width, height, max_width);
+    let rgb = downscale_bgra_to_rgb(bgra, width, height, dst_width, dst_height)?;
+    let mut jpeg = Vec::new();
+    JpegEncoder::new_with_quality(&mut jpeg, quality).encode(
+        &rgb,
+        dst_width,
+        dst_height,
+        image::ColorType::Rgb8,
+    )?;
+    Ok((jpeg, dst_width, dst_height))
+}
+
+fn fallback_dimensions(width: u32, height: u32, max_width: u32) -> (u32, u32) {
+    if width == 0 || height == 0 {
+        return (1, 1);
+    }
+    if width <= max_width {
+        return (width, height);
+    }
+    let scaled_height = ((height as u64 * max_width as u64) / width as u64).max(1) as u32;
+    (max_width, scaled_height)
+}
+
+fn downscale_bgra_to_rgb(
+    bgra: &[u8],
+    src_width: u32,
+    src_height: u32,
+    dst_width: u32,
+    dst_height: u32,
+) -> Result<Vec<u8>> {
+    let src_pixels = src_width as usize * src_height as usize;
+    anyhow::ensure!(
+        bgra.len() >= src_pixels * 4,
+        "fallback frame source too small: {} < {}",
+        bgra.len(),
+        src_pixels * 4
+    );
+
+    let mut rgb = vec![0u8; dst_width as usize * dst_height as usize * 3];
+    for y in 0..dst_height {
+        let src_y = (y as u64 * src_height as u64 / dst_height as u64) as usize;
+        for x in 0..dst_width {
+            let src_x = (x as u64 * src_width as u64 / dst_width as u64) as usize;
+            let src = (src_y * src_width as usize + src_x) * 4;
+            let dst = (y as usize * dst_width as usize + x as usize) * 3;
+            rgb[dst] = bgra[src + 2];
+            rgb[dst + 1] = bgra[src + 1];
+            rgb[dst + 2] = bgra[src];
+        }
+    }
+    Ok(rgb)
+}
+
+#[cfg(test)]
+mod fallback_frame_tests {
+    use super::*;
+
+    #[test]
+    fn fallback_dimensions_preserve_aspect_ratio() {
+        assert_eq!(fallback_dimensions(2560, 1440, 640), (640, 360));
+        assert_eq!(fallback_dimensions(800, 600, 960), (800, 600));
+        assert_eq!(fallback_dimensions(0, 0, 640), (1, 1));
+    }
+
+    #[test]
+    fn downscale_bgra_to_rgb_maps_color_channels() {
+        let bgra = vec![
+            10, 20, 30, 255, // RGB 30,20,10
+            40, 50, 60, 255, // RGB 60,50,40
+            70, 80, 90, 255, // RGB 90,80,70
+            100, 110, 120, 255, // RGB 120,110,100
+        ];
+
+        let rgb = downscale_bgra_to_rgb(&bgra, 2, 2, 1, 1).unwrap();
+
+        assert_eq!(rgb, vec![30, 20, 10]);
+    }
+}
+
 struct VideoSampleStats {
     sent_first: bool,
     samples_sent: u64,
@@ -661,6 +823,24 @@ fn write_debug_h264_dump(dump: &mut Option<std::fs::File>, written: &mut u64, au
     }
 }
 
+fn media_transport_ready(pc: &RTCPeerConnection) -> bool {
+    matches!(pc.connection_state(), RTCPeerConnectionState::Connected)
+        || matches!(
+            pc.ice_connection_state(),
+            RTCIceConnectionState::Connected | RTCIceConnectionState::Completed
+        )
+}
+
+fn media_transport_closed(pc: &RTCPeerConnection) -> bool {
+    matches!(
+        pc.connection_state(),
+        RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed
+    ) || matches!(
+        pc.ice_connection_state(),
+        RTCIceConnectionState::Failed | RTCIceConnectionState::Closed
+    )
+}
+
 fn stream_video_loop(
     capture_config: CaptureConfig,
     session_control: Arc<StdMutex<SessionControl>>,
@@ -687,6 +867,16 @@ fn stream_video_loop(
     let mut encoder: Option<VideoEncoder> = None;
     let mut encoder_shape: Option<(u32, u32, u32, u32, u32)> = None;
     let mut logged_first_source_frame = false;
+    let mut logged_transport_ready = false;
+    let mut last_wait_log = std::time::Instant::now()
+        .checked_sub(std::time::Duration::from_secs(2))
+        .unwrap_or_else(std::time::Instant::now);
+    let fallback_settings = FallbackFrameSettings::from_env();
+    let mut fallback_frame_sequence: u64 = 0;
+    let mut last_fallback_frame_at = std::time::Instant::now()
+        .checked_sub(fallback_settings.interval())
+        .unwrap_or_else(std::time::Instant::now);
+    let mut logged_first_fallback_frame = false;
     let mut debug_h264_dump =
         std::env::var_os("NEXUS_DEBUG_H264_DUMP").and_then(|path| std::fs::File::create(path).ok());
     let mut debug_h264_dump_bytes: u64 = 0;
@@ -697,16 +887,32 @@ fn stream_video_loop(
             break;
         }
 
-        if !matches!(pc.connection_state(), RTCPeerConnectionState::Connected) {
-            if matches!(
-                pc.connection_state(),
-                RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed
-            ) || video_cancel.load(Ordering::SeqCst)
-            {
+        if !media_transport_ready(&pc) {
+            if media_transport_closed(&pc) || video_cancel.load(Ordering::SeqCst) {
                 break;
+            }
+            if last_wait_log.elapsed() >= std::time::Duration::from_secs(2) {
+                last_wait_log = std::time::Instant::now();
+                let message = format!(
+                    "video loop waiting for media transport: pc={:?} ice={:?}",
+                    pc.connection_state(),
+                    pc.ice_connection_state()
+                );
+                debug!("{message}");
+                push_debug_to_input(&runtime, &input, &message);
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
             continue;
+        }
+        if !logged_transport_ready {
+            logged_transport_ready = true;
+            let message = format!(
+                "video loop media transport ready: pc={:?} ice={:?}",
+                pc.connection_state(),
+                pc.ice_connection_state()
+            );
+            info!("{message}");
+            push_debug_to_input(&runtime, &input, &message);
         }
 
         let (fps, bitrate_kbps, max_width, selected_monitor) = {
@@ -788,6 +994,44 @@ fn stream_video_loop(
                     );
                     info!("{message}");
                     push_debug_to_input(&runtime, &input, &message);
+                }
+                if last_fallback_frame_at.elapsed() >= fallback_settings.interval() {
+                    match encode_fallback_jpeg(
+                        &bgra,
+                        frame.width,
+                        frame.height,
+                        fallback_settings.max_width,
+                        fallback_settings.quality,
+                    ) {
+                        Ok((jpeg, fallback_width, fallback_height)) => {
+                            fallback_frame_sequence += 1;
+                            last_fallback_frame_at = std::time::Instant::now();
+                            if !logged_first_fallback_frame {
+                                logged_first_fallback_frame = true;
+                                let message = format!(
+                                    "fallback frame stream: jpeg {}x{} @ {} fps, q={}, first={}B",
+                                    fallback_width,
+                                    fallback_height,
+                                    fallback_settings.fps,
+                                    fallback_settings.quality,
+                                    jpeg.len()
+                                );
+                                info!("{message}");
+                                push_debug_to_input(&runtime, &input, &message);
+                            }
+                            push_host_frame_to_input(
+                                &runtime,
+                                &input,
+                                fallback_frame_sequence,
+                                fallback_width,
+                                fallback_height,
+                                jpeg,
+                            );
+                        }
+                        Err(e) => {
+                            warn!("fallback JPEG encode failed: {e:#}");
+                        }
+                    }
                 }
                 if let Some(enc) = encoder.as_mut() {
                     enc.submit_bgra(&bgra)?;

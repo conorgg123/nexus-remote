@@ -8,6 +8,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 import 'device_service.dart';
+import '../models/host_frame.dart';
 import '../providers/server_config_provider.dart';
 import '../providers/theme_provider.dart';
 import '../models/monitor.dart';
@@ -53,6 +54,10 @@ class SessionDiagnostics {
   final int capturedFrameBytes;
   final int capturedFrameMean;
   final String capturedFrameError;
+  final int fallbackFrameSequence;
+  final int fallbackFrameBytes;
+  final int fallbackFrameWidth;
+  final int fallbackFrameHeight;
   final String hostError;
 
   const SessionDiagnostics({
@@ -77,6 +82,10 @@ class SessionDiagnostics {
     this.capturedFrameBytes = 0,
     this.capturedFrameMean = 0,
     this.capturedFrameError = '',
+    this.fallbackFrameSequence = 0,
+    this.fallbackFrameBytes = 0,
+    this.fallbackFrameWidth = 0,
+    this.fallbackFrameHeight = 0,
     this.hostError = '',
   });
 
@@ -102,6 +111,10 @@ class SessionDiagnostics {
     int? capturedFrameBytes,
     int? capturedFrameMean,
     String? capturedFrameError,
+    int? fallbackFrameSequence,
+    int? fallbackFrameBytes,
+    int? fallbackFrameWidth,
+    int? fallbackFrameHeight,
     String? hostError,
   }) {
     return SessionDiagnostics(
@@ -126,6 +139,11 @@ class SessionDiagnostics {
       capturedFrameBytes: capturedFrameBytes ?? this.capturedFrameBytes,
       capturedFrameMean: capturedFrameMean ?? this.capturedFrameMean,
       capturedFrameError: capturedFrameError ?? this.capturedFrameError,
+      fallbackFrameSequence:
+          fallbackFrameSequence ?? this.fallbackFrameSequence,
+      fallbackFrameBytes: fallbackFrameBytes ?? this.fallbackFrameBytes,
+      fallbackFrameWidth: fallbackFrameWidth ?? this.fallbackFrameWidth,
+      fallbackFrameHeight: fallbackFrameHeight ?? this.fallbackFrameHeight,
       hostError: hostError ?? this.hostError,
     );
   }
@@ -219,6 +237,8 @@ class WebRTCSession {
   final _windowsController = StreamController<List<RemoteWindow>>.broadcast();
   final _hostErrorController = StreamController<String>.broadcast();
   final _debugLogController = StreamController<String>.broadcast();
+  final _hostFrameController = StreamController<HostFrame>.broadcast();
+  HostFrame? _latestHostFrame;
   final List<String> _debugLogLines = [];
   static const _maxDebugLogLines = 80;
 
@@ -245,6 +265,8 @@ class WebRTCSession {
   Stream<List<RemoteWindow>> get windowsStream => _windowsController.stream;
   Stream<String> get hostErrorStream => _hostErrorController.stream;
   Stream<String> get debugLogStream => _debugLogController.stream;
+  Stream<HostFrame> get hostFrameStream => _hostFrameController.stream;
+  HostFrame? get latestHostFrame => _latestHostFrame;
   List<String> get debugLogLines => List.unmodifiable(_debugLogLines);
   Stream<int> get reconnectAttemptStream => _reconnectController.stream;
   SessionState get state => _state;
@@ -285,6 +307,10 @@ class WebRTCSession {
     int? capturedFrameBytes,
     int? capturedFrameMean,
     String? capturedFrameError,
+    int? fallbackFrameSequence,
+    int? fallbackFrameBytes,
+    int? fallbackFrameWidth,
+    int? fallbackFrameHeight,
     String? hostError,
   }) {
     _diagnostics = _diagnostics.copyWith(
@@ -309,6 +335,10 @@ class WebRTCSession {
       capturedFrameBytes: capturedFrameBytes,
       capturedFrameMean: capturedFrameMean,
       capturedFrameError: capturedFrameError,
+      fallbackFrameSequence: fallbackFrameSequence,
+      fallbackFrameBytes: fallbackFrameBytes,
+      fallbackFrameWidth: fallbackFrameWidth,
+      fallbackFrameHeight: fallbackFrameHeight,
       hostError: hostError,
     );
     if (!_diagnosticsController.isClosed) {
@@ -662,7 +692,24 @@ class WebRTCSession {
         if (decoded is! Map) return;
         final map = Map<String, dynamic>.from(decoded);
         final type = map['type'] as String?;
-        if (type == 'monitors') {
+        final hostFrame = HostFrame.tryParse(map);
+        if (hostFrame != null) {
+          _latestHostFrame = hostFrame;
+          _updateDiagnostics(
+            fallbackFrameSequence: hostFrame.sequence,
+            fallbackFrameBytes: hostFrame.bytes.length,
+            fallbackFrameWidth: hostFrame.width,
+            fallbackFrameHeight: hostFrame.height,
+          );
+          _hostFrameController.add(hostFrame);
+          if (hostFrame.sequence == 1 || hostFrame.sequence % 30 == 0) {
+            _logDebug(
+              'host fallback frame → #${hostFrame.sequence} '
+              '${hostFrame.width}x${hostFrame.height} '
+              '${hostFrame.bytes.length}B ${hostFrame.format}',
+            );
+          }
+        } else if (type == 'monitors') {
           final raw = map['monitors'];
           if (raw is List) {
             final monitors = raw
@@ -884,6 +931,7 @@ class WebRTCSession {
     }
     _remoteStream = null;
     _remoteVideoTrack = null;
+    _latestHostFrame = null;
     _frameProbeInFlight = false;
     _ownsRemoteStream = false;
     _remoteDescriptionSet = false;
@@ -899,6 +947,10 @@ class WebRTCSession {
       capturedFrameBytes: 0,
       capturedFrameMean: 0,
       capturedFrameError: '',
+      fallbackFrameSequence: 0,
+      fallbackFrameBytes: 0,
+      fallbackFrameWidth: 0,
+      fallbackFrameHeight: 0,
     );
   }
 
@@ -935,15 +987,13 @@ class WebRTCSession {
               keyFramesDecoded: keyFramesDecoded,
               packetsLost: packetLoss,
             );
-            if (kDebugMode) {
-              _logDebug(
-                'inbound video → bytes=$bytesReceived '
-                'framesDecoded=$framesDecoded '
-                'framesReceived=$framesReceived '
-                'keyFramesDecoded=$keyFramesDecoded '
-                'renderer=${_diagnostics.rendererWidth}x${_diagnostics.rendererHeight}',
-              );
-            }
+            _logDebug(
+              'inbound video → bytes=$bytesReceived '
+              'framesDecoded=$framesDecoded '
+              'framesReceived=$framesReceived '
+              'keyFramesDecoded=$keyFramesDecoded '
+              'renderer=${_diagnostics.rendererWidth}x${_diagnostics.rendererHeight}',
+            );
           }
         }
 
@@ -959,7 +1009,6 @@ class WebRTCSession {
   }
 
   void _startFrameProbe() {
-    if (!kDebugMode) return;
     _frameProbeTimer?.cancel();
     _frameProbeTimer = Timer.periodic(const Duration(seconds: 5), (_) {
       unawaited(_probeDecodedFrame());
@@ -971,9 +1020,7 @@ class WebRTCSession {
     if (delay != Duration.zero) {
       await Future<void>.delayed(delay);
     }
-    if (!kDebugMode ||
-        _frameProbeInFlight ||
-        _state != SessionState.connected) {
+    if (_frameProbeInFlight || _state != SessionState.connected) {
       return;
     }
     final track = _remoteVideoTrack;
@@ -1121,6 +1168,7 @@ class WebRTCSession {
     _windowsController.close();
     _hostErrorController.close();
     _debugLogController.close();
+    _hostFrameController.close();
     _reconnectController.close();
     _diagnosticsController.close();
   }

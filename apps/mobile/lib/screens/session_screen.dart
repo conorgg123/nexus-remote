@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -9,6 +8,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:go_router/go_router.dart';
 
 import '../models/device.dart';
+import '../models/host_frame.dart';
 import '../models/monitor.dart';
 import '../providers/recent_devices_provider.dart';
 import '../providers/theme_provider.dart';
@@ -53,7 +53,9 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
   StreamSubscription<String>? _hostErrorSub;
   StreamSubscription<String>? _debugLogSub;
   StreamSubscription<SessionDiagnostics>? _diagnosticsSub;
+  StreamSubscription<HostFrame>? _hostFrameSub;
   String? _hostError;
+  HostFrame? _fallbackFrame;
   bool _showDebugLog = false;
   final List<String> _debugLines = [];
   SessionDiagnostics _diagnostics = const SessionDiagnostics();
@@ -102,20 +104,23 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
       if (mounted) setState(() => _hostError = message);
     });
 
-    if (kDebugMode) {
-      _debugLines.addAll(session.debugLogLines);
-      _debugLogSub = session.debugLogStream.listen((line) {
-        if (!mounted) return;
-        setState(() {
-          _debugLines.add(line);
-          if (_debugLines.length > 80) _debugLines.removeAt(0);
-        });
+    _fallbackFrame = session.latestHostFrame;
+    _hostFrameSub = session.hostFrameStream.listen((frame) {
+      if (mounted) setState(() => _fallbackFrame = frame);
+    });
+
+    _debugLines.addAll(session.debugLogLines);
+    _debugLogSub = session.debugLogStream.listen((line) {
+      if (!mounted) return;
+      setState(() {
+        _debugLines.add(line);
+        if (_debugLines.length > 80) _debugLines.removeAt(0);
       });
-      _diagnosticsSub = session.diagnosticsStream.listen((diagnostics) {
-        if (!mounted) return;
-        setState(() => _diagnostics = diagnostics);
-      });
-    }
+    });
+    _diagnosticsSub = session.diagnosticsStream.listen((diagnostics) {
+      if (!mounted) return;
+      setState(() => _diagnostics = diagnostics);
+    });
 
     await session.initialize();
     final renderer = session.remoteRenderer;
@@ -146,6 +151,7 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
     _hostErrorSub?.cancel();
     _debugLogSub?.cancel();
     _diagnosticsSub?.cancel();
+    _hostFrameSub?.cancel();
     final renderer = _session?.remoteRenderer;
     final rendererListener = _rendererListener;
     if (renderer != null && rendererListener != null) {
@@ -348,7 +354,7 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
             ),
           ),
         ),
-        if (kDebugMode && _showDebugLog)
+        if (_showDebugLog)
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
             child: _buildDebugLogPanelContent(maxHeight: 170),
@@ -395,6 +401,14 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
     String scalingMode,
     bool isLandscape,
   ) {
+    final connected = sessionState.valueOrNull == SessionState.connected;
+    final renderer = session?.remoteRenderer;
+    final hasFallbackFrame = _fallbackFrame != null;
+    final waitingForVideo = session != null &&
+        connected &&
+        !hasFallbackFrame &&
+        (renderer == null || !renderer.renderVideo);
+
     return Stack(
       children: [
         if (session != null)
@@ -408,28 +422,25 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
           loading: () => _buildConnectingOverlay(SessionState.connecting),
           error: (e, _) => _buildErrorOverlay(e.toString()),
         ),
+        if (waitingForVideo) _buildWaitingForVideoOverlay(),
         Positioned(
           top: MediaQuery.paddingOf(context).top + 8,
           right: 12,
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (kDebugMode)
-                IconButton(
-                  style: IconButton.styleFrom(
-                    backgroundColor: NexusTheme.surface.withValues(alpha: 0.85),
-                  ),
-                  icon: Icon(
-                    _showDebugLog
-                        ? Icons.bug_report
-                        : Icons.bug_report_outlined,
-                    color: _showDebugLog
-                        ? NexusTheme.primary
-                        : NexusTheme.textPrimary,
-                  ),
-                  onPressed: () =>
-                      setState(() => _showDebugLog = !_showDebugLog),
+              IconButton(
+                style: IconButton.styleFrom(
+                  backgroundColor: NexusTheme.surface.withValues(alpha: 0.85),
                 ),
+                icon: Icon(
+                  _showDebugLog ? Icons.bug_report : Icons.bug_report_outlined,
+                  color: _showDebugLog
+                      ? NexusTheme.primary
+                      : NexusTheme.textPrimary,
+                ),
+                onPressed: () => setState(() => _showDebugLog = !_showDebugLog),
+              ),
               IconButton(
                 style: IconButton.styleFrom(
                   backgroundColor: NexusTheme.surface.withValues(alpha: 0.85),
@@ -442,7 +453,7 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
             ],
           ),
         ),
-        if (kDebugMode && _showDebugLog) _buildDebugLogPanel(),
+        if (_showDebugLog) _buildDebugLogPanel(),
         if (_showToolbar)
           Positioned(
             top: 0,
@@ -507,8 +518,9 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
   ) {
     final connected = sessionState.valueOrNull == SessionState.connected;
     final renderer = session.remoteRenderer;
-    final waitingForVideo =
-        connected && (renderer == null || !renderer.renderVideo);
+    final waitingForVideo = connected &&
+        _fallbackFrame == null &&
+        (renderer == null || !renderer.renderVideo);
 
     return Stack(
       children: [
@@ -601,6 +613,8 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
         'capture=${d.capturedFrameBytes}B mean=${d.capturedFrameMean}',
       if (d.capturedFrameError.isNotEmpty)
         'capture_error=${d.capturedFrameError}',
+      if (d.fallbackFrameSequence > 0)
+        'fallback=#${d.fallbackFrameSequence} ${d.fallbackFrameWidth}x${d.fallbackFrameHeight} ${d.fallbackFrameBytes}B',
       if (d.hostError.isNotEmpty) 'host_error=${d.hostError}',
     ];
 
@@ -784,22 +798,21 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
                 _cycleScaling();
               },
             ),
-            if (kDebugMode)
-              ListTile(
-                leading: Icon(
-                  _showDebugLog ? Icons.bug_report : Icons.bug_report_outlined,
-                  color: NexusTheme.primary,
-                ),
-                title: Text(
-                  _showDebugLog
-                      ? 'Hide live diagnostics'
-                      : 'Show live diagnostics',
-                ),
-                onTap: () {
-                  Navigator.pop(ctx);
-                  setState(() => _showDebugLog = !_showDebugLog);
-                },
+            ListTile(
+              leading: Icon(
+                _showDebugLog ? Icons.bug_report : Icons.bug_report_outlined,
+                color: NexusTheme.primary,
               ),
+              title: Text(
+                _showDebugLog
+                    ? 'Hide live diagnostics'
+                    : 'Show live diagnostics',
+              ),
+              onTap: () {
+                Navigator.pop(ctx);
+                setState(() => _showDebugLog = !_showDebugLog);
+              },
+            ),
             ListTile(
               leading: const Icon(Icons.call_end, color: NexusTheme.error),
               title: const Text('Disconnect'),
@@ -816,9 +829,17 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
 
   Widget _buildVideoRenderer(WebRTCSession session, String scalingMode) {
     final renderer = session.remoteRenderer;
+    final fallbackFrame = _fallbackFrame;
 
     Widget? content;
-    if (renderer != null) {
+    if (fallbackFrame != null && (renderer == null || !renderer.renderVideo)) {
+      content = Image.memory(
+        fallbackFrame.bytes,
+        fit: _getImageFit(scalingMode),
+        gaplessPlayback: true,
+        filterQuality: FilterQuality.low,
+      );
+    } else if (renderer != null) {
       content = RTCVideoView(
         renderer,
         objectFit: _getObjectFit(scalingMode),
@@ -857,6 +878,15 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
         return RTCVideoViewObjectFit.RTCVideoViewObjectFitCover;
       default:
         return RTCVideoViewObjectFit.RTCVideoViewObjectFitContain;
+    }
+  }
+
+  BoxFit _getImageFit(String scalingMode) {
+    switch (scalingMode) {
+      case 'fill':
+        return BoxFit.cover;
+      default:
+        return BoxFit.contain;
     }
   }
 
@@ -1107,7 +1137,7 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 28),
                 child: Text(
-                  'Windows host: $hostDetail',
+                  'Host: $hostDetail',
                   style: const TextStyle(
                     color: Color(0xFFFFB74D),
                     fontSize: 13,
@@ -1120,7 +1150,7 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
               const Padding(
                 padding: EdgeInsets.symmetric(horizontal: 28),
                 child: Text(
-                  'WebRTC is up, but no frames yet. Rebuild the Windows host and check logs for “add_track” and “video track: first sample written”.',
+                  'WebRTC is up, but no frames are rendering yet. Open live diagnostics and check inbound bytes, decoded frames, and host video samples.',
                   style:
                       TextStyle(color: NexusTheme.textSecondary, fontSize: 13),
                   textAlign: TextAlign.center,

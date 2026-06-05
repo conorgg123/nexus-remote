@@ -31,6 +31,7 @@ LAN_IP="${LAN_IP:-$(detect_lan_ip)}"
 RENDEZVOUS_PORT="${RENDEZVOUS_PORT:-18080}"
 RELAY_PORT="${RELAY_PORT:-18081}"
 TURN_SECRET="${NEXUS_TURN_SECRET:-dev-secret-change-me}"
+VIDEO_CODEC="${NEXUS_VIDEO_CODEC:-h264}"
 DASH="http://127.0.0.1:9080"
 RUN=/tmp
 HOST_APP="$ROOT/dist/Nexus Host.app"
@@ -39,7 +40,7 @@ export PATH="$HOME/.cargo/bin:$HOME/.rustup/toolchains/stable-aarch64-apple-darw
 
 echo "Nexus Remote — macOS stack"
 echo "=========================="
-echo "LAN_IP=$LAN_IP  rendezvous:$RENDEZVOUS_PORT  relay/TURN:$RELAY_PORT(+3478)"
+echo "LAN_IP=$LAN_IP  rendezvous:$RENDEZVOUS_PORT  relay/TURN:$RELAY_PORT(+3478)  video:$VIDEO_CODEC"
 
 port_up() { lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1; }
 start() { # name cmd... (logs to /tmp/nexus-<name>.log, pid to .pid)
@@ -101,6 +102,7 @@ install_runtime_binary() {
 set_host_env() {
   launchctl setenv NEXUS_RENDEZVOUS_URL "http://$LAN_IP:$RENDEZVOUS_PORT"
   launchctl setenv NEXUS_RELAY_URL "http://$LAN_IP:$RELAY_PORT"
+  launchctl setenv NEXUS_VIDEO_CODEC "$VIDEO_CODEC"
   launchctl setenv RUST_LOG "${RUST_LOG:-nexus_host_daemon=info,webrtc=warn}"
 }
 
