@@ -388,11 +388,13 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
                     color: NexusTheme.border.withValues(alpha: 0.72),
                   ),
                 ),
-                child: _buildSessionStage(
-                  session,
-                  sessionState,
-                  settings,
-                  scalingMode,
+                child: SizedBox.expand(
+                  child: _buildSessionStage(
+                    session,
+                    sessionState,
+                    settings,
+                    scalingMode,
+                  ),
                 ),
               ),
             ),
@@ -457,6 +459,7 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
         (renderer == null || !renderer.renderVideo);
 
     return Stack(
+      fit: StackFit.expand,
       children: [
         if (session != null)
           Positioned.fill(child: _buildVideoRenderer(session, scalingMode)),
@@ -573,6 +576,7 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
         (renderer == null || !renderer.renderVideo);
 
     return Stack(
+      fit: StackFit.expand,
       children: [
         Positioned.fill(child: _buildVideoRenderer(session, scalingMode)),
         Positioned.fill(child: _buildGestureLayer(session, settings)),

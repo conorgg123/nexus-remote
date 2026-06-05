@@ -1031,6 +1031,18 @@ servers.** Bundle id `com.nexus.remote` is already set. Remote reach is handled 
       `flutter test`, `cargo check`, `cargo test`, Apple validation. H.6/H.7
       remain unchecked until the physical iPhone installs build 10 and proves
       visible live desktop plus working input.
+      Progress note 2026-06-05 @ 5:36 PM CDT: live build 10 iPhone telemetry
+      reported `view=fallback`, `frame_rx=224`, `fallback=#224 640x360`,
+      no decode error, but `stage=0x463`. Root cause found: portrait session
+      video `Stack` could resolve to zero width because all video/gesture
+      children were `Positioned.fill` inside a loose `DecoratedBox`/`ClipRRect`
+      chain. Build `1.0.0 (11)` wraps the portrait session stage in
+      `SizedBox.expand` and sets session stacks to `StackFit.expand`; expected
+      telemetry after install is nonzero `stage`, e.g. `567x463`. Verification
+      passed: `flutter analyze`, `flutter test`, Apple validation. Build/upload
+      id `a27e4334-dda0-4573-912f-e203e28cc074` is `VALID` and attached to
+      internal group `First Test Group`. H.6/H.7 remain unchecked until physical
+      iPhone build 11 proves visible live desktop plus working input.
 
 ### ✅ VERIFICATION GATE H (the "both programs, $0" bar)
 
