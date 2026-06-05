@@ -715,6 +715,15 @@ session, input works, then clean up. This is the "fixed once and for all" bar.
 > run. Simulator black video is not by itself a release blocker when host H.264
 > dumps decode to visible desktop frames and device/TestFlight remains untested.
 
+> **2026-06-05 live device correction:** A physical iPhone/TestFlight reconnect
+> exposed a host answer hang: a stale failed `RTCPeerConnection` could remain in
+> `active` and block the sequential signaling loop forever on `prev.pc.close()`.
+> The host now cancels stale video, takes the old session out of the lock, caps
+> peer close at 3 seconds, and logs answer stages. Verified live at `22:53:55`:
+> offer received, answer sent, session active, ICE completed, fallback frames
+> decoded on iPhone with `frame_rx=588`, `fallback_view_seq=588`, and nonzero
+> render stage.
+
 - [x] **F.3** **Host log**, within ~5 s of the offer:
       `ffmpeg encoder: h264_videotoolbox` → `add_track: H.264 video track added` →
       `video track: first sample written`.

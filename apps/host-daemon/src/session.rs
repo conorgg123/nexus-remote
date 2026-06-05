@@ -127,18 +127,31 @@ pub async fn run_session_loop(
                 let peer_id = parsed.from.clone().unwrap_or_default();
                 info!("WebRTC offer from {}", short_id(&peer_id));
 
-                {
+                let previous = {
                     let mut guard = active.lock().await;
-                    if let Some(prev) = guard.take() {
-                        let peer = prev.peer_id.clone();
-                        prev.video_cancel.store(true, Ordering::SeqCst);
-                        let _ = prev.pc.close().await;
-                        // Give the old video thread a moment to drop DXGI before
-                        // the replacement session opens a new duplication handle.
-                        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-                        if let Some(dash) = &dashboard {
-                            dash.write().await.record_session_end(&peer);
-                        }
+                    guard.take()
+                };
+                if let Some(prev) = previous {
+                    let peer = prev.peer_id.clone();
+                    prev.video_cancel.store(true, Ordering::SeqCst);
+                    if let Some(dash) = &dashboard {
+                        dash.write().await.push_log(
+                            "info",
+                            format!("Closing previous session {}", short_id(&peer)),
+                        );
+                    }
+                    match tokio::time::timeout(std::time::Duration::from_secs(3), prev.pc.close())
+                        .await
+                    {
+                        Ok(Ok(())) => info!("Previous session closed"),
+                        Ok(Err(e)) => warn!("Previous peer connection close failed: {e}"),
+                        Err(_) => warn!("Timed out closing previous peer connection"),
+                    }
+                    // Give the old video thread a moment to drop its capture handle before
+                    // the replacement session opens a new one.
+                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                    if let Some(dash) = &dashboard {
+                        dash.write().await.record_session_end(&peer);
                     }
                 }
 
@@ -401,10 +414,20 @@ async fn start_session(
         while let Ok((_n, _)) = rtp_sender.read(&mut buf).await {}
     });
 
-    pc.set_remote_description(offer).await?;
+    info!("Setting remote offer description");
+    pc.set_remote_description(offer)
+        .await
+        .context("Failed to set remote offer description")?;
 
-    let answer = pc.create_answer(None).await?;
-    pc.set_local_description(answer.clone()).await?;
+    info!("Creating WebRTC answer");
+    let answer = pc
+        .create_answer(None)
+        .await
+        .context("Failed to create WebRTC answer")?;
+    info!("Setting local answer description");
+    pc.set_local_description(answer.clone())
+        .await
+        .context("Failed to set local answer description")?;
 
     let out = OutgoingSignaling {
         msg_type: "answer".to_string(),
@@ -416,7 +439,16 @@ async fn start_session(
     };
     {
         let mut w = write.lock().await;
-        w.send(Message::Text(serde_json::to_string(&out)?)).await?;
+        w.send(Message::Text(serde_json::to_string(&out)?))
+            .await
+            .context("Failed to send WebRTC answer")?;
+    }
+    info!("WebRTC answer sent to {}", short_id(peer_id));
+    if let Some(dash) = &dashboard {
+        dash.write().await.push_log(
+            "info",
+            format!("WebRTC answer sent to {}", short_id(peer_id)),
+        );
     }
     start_video_stream(
         capture_config,
