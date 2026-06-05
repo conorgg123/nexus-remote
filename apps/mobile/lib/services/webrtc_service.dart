@@ -1210,6 +1210,14 @@ class WebRTCSession {
     _sendInputEvent({'type': 'type_text', 'text': text});
   }
 
+  void sendClientRenderState(Map<String, dynamic> state) {
+    _sendInputEvent({
+      'type': 'client_render_state',
+      'sent_at': DateTime.now().toIso8601String(),
+      ...state,
+    });
+  }
+
   void _flushPendingInputEvents() {
     if (_dataChannel?.state != RTCDataChannelState.RTCDataChannelOpen) {
       return;

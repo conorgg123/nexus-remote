@@ -65,6 +65,7 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
   final List<String> _debugLines = [];
   SessionDiagnostics _diagnostics = const SessionDiagnostics();
   VoidCallback? _rendererListener;
+  DateTime? _lastRenderTelemetryAt;
 
   bool get _isMacHost => _device?.platform == DevicePlatform.macos;
 
@@ -178,6 +179,7 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
       _fallbackImageSequence = frame.sequence;
       _fallbackDecodeError = null;
     });
+    _sendRenderTelemetry('host_frame');
   }
 
   void _clearFallbackFrame() {
@@ -909,10 +911,12 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
             _fallbackImageSequence = sequence;
             _fallbackDecodeError = null;
           });
+          _sendRenderTelemetry('decoded');
         },
         onDecodeError: (sequence, error) {
           if (!mounted || _fallbackFrame?.sequence != sequence) return;
           setState(() => _fallbackDecodeError = error);
+          _sendRenderTelemetry('decode_error');
         },
       );
     } else if (renderMode == VideoRenderMode.native && renderer != null) {
@@ -954,9 +958,17 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
       );
     }
 
-    return ColoredBox(
-      color: Colors.black,
-      child: SizedBox.expand(child: content),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final stageSize = Size(constraints.maxWidth, constraints.maxHeight);
+        scheduleMicrotask(
+          () => _sendRenderTelemetry('stage', stageSize: stageSize),
+        );
+        return ColoredBox(
+          color: Colors.black,
+          child: SizedBox.expand(child: content),
+        );
+      },
     );
   }
 
@@ -964,6 +976,45 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
     final receivedAt = _fallbackFrameReceivedAt;
     if (receivedAt == null) return 0;
     return DateTime.now().difference(receivedAt).inMilliseconds;
+  }
+
+  void _sendRenderTelemetry(String event, {Size? stageSize}) {
+    final session = _session;
+    if (session == null || !session.isInputChannelOpen) return;
+
+    final now = DateTime.now();
+    final last = _lastRenderTelemetryAt;
+    final important = event == 'decoded' || event == 'decode_error';
+    if (!important &&
+        last != null &&
+        now.difference(last) < const Duration(seconds: 1)) {
+      return;
+    }
+    _lastRenderTelemetryAt = now;
+
+    final frame = _fallbackFrame;
+    session.sendClientRenderState({
+      'event': event,
+      'view': _diagnostics.videoRenderMode,
+      'frame_rx': _diagnostics.hostFrameMessagesReceived,
+      'last_msg': _diagnostics.lastDataMessageType,
+      'fallback_seq': frame?.sequence ?? 0,
+      'fallback_bytes': frame?.bytes.length ?? 0,
+      'fallback_width': frame?.width ?? 0,
+      'fallback_height': frame?.height ?? 0,
+      'fallback_age_ms': _fallbackFrameAgeMs(),
+      'fallback_view_seq': _fallbackImageSequence,
+      'fallback_decode_error': _fallbackDecodeError ?? '',
+      'pc': _diagnostics.peerConnectionState,
+      'ice': _diagnostics.iceConnectionState,
+      'dc': _diagnostics.dataChannelState,
+      'renderer':
+          '${_diagnostics.rendererWidth}x${_diagnostics.rendererHeight}',
+      'render_video': _diagnostics.renderVideo,
+      'stage': stageSize == null
+          ? ''
+          : '${stageSize.width.toStringAsFixed(0)}x${stageSize.height.toStringAsFixed(0)}',
+    });
   }
 
   RTCVideoViewObjectFit _getObjectFit(String scalingMode) {

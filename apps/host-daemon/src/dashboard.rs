@@ -84,6 +84,8 @@ pub struct DashboardSnapshot {
     pub latest_frame_height: u32,
     pub latest_frame_bytes: usize,
     pub latest_frame_age_ms: u64,
+    pub client_render_state: Option<serde_json::Value>,
+    pub client_render_state_age_ms: u64,
     pub recent_sessions: Vec<RecentSession>,
     pub logs: Vec<LogEntry>,
 }
@@ -147,6 +149,7 @@ pub struct DashboardState {
     pub latest_version: String,
     pub update_available: bool,
     pub latest_frame: Option<LatestFrame>,
+    pub client_render_state: Option<(Instant, serde_json::Value)>,
     pub logs: Vec<LogEntry>,
     pub recent_sessions: Vec<RecentSession>,
 }
@@ -181,6 +184,7 @@ impl DashboardState {
             latest_version: version,
             update_available: false,
             latest_frame: None,
+            client_render_state: None,
             logs: Vec::new(),
             recent_sessions: Vec::new(),
         }
@@ -268,6 +272,10 @@ impl DashboardState {
         });
     }
 
+    pub fn set_client_render_state(&mut self, value: serde_json::Value) {
+        self.client_render_state = Some((Instant::now(), value));
+    }
+
     pub fn pairing_remaining_secs(&self) -> u64 {
         match self.pairing_registered_at {
             Some(at) => {
@@ -290,6 +298,7 @@ impl DashboardState {
             "------".to_string()
         };
         let latest_frame = self.latest_frame.as_ref();
+        let client_render_state = self.client_render_state.as_ref();
         DashboardSnapshot {
             daemon_running: true,
             version: version.clone(),
@@ -346,6 +355,10 @@ impl DashboardState {
             latest_frame_bytes: latest_frame.map(|f| f.bytes).unwrap_or_default(),
             latest_frame_age_ms: latest_frame
                 .map(|f| f.updated_at.elapsed().as_millis() as u64)
+                .unwrap_or_default(),
+            client_render_state: client_render_state.map(|(_, value)| value.clone()),
+            client_render_state_age_ms: client_render_state
+                .map(|(at, _)| at.elapsed().as_millis() as u64)
                 .unwrap_or_default(),
             recent_sessions: self.recent_sessions.clone(),
             logs: self.logs.clone(),

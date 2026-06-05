@@ -139,6 +139,10 @@
           <img id="live-frame" class="live-frame" alt="Waiting for live desktop frame">
           <div class="live-frame-meta" id="live-frame-meta">No mobile session frames yet</div>
         </div>
+        <div class="card">
+          <div class="section-title">iPhone render state</div>
+          <div class="live-frame-meta" id="client-render-state">No iPhone render telemetry yet</div>
+        </div>
         <div class="grid-2">
           <div class="card"><div class="section-title">Activity log</div><div class="log-list" id="log-preview" style="max-height:180px"></div></div>
           <div class="card"><div class="section-title">Security status</div><div class="kv"><span>Encryption</span><span id="host-enc">—</span></div><div class="kv"><span>Key exchange</span><span id="host-kx">—</span></div><div class="kv"><span>Status</span><span id="host-sec-status" class="state-ok">—</span></div></div>
@@ -387,6 +391,7 @@
       renderSessions(d.recent_sessions ? d.recent_sessions.slice(0, 3) : [], 'sessions-preview', 'No sessions yet');
       renderSessions(d.recent_sessions || [], 'sessions-full', 'No sessions yet');
       renderLiveFrame(d);
+      renderClientRenderState(d);
       renderLogs(d);
       renderLogPreview(d);
       } catch (err) {
@@ -420,6 +425,28 @@
       img.src = '/api/latest-frame.jpg?seq=' + seq + '&t=' + Date.now();
       meta.textContent = '#' + seq + ' · ' + d.latest_frame_width + 'x' + d.latest_frame_height +
         ' · ' + d.latest_frame_bytes + 'B · age ' + d.latest_frame_age_ms + 'ms';
+    }
+
+    function renderClientRenderState(d) {
+      var el = document.getElementById('client-render-state');
+      if (!el) return;
+      var state = d.client_render_state;
+      if (!state) {
+        el.textContent = 'No iPhone render telemetry yet';
+        return;
+      }
+      el.textContent = [
+        'event=' + (state.event || '?'),
+        'view=' + (state.view || '?'),
+        'frame_rx=' + (state.frame_rx || 0),
+        'fallback=#' + (state.fallback_seq || 0),
+        (state.fallback_width || 0) + 'x' + (state.fallback_height || 0),
+        (state.fallback_bytes || 0) + 'B',
+        'view_seq=' + (state.fallback_view_seq || 0),
+        'stage=' + (state.stage || '?'),
+        'decode_error=' + (state.fallback_decode_error || 'none'),
+        'age=' + (d.client_render_state_age_ms || 0) + 'ms'
+      ].join(' · ');
     }
 
     function updatePairingExpiry() {

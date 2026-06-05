@@ -1013,6 +1013,24 @@ servers.** Bundle id `com.nexus.remote` is already set. Remote reach is handled 
       working input. Full RustDesk behavior still requires replacing/embedding
       the Nexus custom stream/control stack with RustDesk-compatible client core
       instead of only borrowing capture patterns.
+      Progress note 2026-06-05 @ 5:18 PM CDT: user-provided real-device
+      screenshot showed `view=fallback`, `last_msg=host_frame`, `dc_rx=66`,
+      `frame_rx=46`, `pc=RTCPeerConnectionStateConnected`,
+      `dc=RTCDataChannelOpen`, `fallback=#46 640x360 34151B age=6ms`, but the
+      stage still painted black. This proves Mac capture/network/data-channel
+      delivery are working and narrows the failure to iPhone decode/paint. Build
+      `1.0.0 (10)` now uses a sequential `ui.Image` decoder inside
+      `FallbackFrameView` so frame floods cannot discard every decoded image,
+      keeps the last decoded frame alive, and exposes iPhone-side
+      `client_render_state` telemetry back to the Mac dashboard/API
+      (`event`, `view`, `frame_rx`, fallback seq/bytes, decode error, stage
+      size). The rebuilt/signed Mac `Nexus Host.app` is relaunched with the
+      dashboard telemetry card, pairing code `F5P0CX`, and build/upload id
+      `0f29cad3-1748-446e-b7b8-bf8547877471` is `VALID` and attached to
+      internal group `First Test Group`. Verification passed: `flutter analyze`,
+      `flutter test`, `cargo check`, `cargo test`, Apple validation. H.6/H.7
+      remain unchecked until the physical iPhone installs build 10 and proves
+      visible live desktop plus working input.
 
 ### ✅ VERIFICATION GATE H (the "both programs, $0" bar)
 

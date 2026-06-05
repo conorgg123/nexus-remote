@@ -294,10 +294,12 @@ async fn start_session(
     }
 
     let input_for_dc = input.clone();
+    let dashboard_for_dc = dashboard.clone();
     pc.on_data_channel(Box::new(move |dc| {
         let label = dc.label().to_string();
         info!("Remote data channel received: {label}");
         let input_for_dc = input_for_dc.clone();
+        let dashboard_for_dc = dashboard_for_dc.clone();
         let dc_for_reply = dc.clone();
         Box::pin(async move {
             if label == "input" || label.is_empty() {
@@ -338,11 +340,21 @@ async fn start_session(
                     })
                 }));
 
+                let dashboard_for_message = dashboard_for_dc.clone();
                 dc.on_message(Box::new(move |msg: DataChannelMessage| {
                     let input_for_dc = input_for_dc.clone();
                     let dc_for_reply = dc_for_reply.clone();
+                    let dashboard_for_message = dashboard_for_message.clone();
                     Box::pin(async move {
                         if let Ok(text) = String::from_utf8(msg.data.to_vec()) {
+                            if let Some(dash) = &dashboard_for_message {
+                                if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text)
+                                {
+                                    if value["type"].as_str() == Some("client_render_state") {
+                                        dash.write().await.set_client_render_state(value);
+                                    }
+                                }
+                            }
                             let mut handler = input_for_dc.lock().await;
                             match handler.process_json(&text) {
                                 Ok(Some(reply)) => {

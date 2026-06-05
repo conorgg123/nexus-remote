@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
@@ -27,24 +29,18 @@ class FallbackFrameView extends StatefulWidget {
 }
 
 class _FallbackFrameViewState extends State<FallbackFrameView> {
-  late MemoryImage _image;
-  late int _imageSequence;
-  ImageStream? _imageStream;
-  ImageStreamListener? _imageListener;
+  ui.Image? _decodedImage;
+  int? _decodedSequence;
+  int? _pendingSequence;
+  Uint8List? _pendingBytes;
+  bool _decodeInFlight = false;
   int? _lastReportedDecoded;
   int? _lastReportedError;
 
   @override
   void initState() {
     super.initState();
-    _imageSequence = widget.sequence;
-    _image = MemoryImage(widget.bytes);
-  }
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _listenForDecode();
+    _queueDecode(widget.sequence, widget.bytes);
   }
 
   @override
@@ -55,40 +51,58 @@ class _FallbackFrameViewState extends State<FallbackFrameView> {
       return;
     }
 
-    final previous = _image;
-    _imageSequence = widget.sequence;
-    _image = MemoryImage(widget.bytes);
-    _listenForDecode();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      previous.evict();
-    });
+    _queueDecode(widget.sequence, widget.bytes);
   }
 
   @override
   void dispose() {
-    final listener = _imageListener;
-    if (listener != null) {
-      _imageStream?.removeListener(listener);
-    }
-    _image.evict();
+    _decodedImage?.dispose();
     super.dispose();
   }
 
-  void _listenForDecode() {
-    final listener = _imageListener;
-    if (listener != null) {
-      _imageStream?.removeListener(listener);
+  void _queueDecode(int sequence, Uint8List bytes) {
+    _pendingSequence = sequence;
+    _pendingBytes = bytes;
+    if (!_decodeInFlight) {
+      unawaited(_decodeQueuedFrames());
     }
+  }
 
-    final sequence = _imageSequence;
-    final stream = _image.resolve(createLocalImageConfiguration(context));
-    final nextListener = ImageStreamListener(
-      (image, synchronousCall) => _reportDecoded(sequence),
-      onError: (error, stackTrace) => _reportError(sequence, error),
-    );
-    _imageStream = stream;
-    _imageListener = nextListener;
-    stream.addListener(nextListener);
+  Future<void> _decodeQueuedFrames() async {
+    _decodeInFlight = true;
+    try {
+      while (mounted && _pendingSequence != null && _pendingBytes != null) {
+        final sequence = _pendingSequence!;
+        final bytes = _pendingBytes!;
+        _pendingSequence = null;
+        _pendingBytes = null;
+
+        try {
+          final codec = await ui.instantiateImageCodec(bytes);
+          final decoded = await codec.getNextFrame();
+          codec.dispose();
+          if (!mounted) {
+            decoded.image.dispose();
+            return;
+          }
+
+          final previous = _decodedImage;
+          setState(() {
+            _decodedImage = decoded.image;
+            _decodedSequence = sequence;
+          });
+          previous?.dispose();
+          _reportDecoded(sequence);
+        } catch (error) {
+          _reportError(sequence, error);
+        }
+      }
+    } finally {
+      _decodeInFlight = false;
+      if (mounted && _pendingSequence != null) {
+        unawaited(_decodeQueuedFrames());
+      }
+    }
   }
 
   void _reportDecoded(int sequence) {
@@ -111,28 +125,25 @@ class _FallbackFrameViewState extends State<FallbackFrameView> {
 
   @override
   Widget build(BuildContext context) {
-    return Image(
-      key: ValueKey('fallback-frame-$_imageSequence'),
-      image: _image,
-      fit: widget.fit,
-      gaplessPlayback: true,
-      filterQuality: FilterQuality.low,
-      frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
-        if (frame != null || wasSynchronouslyLoaded) {
-          _reportDecoded(_imageSequence);
-        }
-        return child;
-      },
-      errorBuilder: (context, error, stackTrace) {
-        _reportError(_imageSequence, error);
-        return const Center(
-          child: Icon(
-            Icons.broken_image_outlined,
-            size: 72,
-            color: NexusTheme.error,
+    final image = _decodedImage;
+    if (image == null) {
+      return Center(
+        child: Text(
+          'Decoding frame #${widget.sequence}',
+          style: const TextStyle(
+            color: NexusTheme.textSecondary,
+            fontSize: 13,
+            fontWeight: FontWeight.w700,
           ),
-        );
-      },
+        ),
+      );
+    }
+
+    return RawImage(
+      key: ValueKey('fallback-frame-${_decodedSequence ?? widget.sequence}'),
+      image: image,
+      fit: widget.fit,
+      filterQuality: FilterQuality.low,
     );
   }
 }
