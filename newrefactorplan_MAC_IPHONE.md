@@ -146,7 +146,7 @@ steps remain inline as **[Physical iPhone]** notes.
 > The release video proof is now a **physical iPhone running the TestFlight build**
 > (or the free-provisioned equivalent) showing the live desktop.
 
-> **2026-06-06 status update:** TestFlight build `1.0.0 (20)` is the active
+> **2026-06-06 status update:** TestFlight build `1.0.0 (22)` is the active
 > physical-device proof build. It contains the decoded fallback renderer,
 > persistent saved-host reconnect by host ID, Mac-aware toolbar/app commands,
 > higher-resolution fallback frames, macOS app/window list + focus, selected-window
@@ -157,8 +157,10 @@ steps remain inline as **[Physical iPhone]** notes.
 > real click press/release timing, app focus Fill mode, touch-down cursor
 > preview, pre-scaled H.264 encoder input to mitigate the heavy stream path,
 > guarded 1280-wide high/ultra host profiles with higher bitrate, capture worker
-> decoupling, prepared encoder-frame caching, repeated H.264 access units for
-> 60Hz WebRTC cadence when ffmpeg/VideoToolbox has no fresh AU, and dashboard
+> decoupling, prepared encoder-frame caching, fixed-cadence H.264 input that feeds
+> the current BGRA frame every target tick instead of replaying stale encoded AUs,
+> FPS-aware quality status, raw/drop/repeat encoder-input diagnostics, ICE
+> direct-vs-relay path diagnostics, and dashboard
 > `/api/latest-frame.jpg` plus live tap/client render/source-vs-encoder telemetry
 > for host-side proof. Do not mark Gate F complete until the physical iPhone proves
 > smooth near-60 decoded stream stats, exact tap-to-click, native keyboard typing,
@@ -1204,6 +1206,26 @@ servers.** Bundle id `com.nexus.remote` is already set. Remote reach is handled 
       `fb5f7f7e-70a7-4ef3-a45f-5ee18dbb7b55` is `VALID`. Fresh Mac host pairing
       code after restart was `S76MGD`. H.6/H.7 remain open until the physical
       iPhone installs build 21 and proves near-60fps native WebRTC video, exact
+      tap-to-Mac-pixel clicks, visible cursor overlay, native keyboard typing,
+      selected-app fill/crop/focus, and working controls.
+      Progress note 2026-06-06 @ 1:51 PM CDT: diagnosis continued from build
+      21 low-FPS proof. The second bottleneck was the host loop: it submitted
+      raw BGRA to ffmpeg only when `scrap` produced a new capture generation,
+      then replayed the last encoded H.264 access unit on intervening ticks;
+      iPhone decode/render stats can drop those stale AUs instead of counting
+      them as fresh frames. The loop also slept `work time + frame delay`
+      instead of fixed target cadence. Build `1.0.0 (22)` and the rebuilt Mac
+      host now feed the current BGRA frame to H.264 every target tick, use
+      fixed cadence, report raw frames submitted/dropped/repeated, report
+      ICE direct-vs-relay path/RTT/candidates, and mark low decoded FPS as
+      degraded even when latency is low. Verification passed: `flutter
+      analyze`, full `flutter test`, `cargo check --manifest-path
+      apps/host-daemon/Cargo.toml`, full `cargo test --manifest-path
+      apps/host-daemon/Cargo.toml`, host app release rebuild/sign/restart,
+      Apple upload, and App Store Connect processing. Delivery id
+      `f9fb381a-8639-4a12-9555-64e444c4637f` is `VALID`. Fresh Mac host pairing
+      code after restart was `GA468S`. H.6/H.7 remain open until the physical
+      iPhone installs build 22 and proves near-60fps native WebRTC video, exact
       tap-to-Mac-pixel clicks, visible cursor overlay, native keyboard typing,
       selected-app fill/crop/focus, and working controls.
 

@@ -864,8 +864,12 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
       'rtp=${d.inboundBytes}B frames=${d.framesDecoded}/${d.framesReceived} key=${d.keyFramesDecoded} lost=${d.packetsLost}',
       if (d.hostSamplesSent > 0)
         'host=${d.hostSamplesSent} samples ${d.hostBytesSent}B last=${d.hostLastSampleBytes}B',
+      if (d.hostRawFramesSubmitted > 0 || d.hostRawFramesDropped > 0)
+        'host_raw=${d.hostRawFramesSubmitted} drop=${d.hostRawFramesDropped} repeat=${d.hostRepeatedInputFrames}',
       if (d.hostSamplesSent > 0)
         'host_rtp=${d.hostRtpPacketsSent} packets ${d.hostRtpBytesSent}B',
+      if (d.hostIcePath.isNotEmpty)
+        'host_ice=${d.hostIcePath} rtt=${d.hostIceRttMs}ms local=${d.hostLocalCandidate} remote=${d.hostRemoteCandidate}',
       if (d.capturedFrameBytes > 0)
         'capture=${d.capturedFrameBytes}B mean=${d.capturedFrameMean}',
       if (d.capturedFrameError.isNotEmpty)
@@ -1379,7 +1383,8 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
             _lastKnownPosition = event.localPosition;
             final remote = mapper.mapLocalToRemote(event.localPosition);
             if (remote != null) {
-              setState(() => _remoteCursor = _clampStreamPoint(remote, session));
+              setState(
+                  () => _remoteCursor = _clampStreamPoint(remote, session));
             }
             if (_pointers.length == 1) {
               _tapDownPosition = event.localPosition;

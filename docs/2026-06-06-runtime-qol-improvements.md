@@ -20,6 +20,9 @@ Improve Nexus Remote runtime behavior and daily usability for real iPhone to Mac
 - [x] Current-stack 60Hz cadence: create the macOS `scrap::Capturer` inside a capture worker thread, cache prepared encoder frames, and repeat the last encoded H.264 access unit on ticks where ffmpeg/VideoToolbox has no fresh output.
 - [x] Native renderer priority: TestFlight build 21 no longer lets diagnostic JPEG fallback frames override the native WebRTC renderer.
 - [x] Fallback JPEG hot-path removal: macOS host defaults `NEXUS_FALLBACK_FRAME_FPS` to `0`, so 1920x1080 base64 JPEG diagnostics no longer compete with the 60fps video loop.
+- [x] Native cadence fix: TestFlight build 22 / Mac host now feeds the current BGRA frame to H.264 every target tick instead of replaying the last encoded access unit. The loop also sleeps to a fixed cadence instead of `work time + frame delay`.
+- [x] RustDesk-style performance telemetry: live diagnostics now reports raw encoder input submitted/dropped/repeated, selected ICE path/direct-vs-relay, ICE RTT, local/remote candidate summary, RTP totals, codec, source size, and encoder size.
+- [x] FPS-aware health badge: low decoded FPS now marks session health as degraded even when latency is excellent.
 - [ ] Native 60fps path: replace the ffmpeg stdin prototype path with ScreenCaptureKit capture at target size and direct VideoToolbox encoding. Build 20 telemetry shows the subprocess path can still emit only about 14-15 H.264 samples/sec in a static retest even after clamping to 1280-wide.
 
 ## Acceptance Criteria
@@ -31,7 +34,7 @@ Improve Nexus Remote runtime behavior and daily usability for real iPhone to Mac
 - Runtime health explains quality drops without requiring dashboard inspection.
 - Saved/trusted hosts reconnect from device list without requiring a fresh pairing code.
 - Live diagnostics shows source size, encoder input size, RTP samples, decoded frames, and renderer size during a connected session.
-- Current TestFlight acceptance profile targets a smoother 1280-wide/60fps stream. The host now keeps diagnostic JPEG fallback off by default, and TestFlight build 21 prefers the native WebRTC renderer when it exists. True acceptance still requires physical iPhone proof showing decoded frames near 60 during motion. Full-Retina `1920+` should only return after replacing the ffmpeg stdin path with a native hardware encoder path.
+- Current TestFlight acceptance profile targets a smoother 1280-wide/60fps stream. The host now keeps diagnostic JPEG fallback off by default, TestFlight build 22 prefers the native WebRTC renderer when it exists, and the host encodes the latest frame every tick instead of resending stale encoded access units. True acceptance still requires physical iPhone proof showing decoded frames near 60 during motion. Full-Retina `1920+` should only return after replacing the ffmpeg stdin path with a native hardware encoder path.
 - Tests cover new decision logic and input behavior.
 
 ## Implementation Notes
@@ -58,6 +61,7 @@ Improve Nexus Remote runtime behavior and daily usability for real iPhone to Mac
 - Local Mac encoder-only benchmark at `1280x720@60` shows H.264 VideoToolbox is not the bottleneck: 300 frames encoded in 1.09s, about 274fps.
 - Same benchmark with VP8/libvpx encoded 300 frames in 5.48s, about 55fps, so VP8 is worse than H.264 for this Mac host.
 - Current host runtime is back on H.264 with fallback JPEG disabled. If TestFlight build 21 still reports 13-14fps, next live suspect is WebRTC sample write pacing, iPhone decode/render stats, or remote offer/ICE path, not raw encoder capacity.
+- Build 22 changes the WebRTC sample path: duplicate encoded H.264 access units are gone, exact cadence replaces sleep-after-work pacing, and diagnostics show whether low FPS is raw frame input drops, RTP stalls, relay use, or iPhone decode/render.
 
 ## Verification - 2026-06-06
 
@@ -67,3 +71,4 @@ Improve Nexus Remote runtime behavior and daily usability for real iPhone to Mac
 - `cargo test --manifest-path apps/host-daemon/Cargo.toml`
 - TestFlight build `1.0.0 (20)` validated and uploaded: delivery `29c709d3-8e0d-4648-9923-ff72e16565d7`, App Store Connect `processingState=VALID`.
 - TestFlight build `1.0.0 (21)` validated and uploaded: delivery `fb5f7f7e-70a7-4ef3-a45f-5ee18dbb7b55`, App Store Connect `processingState=VALID`.
+- TestFlight build `1.0.0 (22)` validated and uploaded: delivery `f9fb381a-8639-4a12-9555-64e444c4637f`, App Store Connect `processingState=VALID`.

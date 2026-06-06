@@ -6,6 +6,7 @@ use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use image::codecs::jpeg::JpegEncoder;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::io::Write;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -607,16 +608,25 @@ fn push_video_stats_to_input(
     samples_sent: u64,
     bytes_sent: u64,
     last_sample_bytes: usize,
-    rtp_packets_sent: u64,
-    rtp_bytes_sent: u64,
+    raw_frames_submitted: u64,
+    raw_frames_dropped: u64,
+    repeated_input_frames: u64,
+    webrtc_stats: HostWebrtcStats,
 ) {
     let payload = serde_json::json!({
         "type": "host_video_stats",
         "samples_sent": samples_sent,
         "bytes_sent": bytes_sent,
         "last_sample_bytes": last_sample_bytes,
-        "rtp_packets_sent": rtp_packets_sent,
-        "rtp_bytes_sent": rtp_bytes_sent,
+        "raw_frames_submitted": raw_frames_submitted,
+        "raw_frames_dropped": raw_frames_dropped,
+        "repeated_input_frames": repeated_input_frames,
+        "rtp_packets_sent": webrtc_stats.rtp_packets_sent,
+        "rtp_bytes_sent": webrtc_stats.rtp_bytes_sent,
+        "ice_path": webrtc_stats.ice_path,
+        "ice_rtt_ms": webrtc_stats.ice_rtt_ms,
+        "local_candidate": webrtc_stats.local_candidate,
+        "remote_candidate": webrtc_stats.remote_candidate,
     })
     .to_string();
     let input = input.clone();
@@ -681,7 +691,7 @@ fn push_pipeline_state_to_input(
     fallback_settings: FallbackFrameSettings,
     stats: &VideoSampleStats,
 ) {
-    let (rtp_packets_sent, rtp_bytes_sent) = host_outbound_video_stats(runtime, pc);
+    let webrtc_stats = host_webrtc_stats(runtime, pc);
     let payload = serde_json::json!({
         "type": "host_pipeline_state",
         "codec": video_codec.label(),
@@ -707,8 +717,15 @@ fn push_pipeline_state_to_input(
         "samples_sent": stats.samples_sent,
         "bytes_sent": stats.bytes_sent,
         "last_sample_bytes": stats.last_sample_bytes,
-        "rtp_packets_sent": rtp_packets_sent,
-        "rtp_bytes_sent": rtp_bytes_sent,
+        "raw_frames_submitted": stats.raw_frames_submitted,
+        "raw_frames_dropped": stats.raw_frames_dropped,
+        "repeated_input_frames": stats.repeated_input_frames,
+        "rtp_packets_sent": webrtc_stats.rtp_packets_sent,
+        "rtp_bytes_sent": webrtc_stats.rtp_bytes_sent,
+        "ice_path": webrtc_stats.ice_path,
+        "ice_rtt_ms": webrtc_stats.ice_rtt_ms,
+        "local_candidate": webrtc_stats.local_candidate,
+        "remote_candidate": webrtc_stats.remote_candidate,
     })
     .to_string();
     let input = input.clone();
@@ -1045,6 +1062,9 @@ struct VideoSampleStats {
     samples_sent: u64,
     bytes_sent: u64,
     last_sample_bytes: usize,
+    raw_frames_submitted: u64,
+    raw_frames_dropped: u64,
+    repeated_input_frames: u64,
     last_report_at: std::time::Instant,
 }
 
@@ -1055,8 +1075,40 @@ impl VideoSampleStats {
             samples_sent: 0,
             bytes_sent: 0,
             last_sample_bytes: 0,
+            raw_frames_submitted: 0,
+            raw_frames_dropped: 0,
+            repeated_input_frames: 0,
             last_report_at: std::time::Instant::now(),
         }
+    }
+
+    fn record_encoder_input(&mut self, accepted: bool, repeated: bool) {
+        if accepted {
+            self.raw_frames_submitted += 1;
+        } else {
+            self.raw_frames_dropped += 1;
+        }
+        if repeated {
+            self.repeated_input_frames += 1;
+        }
+    }
+}
+
+#[cfg(test)]
+mod video_sample_stats_tests {
+    use super::*;
+
+    #[test]
+    fn encoder_input_stats_track_submitted_dropped_and_repeated_frames() {
+        let mut stats = VideoSampleStats::new();
+
+        stats.record_encoder_input(true, false);
+        stats.record_encoder_input(true, true);
+        stats.record_encoder_input(false, true);
+
+        assert_eq!(stats.raw_frames_submitted, 2);
+        assert_eq!(stats.raw_frames_dropped, 1);
+        assert_eq!(stats.repeated_input_frames, 2);
     }
 }
 
@@ -1084,10 +1136,18 @@ fn record_video_sample_written(
     if stats.samples_sent == 1
         || stats.last_report_at.elapsed() >= std::time::Duration::from_secs(2)
     {
-        let (rtp_packets_sent, rtp_bytes_sent) = host_outbound_video_stats(runtime, pc);
+        let webrtc_stats = host_webrtc_stats(runtime, pc);
         debug!(
-            "video track stats: sent {} samples ({} bytes), last {} bytes, outbound RTP {} packets ({} bytes)",
-            stats.samples_sent, stats.bytes_sent, len, rtp_packets_sent, rtp_bytes_sent
+            "video track stats: sent {} samples ({} bytes), raw submitted/dropped/repeated {}/{}/{}, last {} bytes, outbound RTP {} packets ({} bytes), ice path {}",
+            stats.samples_sent,
+            stats.bytes_sent,
+            stats.raw_frames_submitted,
+            stats.raw_frames_dropped,
+            stats.repeated_input_frames,
+            len,
+            webrtc_stats.rtp_packets_sent,
+            webrtc_stats.rtp_bytes_sent,
+            webrtc_stats.ice_path
         );
         push_video_stats_to_input(
             runtime,
@@ -1095,31 +1155,127 @@ fn record_video_sample_written(
             stats.samples_sent,
             stats.bytes_sent,
             len,
-            rtp_packets_sent,
-            rtp_bytes_sent,
+            stats.raw_frames_submitted,
+            stats.raw_frames_dropped,
+            stats.repeated_input_frames,
+            webrtc_stats,
         );
         stats.last_report_at = std::time::Instant::now();
     }
 }
 
-fn host_outbound_video_stats(
+#[derive(Clone, Debug, Default)]
+struct HostWebrtcStats {
+    rtp_packets_sent: u64,
+    rtp_bytes_sent: u64,
+    ice_path: String,
+    ice_rtt_ms: u64,
+    local_candidate: String,
+    remote_candidate: String,
+}
+
+#[derive(Clone, Debug)]
+struct CandidateSummary {
+    kind: String,
+    ip: String,
+    port: u16,
+}
+
+impl CandidateSummary {
+    fn label(&self) -> String {
+        format!("{} {}:{}", self.kind, self.ip, self.port)
+    }
+}
+
+fn host_webrtc_stats(
     runtime: &tokio::runtime::Handle,
     pc: &Arc<RTCPeerConnection>,
-) -> (u64, u64) {
+) -> HostWebrtcStats {
     runtime.block_on(async {
         let report = pc.get_stats().await;
-        report
+        let mut out = HostWebrtcStats {
+            ice_path: "unknown".to_string(),
+            ..Default::default()
+        };
+        let mut local_candidates = HashMap::<String, CandidateSummary>::new();
+        let mut remote_candidates = HashMap::<String, CandidateSummary>::new();
+
+        for entry in report.reports.values() {
+            match entry {
+                StatsReportType::OutboundRTP(stats) if stats.kind == "video" => {
+                    out.rtp_packets_sent += stats.packets_sent;
+                    out.rtp_bytes_sent += stats.bytes_sent;
+                }
+                StatsReportType::LocalCandidate(stats) => {
+                    local_candidates.insert(
+                        stats.id.clone(),
+                        CandidateSummary {
+                            kind: format!("{:?}", stats.candidate_type).to_ascii_lowercase(),
+                            ip: stats.ip.clone(),
+                            port: stats.port,
+                        },
+                    );
+                }
+                StatsReportType::RemoteCandidate(stats) => {
+                    remote_candidates.insert(
+                        stats.id.clone(),
+                        CandidateSummary {
+                            kind: format!("{:?}", stats.candidate_type).to_ascii_lowercase(),
+                            ip: stats.ip.clone(),
+                            port: stats.port,
+                        },
+                    );
+                }
+                _ => {}
+            }
+        }
+
+        let selected_pair = report
             .reports
             .values()
             .filter_map(|entry| match entry {
-                StatsReportType::OutboundRTP(stats) if stats.kind == "video" => {
-                    Some((stats.packets_sent, stats.bytes_sent))
+                StatsReportType::CandidatePair(stats)
+                    if stats.nominated && stats.state.to_string() == "succeeded" =>
+                {
+                    Some(stats)
                 }
                 _ => None,
             })
-            .fold((0, 0), |(packet_total, byte_total), (packets, bytes)| {
-                (packet_total + packets, byte_total + bytes)
-            })
+            .next()
+            .or_else(|| {
+                report.reports.values().find_map(|entry| match entry {
+                    StatsReportType::CandidatePair(stats)
+                        if stats.state.to_string() == "succeeded" =>
+                    {
+                        Some(stats)
+                    }
+                    _ => None,
+                })
+            });
+
+        if let Some(pair) = selected_pair {
+            out.ice_rtt_ms = (pair.current_round_trip_time * 1000.0).round().max(0.0) as u64;
+            if let Some(local) = local_candidates.get(&pair.local_candidate_id) {
+                out.local_candidate = local.label();
+            }
+            if let Some(remote) = remote_candidates.get(&pair.remote_candidate_id) {
+                out.remote_candidate = remote.label();
+            }
+
+            let uses_relay = local_candidates
+                .get(&pair.local_candidate_id)
+                .is_some_and(|candidate| candidate.kind.contains("relay"))
+                || remote_candidates
+                    .get(&pair.remote_candidate_id)
+                    .is_some_and(|candidate| candidate.kind.contains("relay"));
+            out.ice_path = if uses_relay {
+                "relay".to_string()
+            } else {
+                "direct".to_string()
+            };
+        }
+
+        out
     })
 }
 
@@ -1438,8 +1594,8 @@ fn stream_video_loop(
         std::env::var_os("NEXUS_DEBUG_H264_DUMP").and_then(|path| std::fs::File::create(path).ok());
     let mut debug_h264_dump_bytes: u64 = 0;
     let mut prepared_frame: Option<PreparedFrameCache> = None;
-    let mut last_encoded_au: Option<Vec<u8>> = None;
-    let mut last_submitted_generation: u64 = 0;
+    let mut last_submitted_generation: Option<u64> = None;
+    let mut next_frame_at = std::time::Instant::now();
     const MAX_CONSECUTIVE_CAPTURE_ERRORS: u32 = 30;
 
     loop {
@@ -1487,6 +1643,17 @@ fn stream_video_loop(
             )
         };
         let frame_delay = std::time::Duration::from_millis(1000 / fps as u64);
+        let now = std::time::Instant::now();
+        if next_frame_at > now {
+            std::thread::sleep(next_frame_at - now);
+        }
+        let tick_started = std::time::Instant::now();
+        if tick_started
+            .checked_duration_since(next_frame_at)
+            .is_some_and(|lag| lag > frame_delay.saturating_mul(2))
+        {
+            next_frame_at = tick_started;
+        }
 
         if capture_worker.selected_monitor() != selected_monitor {
             capture_worker.stop();
@@ -1494,7 +1661,7 @@ fn stream_video_loop(
             prepared_frame = None;
             encoder = None;
             encoder_shape = None;
-            last_submitted_generation = 0;
+            last_submitted_generation = None;
         }
 
         if let Some(err_msg) = capture_worker.take_error() {
@@ -1535,7 +1702,7 @@ fn stream_video_loop(
                     crop_region,
                     max_width,
                 )?);
-                last_submitted_generation = 0;
+                last_submitted_generation = None;
             }
         } else if worker_generation > 0 {
             consecutive_capture_errors = 0;
@@ -1567,7 +1734,7 @@ fn stream_video_loop(
                 push_debug_to_input(&runtime, &input, &message);
             }
         } else {
-            std::thread::sleep(frame_delay);
+            next_frame_at += frame_delay;
             continue;
         }
 
@@ -1613,7 +1780,7 @@ fn stream_video_loop(
                         bitrate_kbps
                     ),
                 );
-                last_submitted_generation = 0;
+                last_submitted_generation = None;
             }
 
             if fallback_settings
@@ -1677,11 +1844,12 @@ fn stream_video_loop(
             }
 
             if let Some(enc) = encoder.as_mut() {
-                if prepared.generation != last_submitted_generation {
-                    enc.submit_bgra(&prepared.encoder_bgra)?;
-                    last_submitted_generation = prepared.generation;
+                let repeated_input = last_submitted_generation == Some(prepared.generation);
+                let accepted = enc.submit_bgra(&prepared.encoder_bgra)?;
+                video_sample_stats.record_encoder_input(accepted, repeated_input);
+                if accepted {
+                    last_submitted_generation = Some(prepared.generation);
                 }
-                let mut wrote_fresh_sample = false;
                 while let Some(au) = enc.next_sample() {
                     let len = au.len();
                     write_debug_h264_dump(&mut debug_h264_dump, &mut debug_h264_dump_bytes, &au);
@@ -1690,7 +1858,6 @@ fn stream_video_loop(
                         duration: std::time::Duration::from_secs_f64(1.0 / fps as f64),
                         ..Default::default()
                     };
-                    last_encoded_au = Some(au);
                     runtime.block_on(async {
                         video_track
                             .write_sample(&sample)
@@ -1704,30 +1871,6 @@ fn stream_video_loop(
                         &mut video_sample_stats,
                         len,
                     );
-                    wrote_fresh_sample = true;
-                }
-                if !wrote_fresh_sample {
-                    if let Some(au) = last_encoded_au.as_ref() {
-                        let len = au.len();
-                        let sample = Sample {
-                            data: Bytes::copy_from_slice(au),
-                            duration: std::time::Duration::from_secs_f64(1.0 / fps as f64),
-                            ..Default::default()
-                        };
-                        runtime.block_on(async {
-                            video_track
-                                .write_sample(&sample)
-                                .await
-                                .map_err(anyhow::Error::from)
-                        })?;
-                        record_video_sample_written(
-                            &runtime,
-                            &input,
-                            &pc,
-                            &mut video_sample_stats,
-                            len,
-                        );
-                    }
                 }
             }
 
@@ -1756,7 +1899,7 @@ fn stream_video_loop(
             }
         }
 
-        std::thread::sleep(frame_delay);
+        next_frame_at += frame_delay;
     }
 
     Ok(())

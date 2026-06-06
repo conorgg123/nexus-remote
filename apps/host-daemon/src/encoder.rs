@@ -61,7 +61,7 @@ impl VideoEncoder {
         }
     }
 
-    pub fn submit_bgra(&mut self, bgra: &[u8]) -> Result<()> {
+    pub fn submit_bgra(&mut self, bgra: &[u8]) -> Result<bool> {
         match self {
             Self::H264(encoder) => encoder.submit_bgra(bgra),
             Self::Vp8(encoder) => encoder.submit_bgra(bgra),
@@ -308,15 +308,15 @@ impl H264Encoder {
     }
 
     /// Feed one raw BGRA frame to ffmpeg stdin.
-    pub fn submit_bgra(&mut self, bgra: &[u8]) -> Result<()> {
+    pub fn submit_bgra(&mut self, bgra: &[u8]) -> Result<bool> {
         let Some(frame_tx) = &self.frame_tx else {
             anyhow::bail!("ffmpeg input thread disconnected");
         };
         match frame_tx.try_send(bgra.to_vec()) {
-            Ok(()) => Ok(()),
+            Ok(()) => Ok(true),
             Err(TrySendError::Full(_)) => {
                 debug!("dropping stale raw frame; ffmpeg input queue is full");
-                Ok(())
+                Ok(false)
             }
             Err(TrySendError::Disconnected(_)) => {
                 anyhow::bail!("ffmpeg input thread disconnected")
@@ -467,15 +467,15 @@ impl Vp8Encoder {
         })
     }
 
-    pub fn submit_bgra(&mut self, bgra: &[u8]) -> Result<()> {
+    pub fn submit_bgra(&mut self, bgra: &[u8]) -> Result<bool> {
         let Some(frame_tx) = &self.frame_tx else {
             anyhow::bail!("ffmpeg input thread disconnected");
         };
         match frame_tx.try_send(bgra.to_vec()) {
-            Ok(()) => Ok(()),
+            Ok(()) => Ok(true),
             Err(TrySendError::Full(_)) => {
                 debug!("dropping stale raw frame; ffmpeg input queue is full");
-                Ok(())
+                Ok(false)
             }
             Err(TrySendError::Disconnected(_)) => {
                 anyhow::bail!("ffmpeg input thread disconnected")

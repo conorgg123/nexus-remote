@@ -38,8 +38,11 @@ class ConnectionQuality {
     this.status = 'unknown',
   });
 
-  bool get isGood => latencyMs < 50 && packetLoss < 2;
-  bool get isFair => latencyMs < 100 && packetLoss < 5;
+  bool get hasDecodedFps => decodedFps > 0;
+  bool get isGood =>
+      latencyMs < 50 && packetLoss < 2 && (!hasDecodedFps || decodedFps >= 50);
+  bool get isFair =>
+      latencyMs < 100 && packetLoss < 5 && (!hasDecodedFps || decodedFps >= 24);
   bool get isPoor => !isGood && !isFair;
 }
 
@@ -62,6 +65,13 @@ class SessionDiagnostics {
   final int hostLastSampleBytes;
   final int hostRtpPacketsSent;
   final int hostRtpBytesSent;
+  final int hostRawFramesSubmitted;
+  final int hostRawFramesDropped;
+  final int hostRepeatedInputFrames;
+  final String hostIcePath;
+  final int hostIceRttMs;
+  final String hostLocalCandidate;
+  final String hostRemoteCandidate;
   final int capturedFrameBytes;
   final int capturedFrameMean;
   final String capturedFrameError;
@@ -96,6 +106,13 @@ class SessionDiagnostics {
     this.hostLastSampleBytes = 0,
     this.hostRtpPacketsSent = 0,
     this.hostRtpBytesSent = 0,
+    this.hostRawFramesSubmitted = 0,
+    this.hostRawFramesDropped = 0,
+    this.hostRepeatedInputFrames = 0,
+    this.hostIcePath = '',
+    this.hostIceRttMs = 0,
+    this.hostLocalCandidate = '',
+    this.hostRemoteCandidate = '',
     this.capturedFrameBytes = 0,
     this.capturedFrameMean = 0,
     this.capturedFrameError = '',
@@ -131,6 +148,13 @@ class SessionDiagnostics {
     int? hostLastSampleBytes,
     int? hostRtpPacketsSent,
     int? hostRtpBytesSent,
+    int? hostRawFramesSubmitted,
+    int? hostRawFramesDropped,
+    int? hostRepeatedInputFrames,
+    String? hostIcePath,
+    int? hostIceRttMs,
+    String? hostLocalCandidate,
+    String? hostRemoteCandidate,
     int? capturedFrameBytes,
     int? capturedFrameMean,
     String? capturedFrameError,
@@ -165,6 +189,15 @@ class SessionDiagnostics {
       hostLastSampleBytes: hostLastSampleBytes ?? this.hostLastSampleBytes,
       hostRtpPacketsSent: hostRtpPacketsSent ?? this.hostRtpPacketsSent,
       hostRtpBytesSent: hostRtpBytesSent ?? this.hostRtpBytesSent,
+      hostRawFramesSubmitted:
+          hostRawFramesSubmitted ?? this.hostRawFramesSubmitted,
+      hostRawFramesDropped: hostRawFramesDropped ?? this.hostRawFramesDropped,
+      hostRepeatedInputFrames:
+          hostRepeatedInputFrames ?? this.hostRepeatedInputFrames,
+      hostIcePath: hostIcePath ?? this.hostIcePath,
+      hostIceRttMs: hostIceRttMs ?? this.hostIceRttMs,
+      hostLocalCandidate: hostLocalCandidate ?? this.hostLocalCandidate,
+      hostRemoteCandidate: hostRemoteCandidate ?? this.hostRemoteCandidate,
       capturedFrameBytes: capturedFrameBytes ?? this.capturedFrameBytes,
       capturedFrameMean: capturedFrameMean ?? this.capturedFrameMean,
       capturedFrameError: capturedFrameError ?? this.capturedFrameError,
@@ -369,6 +402,13 @@ class WebRTCSession {
     int? hostLastSampleBytes,
     int? hostRtpPacketsSent,
     int? hostRtpBytesSent,
+    int? hostRawFramesSubmitted,
+    int? hostRawFramesDropped,
+    int? hostRepeatedInputFrames,
+    String? hostIcePath,
+    int? hostIceRttMs,
+    String? hostLocalCandidate,
+    String? hostRemoteCandidate,
     int? capturedFrameBytes,
     int? capturedFrameMean,
     String? capturedFrameError,
@@ -403,6 +443,13 @@ class WebRTCSession {
       hostLastSampleBytes: hostLastSampleBytes,
       hostRtpPacketsSent: hostRtpPacketsSent,
       hostRtpBytesSent: hostRtpBytesSent,
+      hostRawFramesSubmitted: hostRawFramesSubmitted,
+      hostRawFramesDropped: hostRawFramesDropped,
+      hostRepeatedInputFrames: hostRepeatedInputFrames,
+      hostIcePath: hostIcePath,
+      hostIceRttMs: hostIceRttMs,
+      hostLocalCandidate: hostLocalCandidate,
+      hostRemoteCandidate: hostRemoteCandidate,
       capturedFrameBytes: capturedFrameBytes,
       capturedFrameMean: capturedFrameMean,
       capturedFrameError: capturedFrameError,
@@ -828,19 +875,36 @@ class WebRTCSession {
           final samples = _coerceInt(map['samples_sent']);
           final bytes = _coerceInt(map['bytes_sent']);
           final lastSample = _coerceInt(map['last_sample_bytes']);
+          final rawSubmitted = _coerceInt(map['raw_frames_submitted']);
+          final rawDropped = _coerceInt(map['raw_frames_dropped']);
+          final repeatedInput = _coerceInt(map['repeated_input_frames']);
           final rtpPackets = _coerceInt(map['rtp_packets_sent']);
           final rtpBytes = _coerceInt(map['rtp_bytes_sent']);
+          final icePath = map['ice_path'] as String?;
+          final iceRttMs = _coerceInt(map['ice_rtt_ms']);
+          final localCandidate = map['local_candidate'] as String?;
+          final remoteCandidate = map['remote_candidate'] as String?;
           _updateDiagnostics(
             hostSamplesSent: samples,
             hostBytesSent: bytes,
             hostLastSampleBytes: lastSample,
+            hostRawFramesSubmitted: rawSubmitted,
+            hostRawFramesDropped: rawDropped,
+            hostRepeatedInputFrames: repeatedInput,
             hostRtpPacketsSent: rtpPackets,
             hostRtpBytesSent: rtpBytes,
+            hostIcePath: icePath,
+            hostIceRttMs: iceRttMs,
+            hostLocalCandidate: localCandidate,
+            hostRemoteCandidate: remoteCandidate,
           );
           _logDebug(
             'host video → samples=${samples ?? 0} '
             'bytes=${bytes ?? 0} last=${lastSample ?? 0} '
-            'rtp=${rtpPackets ?? 0}/${rtpBytes ?? 0}B',
+            'raw=${rawSubmitted ?? 0}/${rawDropped ?? 0} '
+            'repeat=${repeatedInput ?? 0} '
+            'rtp=${rtpPackets ?? 0}/${rtpBytes ?? 0}B '
+            'path=${icePath ?? '?'} rtt=${iceRttMs ?? 0}ms',
           );
         } else if (type == 'clipboard') {
           final text = map['text'] as String?;
@@ -1070,6 +1134,13 @@ class WebRTCSession {
       fallbackFrameBytes: 0,
       fallbackFrameWidth: 0,
       fallbackFrameHeight: 0,
+      hostRawFramesSubmitted: 0,
+      hostRawFramesDropped: 0,
+      hostRepeatedInputFrames: 0,
+      hostIcePath: '',
+      hostIceRttMs: 0,
+      hostLocalCandidate: '',
+      hostRemoteCandidate: '',
       dataMessagesReceived: 0,
       hostFrameMessagesReceived: 0,
       hostDebugMessagesReceived: 0,
@@ -1097,16 +1168,22 @@ class WebRTCSession {
     final fallbackHeight = _coerceInt(map['fallback_height']) ?? 0;
     final fallbackBytes = _coerceInt(map['fallback_bytes']) ?? 0;
     final samples = _coerceInt(map['samples_sent']) ?? 0;
+    final rawSubmitted = _coerceInt(map['raw_frames_submitted']) ?? 0;
+    final rawDropped = _coerceInt(map['raw_frames_dropped']) ?? 0;
+    final repeatedInput = _coerceInt(map['repeated_input_frames']) ?? 0;
     final packets = _coerceInt(map['rtp_packets_sent']) ?? 0;
     final rtpBytes = _coerceInt(map['rtp_bytes_sent']) ?? 0;
+    final icePath = map['ice_path'] ?? '?';
+    final iceRtt = _coerceInt(map['ice_rtt_ms']) ?? 0;
     final crop =
         cropWidth > 0 && cropHeight > 0 ? ' crop=${cropWidth}x$cropHeight' : '';
-    return 'codec=$codec pc=$pc ice=$ice '
+    return 'codec=$codec path=$icePath rtt=${iceRtt}ms pc=$pc ice=$ice '
         'src=${sourceWidth}x$sourceHeight ${sourceBytes}B mean=$sourceMean '
         'enc=${encoderWidth}x$encoderHeight ${encoderBytes}B '
         '$crop '
         'fb=#$fallbackSeq ${fallbackWidth}x$fallbackHeight ${fallbackBytes}B '
-        'h264=$samples rtp=$packets/${rtpBytes}B';
+        'encoded=$samples raw=$rawSubmitted drop=$rawDropped repeat=$repeatedInput '
+        'rtp=$packets/${rtpBytes}B';
   }
 
   void _startStatsCollection() {
@@ -1176,6 +1253,10 @@ class WebRTCSession {
           }
         }
 
+        final status = decodedFps > 0 && decodedFps < 24
+            ? 'low fps'
+            : (latency < 50 ? 'excellent' : (latency < 100 ? 'good' : 'poor'));
+
         _qualityController.add(ConnectionQuality(
           latencyMs: latency,
           packetLoss: packetLoss,
@@ -1186,8 +1267,7 @@ class WebRTCSession {
           renderMode: _diagnostics.videoRenderMode,
           adaptiveProfile: _connectOptions.streamResolution,
           reason: _adaptiveQuality.current.reason,
-          status:
-              latency < 50 ? 'excellent' : (latency < 100 ? 'good' : 'poor'),
+          status: status,
         ));
       } catch (_) {}
     });

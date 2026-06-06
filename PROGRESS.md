@@ -2,7 +2,7 @@
 
 ## Current Phase: TestFlight Internal Beta + Public Nexus Endpoint Bring-Up
 
-**Last Updated:** 2026-06-06 @ 1:24 PM CDT
+**Last Updated:** 2026-06-06 @ 1:51 PM CDT
 
 ---
 
@@ -23,9 +23,9 @@
 | CI: Rust + Flutter + Go | Done | PR #2 run `26949367865` green: Rust Checks, Rust Build, Go Checks, Flutter Checks, Android/iOS builds |
 | E2E smoke script | Done | `scripts/e2e-local.ps1` |
 | Host web dashboard (localhost:9080) | Done | All sidebar pages + settings API |
-| Full LAN/session on real device | Blocked on physical proof | Real iPhone/TestFlight build 21 is the current acceptance build. Root cause for the 12-14fps experience was the diagnostic JPEG fallback path: the host encoded/sent 1920x1080 `host_frame` JPEGs at 10fps inside the same loop as native WebRTC, and the mobile render strategy preferred fallback frames over the native renderer. Build 21 prefers native WebRTC whenever an `RTCVideoRenderer` exists. Current Mac host disables fallback JPEG by default (`NEXUS_FALLBACK_FRAME_FPS=0`) so the 60fps path is no longer competing with data-channel JPEG work. **Only remaining hard gate:** physical iPhone/TestFlight build 21 proves stable near-60 decoded FPS, exact tap-to-click, visible cursor overlay, native keyboard typing, selected-app fill/crop/focus, and working controls. |
-| TestFlight upload | Done | `Nexus Remote Beta` (`com.conorg.nexusrustdesk.beta`) build `1.0.0 (21)`, delivery id `fb5f7f7e-70a7-4ef3-a45f-5ee18dbb7b55`, App Store Connect `processingState=VALID`, uploaded `2026-06-06T11:21:45-07:00`. Build 21 defaults to `10.95.160.3:18080/18081` and requests the smooth `high` stream profile. |
-| Computer packages | In progress | macOS host app was rebuilt and restarted from `dist/Nexus Host.app`; dashboard status reports `signaling_connected=true` with fresh pairing code `S76MGD`. The host includes H.264, native-first streaming support, fallback JPEG opt-in only, last-frame repeat streaming for static macOS screens, pre-scaled H.264 encoder input, guarded 1280-wide high/ultra phone stream profiles, host-side crop streaming with source/encoder-size telemetry, launchd-safe env/logging, macOS window list/focus/system-command support, and relative mouse input support. macOS host zip exists at `dist/NexusHost-macOS.zip`; Windows setup is script/doc based via `scripts/start-windows-for-ios.ps1` and `docs/WINDOWS-TESTFLIGHT-SETUP.md`. |
+| Full LAN/session on real device | Blocked on physical proof | Real iPhone/TestFlight build 22 is the current acceptance build. Root cause for the 12-14fps experience was first the diagnostic JPEG fallback path, then the host video loop replaying stale encoded H.264 access units and sleeping `work time + frame delay`. Build 22 prefers native WebRTC whenever an `RTCVideoRenderer` exists, disables fallback JPEG by default, feeds the current BGRA frame to H.264 every target tick, and reports raw/dropped/repeated encoder input plus ICE path/direct-vs-relay. **Only remaining hard gate:** physical iPhone/TestFlight build 22 proves stable near-60 decoded FPS, exact tap-to-click, visible cursor overlay, native keyboard typing, selected-app fill/crop/focus, and working controls. |
+| TestFlight upload | Done | `Nexus Remote Beta` (`com.conorg.nexusrustdesk.beta`) build `1.0.0 (22)`, delivery id `f9fb381a-8639-4a12-9555-64e444c4637f`, App Store Connect `processingState=VALID`, uploaded `2026-06-06T11:50:17-07:00`. Build 22 defaults to `10.95.160.3:18080/18081`, requests the smooth `high` stream profile, and shows FPS-aware live diagnostics. |
+| Computer packages | In progress | macOS host app was rebuilt/signed and restarted from `dist/Nexus Host.app`; dashboard status reports `signaling_connected=true`, `capture_ready=true`, and fresh pairing code `GA468S`. The host includes H.264 VideoToolbox, native-first streaming support, fallback JPEG opt-in only, fixed-cadence encoder input, pre-scaled H.264 encoder input, guarded 1280-wide high/ultra phone stream profiles, host-side crop streaming with source/encoder-size telemetry, raw/drop/repeat/ICE-path diagnostics, launchd-safe env/logging, macOS window list/focus/system-command support, and relative mouse input support. macOS host zip exists at `dist/NexusHost-macOS.zip`; Windows setup is script/doc based via `scripts/start-windows-for-ios.ps1` and `docs/WINDOWS-TESTFLIGHT-SETUP.md`. |
 
 ---
 
