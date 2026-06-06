@@ -33,17 +33,17 @@ class AppSettings {
     this.targetFps = 60,
     this.autoConnect = false,
     this.colorDepth = 'high',
-    this.adjustForNetwork = true,
+    this.adjustForNetwork = false,
     this.trackpadSensitivity = 50,
     this.mapCtrlAltDel = false,
-    this.bandwidthLimitMbps = 20,
+    this.bandwidthLimitMbps = 40,
     this.useNearestRelay = true,
     this.preferredTransport = 'auto',
     this.biometricUnlock = false,
     this.sessionLockMinutes = 5,
     this.clipboardSync = true,
     this.auditLogging = false,
-    this.streamResolution = 'ultra',
+    this.streamResolution = 'high',
   });
 
   AppSettings copyWith({
@@ -97,17 +97,17 @@ class AppSettings {
       targetFps: json['targetFps'] as int? ?? 60,
       autoConnect: json['autoConnect'] as bool? ?? false,
       colorDepth: json['colorDepth'] as String? ?? 'high',
-      adjustForNetwork: json['adjustForNetwork'] as bool? ?? true,
+      adjustForNetwork: json['adjustForNetwork'] as bool? ?? false,
       trackpadSensitivity: json['trackpadSensitivity'] as int? ?? 50,
       mapCtrlAltDel: json['mapCtrlAltDel'] as bool? ?? false,
-      bandwidthLimitMbps: json['bandwidthLimitMbps'] as int? ?? 20,
+      bandwidthLimitMbps: json['bandwidthLimitMbps'] as int? ?? 40,
       useNearestRelay: json['useNearestRelay'] as bool? ?? true,
       preferredTransport: json['preferredTransport'] as String? ?? 'auto',
       biometricUnlock: json['biometricUnlock'] as bool? ?? false,
       sessionLockMinutes: json['sessionLockMinutes'] as int? ?? 5,
       clipboardSync: json['clipboardSync'] as bool? ?? true,
       auditLogging: json['auditLogging'] as bool? ?? false,
-      streamResolution: json['streamResolution'] as String? ?? 'ultra',
+      streamResolution: json['streamResolution'] as String? ?? 'high',
     );
   }
 
@@ -167,12 +167,12 @@ class SettingsNotifier extends StateNotifier<AppSettings> {
             targetFps: int.tryParse(parts[4]) ?? 60,
             autoConnect: parts.length > 5 ? parts[5] == '1' : false,
             colorDepth: parts.length > 6 ? parts[6] : 'high',
-            adjustForNetwork: parts.length > 7 ? parts[7] == '1' : true,
+            adjustForNetwork: parts.length > 7 ? parts[7] == '1' : false,
             trackpadSensitivity:
                 parts.length > 8 ? int.tryParse(parts[8]) ?? 50 : 50,
             mapCtrlAltDel: parts.length > 9 ? parts[9] == '1' : false,
             bandwidthLimitMbps:
-                parts.length > 10 ? int.tryParse(parts[10]) ?? 20 : 20,
+                parts.length > 10 ? int.tryParse(parts[10]) ?? 40 : 40,
             useNearestRelay: parts.length > 11 ? parts[11] == '1' : true,
             preferredTransport: parts.length > 12 ? parts[12] : 'auto',
             biometricUnlock: parts.length > 13 ? parts[13] == '1' : false,
@@ -180,14 +180,13 @@ class SettingsNotifier extends StateNotifier<AppSettings> {
                 parts.length > 14 ? int.tryParse(parts[14]) ?? 5 : 5,
             clipboardSync: parts.length > 15 ? parts[15] == '1' : true,
             auditLogging: parts.length > 16 ? parts[16] == '1' : false,
-            streamResolution: parts.length > 17 ? parts[17] : 'ultra',
+            streamResolution: parts.length > 17 ? parts[17] : 'high',
           );
-          if (state.streamResolution == 'low' ||
-              state.streamResolution == 'balanced' ||
+          if (state.streamResolution != 'high' ||
               state.adjustForNetwork ||
               state.bandwidthLimitMbps < 40) {
             state = state.copyWith(
-              streamResolution: 'ultra',
+              streamResolution: 'high',
               adjustForNetwork: false,
               bandwidthLimitMbps:
                   state.bandwidthLimitMbps < 40 ? 40 : state.bandwidthLimitMbps,

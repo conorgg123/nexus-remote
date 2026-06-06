@@ -670,6 +670,9 @@ fn push_pipeline_state_to_input(
     source_height: u32,
     source_bytes: usize,
     source_mean: u8,
+    encoder_width: u32,
+    encoder_height: u32,
+    encoder_bytes: usize,
     crop_region: Option<StreamRegion>,
     fallback_seq: u64,
     fallback_width: u32,
@@ -688,6 +691,9 @@ fn push_pipeline_state_to_input(
         "source_height": source_height,
         "source_bytes": source_bytes,
         "source_mean": source_mean,
+        "encoder_width": encoder_width,
+        "encoder_height": encoder_height,
+        "encoder_bytes": encoder_bytes,
         "crop_x": crop_region.map(|r| r.x).unwrap_or(0),
         "crop_y": crop_region.map(|r| r.y).unwrap_or(0),
         "crop_width": crop_region.map(|r| r.width).unwrap_or(0),
@@ -810,6 +816,53 @@ fn downscale_bgra_to_rgb(
     Ok(rgb)
 }
 
+fn encoder_input_dimensions(width: u32, height: u32, max_width: u32) -> (u32, u32) {
+    if width == 0 || height == 0 {
+        return (2, 2);
+    }
+
+    let max_width = even_dimension(max_width.clamp(320, 2560));
+    let dst_width = even_dimension(width.min(max_width));
+    if width <= max_width {
+        return (dst_width, even_dimension(height));
+    }
+
+    let scaled_height = ((height as u64 * dst_width as u64) / width as u64).max(2) as u32;
+    (dst_width, even_dimension(scaled_height))
+}
+
+fn even_dimension(value: u32) -> u32 {
+    value.saturating_sub(value % 2).max(2)
+}
+
+fn downscale_bgra_to_bgra(
+    bgra: &[u8],
+    src_width: u32,
+    src_height: u32,
+    dst_width: u32,
+    dst_height: u32,
+) -> Result<Vec<u8>> {
+    let src_pixels = src_width as usize * src_height as usize;
+    anyhow::ensure!(
+        bgra.len() >= src_pixels * 4,
+        "encoder frame source too small: {} < {}",
+        bgra.len(),
+        src_pixels * 4
+    );
+
+    let mut out = vec![0u8; dst_width as usize * dst_height as usize * 4];
+    for y in 0..dst_height {
+        let src_y = (y as u64 * src_height as u64 / dst_height as u64) as usize;
+        for x in 0..dst_width {
+            let src_x = (x as u64 * src_width as u64 / dst_width as u64) as usize;
+            let src = (src_y * src_width as usize + src_x) * 4;
+            let dst = (y as usize * dst_width as usize + x as usize) * 4;
+            out[dst..dst + 4].copy_from_slice(&bgra[src..src + 4]);
+        }
+    }
+    Ok(out)
+}
+
 fn crop_bgra(
     bgra: &[u8],
     src_width: u32,
@@ -865,6 +918,28 @@ mod fallback_frame_tests {
         let rgb = downscale_bgra_to_rgb(&bgra, 2, 2, 1, 1).unwrap();
 
         assert_eq!(rgb, vec![30, 20, 10]);
+    }
+
+    #[test]
+    fn encoder_input_dimensions_downscale_to_even_target() {
+        assert_eq!(encoder_input_dimensions(2560, 1440, 1280), (1280, 720));
+        assert_eq!(encoder_input_dimensions(2560, 1440, 1920), (1920, 1080));
+        assert_eq!(encoder_input_dimensions(801, 601, 1280), (800, 600));
+        assert_eq!(encoder_input_dimensions(0, 0, 1280), (2, 2));
+    }
+
+    #[test]
+    fn downscale_bgra_to_bgra_preserves_pixel_channels() {
+        let bgra = vec![
+            10, 20, 30, 255, //
+            40, 50, 60, 240, //
+            70, 80, 90, 230, //
+            100, 110, 120, 220,
+        ];
+
+        let downscaled = downscale_bgra_to_bgra(&bgra, 2, 2, 1, 1).unwrap();
+
+        assert_eq!(downscaled, vec![10, 20, 30, 255]);
     }
 
     #[test]
@@ -1195,23 +1270,39 @@ fn stream_video_loop(
                 None => std::borrow::Cow::Borrowed(&cached.bgra),
             };
 
-            let shape = (source_width, source_height, fps, bitrate_kbps, max_width);
+            let (encoder_width, encoder_height) =
+                encoder_input_dimensions(source_width, source_height, max_width);
+            let encoder_bgra: std::borrow::Cow<'_, [u8]> =
+                if encoder_width == source_width && encoder_height == source_height {
+                    std::borrow::Cow::Borrowed(&stream_bgra)
+                } else {
+                    std::borrow::Cow::Owned(downscale_bgra_to_bgra(
+                        &stream_bgra,
+                        source_width,
+                        source_height,
+                        encoder_width,
+                        encoder_height,
+                    )?)
+                };
+
+            let shape = (encoder_width, encoder_height, fps, bitrate_kbps, max_width);
             if encoder_shape != Some(shape) {
                 encoder = Some(VideoEncoder::start(
                     video_codec,
-                    source_width,
-                    source_height,
+                    encoder_width,
+                    encoder_height,
                     fps,
                     bitrate_kbps,
                     max_width,
                 )?);
                 encoder_shape = Some(shape);
                 info!(
-                    "video encoder configured: {} {}x{} -> max {} wide @ {} fps, {} kbps",
+                    "video encoder configured: {} source {}x{} -> input {}x{} @ {} fps, {} kbps",
                     video_codec.label(),
                     source_width,
                     source_height,
-                    max_width,
+                    encoder_width,
+                    encoder_height,
                     fps,
                     bitrate_kbps
                 );
@@ -1219,11 +1310,12 @@ fn stream_video_loop(
                     &runtime,
                     &input,
                     &format!(
-                        "video encoder configured: {} {}x{} -> max {} wide @ {} fps, {} kbps",
+                        "video encoder configured: {} source {}x{} -> input {}x{} @ {} fps, {} kbps",
                         video_codec.label(),
                         source_width,
                         source_height,
-                        max_width,
+                        encoder_width,
+                        encoder_height,
                         fps,
                         bitrate_kbps
                     ),
@@ -1301,7 +1393,7 @@ fn stream_video_loop(
             }
 
             if let Some(enc) = encoder.as_mut() {
-                enc.submit_bgra(&stream_bgra)?;
+                enc.submit_bgra(&encoder_bgra)?;
                 while let Some(au) = enc.next_sample() {
                     let len = au.len();
                     write_debug_h264_dump(&mut debug_h264_dump, &mut debug_h264_dump_bytes, &au);
@@ -1336,6 +1428,9 @@ fn stream_video_loop(
                     source_height,
                     stream_bgra.len(),
                     source_mean,
+                    encoder_width,
+                    encoder_height,
+                    encoder_bgra.len(),
                     active_crop,
                     fallback_frame_sequence,
                     last_fallback_frame_shape.0,

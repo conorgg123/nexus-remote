@@ -103,7 +103,7 @@ impl H264Encoder {
         let fps = fps.clamp(1, 120);
         let bitrate_kbps = bitrate_kbps.max(500);
         let bufsize = (bitrate_kbps / 2).max(250);
-        let max_width = max_width.clamp(320, 2560);
+        let output_width = width.min(max_width.clamp(320, 2560)).max(2);
 
         let mut args = vec![
             "-hide_banner".to_string(),
@@ -120,7 +120,7 @@ impl H264Encoder {
             "-i".to_string(),
             "-".to_string(),
             "-vf".to_string(),
-            format!("scale={max_width}:-2:flags=fast_bilinear"),
+            format!("scale={output_width}:-2:flags=fast_bilinear"),
         ];
 
         match chosen.as_str() {
@@ -371,7 +371,7 @@ impl Vp8Encoder {
         let fps = fps.clamp(1, 120);
         let bitrate_kbps = bitrate_kbps.max(500);
         let bufsize = (bitrate_kbps / 2).max(250);
-        let max_width = max_width.clamp(320, 2560);
+        let output_width = width.min(max_width.clamp(320, 2560)).max(2);
 
         let args = vec![
             "-hide_banner".to_string(),
@@ -388,7 +388,7 @@ impl Vp8Encoder {
             "-i".to_string(),
             "-".to_string(),
             "-vf".to_string(),
-            format!("scale={max_width}:-2:flags=fast_bilinear"),
+            format!("scale={output_width}:-2:flags=fast_bilinear"),
             "-c:v".to_string(),
             "libvpx".to_string(),
             "-deadline".to_string(),

@@ -225,9 +225,9 @@ fn stream_resolution_preset(preset: &str) -> (u32, u32) {
     match preset {
         "low" => (640, 1_500),
         "balanced" => (960, 3_000),
-        "high" => (1280, 6_000),
-        "ultra" => (1920, 10_000),
-        _ => (1280, 6_000),
+        "high" => (1280, 12_000),
+        "ultra" => (1280, 16_000),
+        _ => (1280, 12_000),
     }
 }
 
@@ -246,8 +246,8 @@ fn bandwidth_to_bitrate_kbps(mbps: u32) -> u32 {
         0 => 6_000,
         1..=5 => 1_500,
         6..=15 => 3_000,
-        16..=40 => 6_000,
-        _ => 10_000,
+        16..=40 => 12_000,
+        _ => 16_000,
     }
 }
 
@@ -304,5 +304,13 @@ mod tests {
         assert!(parse_stream_region(&value, Some(&monitor()))
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn high_profile_uses_smooth_phone_bitrate() {
+        assert_eq!(stream_resolution_preset("high"), (1280, 12_000));
+        assert_eq!(stream_resolution_preset("ultra"), (1280, 16_000));
+        assert_eq!(bandwidth_to_bitrate_kbps(40), 12_000);
+        assert_eq!(bandwidth_to_bitrate_kbps(100), 16_000);
     }
 }

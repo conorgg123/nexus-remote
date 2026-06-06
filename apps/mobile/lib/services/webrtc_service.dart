@@ -209,9 +209,9 @@ class SessionConnectOptions {
     this.useNearestRelay = true,
     this.targetFps = 60,
     this.colorDepth = 'high',
-    this.adjustForNetwork = true,
+    this.adjustForNetwork = false,
     this.bandwidthLimitMbps = 40,
-    this.streamResolution = 'ultra',
+    this.streamResolution = 'high',
   });
 
   factory SessionConnectOptions.fromSettings(AppSettings settings) {
@@ -223,10 +223,7 @@ class SessionConnectOptions {
       adjustForNetwork: false,
       bandwidthLimitMbps:
           settings.bandwidthLimitMbps < 40 ? 40 : settings.bandwidthLimitMbps,
-      streamResolution: settings.streamResolution == 'low' ||
-              settings.streamResolution == 'balanced'
-          ? 'ultra'
-          : settings.streamResolution,
+      streamResolution: 'high',
     );
   }
 
@@ -1090,6 +1087,9 @@ class WebRTCSession {
     final sourceHeight = _coerceInt(map['source_height']) ?? 0;
     final sourceBytes = _coerceInt(map['source_bytes']) ?? 0;
     final sourceMean = _coerceInt(map['source_mean']) ?? 0;
+    final encoderWidth = _coerceInt(map['encoder_width']) ?? 0;
+    final encoderHeight = _coerceInt(map['encoder_height']) ?? 0;
+    final encoderBytes = _coerceInt(map['encoder_bytes']) ?? 0;
     final cropWidth = _coerceInt(map['crop_width']) ?? 0;
     final cropHeight = _coerceInt(map['crop_height']) ?? 0;
     final fallbackSeq = _coerceInt(map['fallback_seq']) ?? 0;
@@ -1103,6 +1103,7 @@ class WebRTCSession {
         cropWidth > 0 && cropHeight > 0 ? ' crop=${cropWidth}x$cropHeight' : '';
     return 'codec=$codec pc=$pc ice=$ice '
         'src=${sourceWidth}x$sourceHeight ${sourceBytes}B mean=$sourceMean '
+        'enc=${encoderWidth}x$encoderHeight ${encoderBytes}B '
         '$crop '
         'fb=#$fallbackSeq ${fallbackWidth}x$fallbackHeight ${fallbackBytes}B '
         'h264=$samples rtp=$packets/${rtpBytes}B';

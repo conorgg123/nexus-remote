@@ -14,6 +14,10 @@ Improve Nexus Remote runtime behavior and daily usability for real iPhone to Mac
 - [x] Runtime health indicator: show live stream health such as resolution, FPS, latency, packet loss, render mode, adaptive profile, and degradation reason.
 - [x] Persistent trusted device reconnect: after successful pairing, recent devices are marked trusted and reconnect from saved device ID without needing the latest pairing code.
 - [x] Host-side window crop stream: when a selected app/window is focused, stream that window region instead of magnifying the full desktop.
+- [x] Static desktop FPS fix: keep feeding the encoder from the last captured Mac frame when macOS capture reports no new pixels, so a still desktop does not collapse to near-zero FPS.
+- [x] Smooth phone stream guard: pre-scale Mac BGRA frames before ffmpeg, force mobile sessions to 1280-wide/60fps high profile, disable adaptive downshift for proof builds, and clamp host `ultra` to a 1280-wide higher-bitrate stream so old TestFlight settings cannot re-trigger the slow 1920-wide path.
+- [x] Encoder telemetry: live diagnostics now reports captured source dimensions and encoder input dimensions, e.g. `src=2560x1440 enc=1280x720`, so low FPS can be traced to capture/encode/decode instead of guessing.
+- [ ] Native 60fps path: replace the ffmpeg stdin prototype path with ScreenCaptureKit capture at target size and direct VideoToolbox encoding. Build 20 telemetry shows the subprocess path can still emit only about 14-15 H.264 samples/sec in a static retest even after clamping to 1280-wide.
 
 ## Acceptance Criteria
 
@@ -23,6 +27,8 @@ Improve Nexus Remote runtime behavior and daily usability for real iPhone to Mac
 - Selected app/window is visually prioritized and easier to read.
 - Runtime health explains quality drops without requiring dashboard inspection.
 - Saved/trusted hosts reconnect from device list without requiring a fresh pairing code.
+- Live diagnostics shows source size, encoder input size, RTP samples, decoded frames, and renderer size during a connected session.
+- Current TestFlight acceptance profile targets a smoother 1280-wide/60fps stream, but true locked 60fps is not accepted until physical iPhone proof shows host samples and decoded frames near 60 during motion. Full-Retina `1920+` should only return after replacing the ffmpeg stdin path with a native hardware encoder path.
 - Tests cover new decision logic and input behavior.
 
 ## Implementation Notes
@@ -32,7 +38,17 @@ Improve Nexus Remote runtime behavior and daily usability for real iPhone to Mac
 - Mobile cursor/crop/focus flow: `apps/mobile/lib/screens/session_screen.dart`.
 - Host crop config: `apps/host-daemon/src/session_control.rs`.
 - Host crop encoder path: `apps/host-daemon/src/session.rs`.
+- Host H.264/VP8 ffmpeg wrapper: `apps/host-daemon/src/encoder.rs`.
 - Regression tests: adaptive quality, coordinate mapping, host frame crop metadata, host crop helper/session control.
+
+## Smooth 60fps Requirements
+
+- Capture at or near the target stream size instead of capturing full Retina and resizing later.
+- Encode with a native hardware path (ScreenCaptureKit + VideoToolbox on macOS) instead of piping raw BGRA through ffmpeg stdin.
+- Decouple capture callbacks from encode cadence using OS-native capture APIs; `scrap::Capturer` on macOS is not `Send`, so it cannot simply be moved to a safe background Rust thread.
+- Keep focused-app streaming host-side: crop the selected app/window before encoding, then map iPhone taps into that crop.
+- Tune bitrate after FPS is stable. More Mbps improves clarity only when the host is already producing frames fast enough.
+- Keep live diagnostics visible until physical iPhone proof shows stable decoded FPS, exact tap-to-click, keyboard typing, and selected-app focus/crop.
 
 ## Verification - 2026-06-06
 
@@ -40,3 +56,4 @@ Improve Nexus Remote runtime behavior and daily usability for real iPhone to Mac
 - `flutter analyze`
 - `cargo check --manifest-path apps/host-daemon/Cargo.toml`
 - `cargo test --manifest-path apps/host-daemon/Cargo.toml`
+- TestFlight build `1.0.0 (20)` validated and uploaded: delivery `29c709d3-8e0d-4648-9923-ff72e16565d7`, App Store Connect `processingState=VALID`.

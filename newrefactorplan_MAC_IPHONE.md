@@ -146,7 +146,7 @@ steps remain inline as **[Physical iPhone]** notes.
 > The release video proof is now a **physical iPhone running the TestFlight build**
 > (or the free-provisioned equivalent) showing the live desktop.
 
-> **2026-06-06 status update:** TestFlight build `1.0.0 (19)` is the active
+> **2026-06-06 status update:** TestFlight build `1.0.0 (20)` is the active
 > physical-device proof build. It contains the decoded fallback renderer,
 > persistent saved-host reconnect by host ID, Mac-aware toolbar/app commands,
 > higher-resolution fallback frames, macOS app/window list + focus, selected-window
@@ -155,10 +155,16 @@ steps remain inline as **[Physical iPhone]** notes.
 > commanded cursor feedback, trusted reconnect marking, stabilized quality
 > reconfiguration, last-frame repeat streaming for static macOS screens, longer
 > real click press/release timing, app focus Fill mode, touch-down cursor
-> preview, and dashboard `/api/latest-frame.jpg` plus live tap/client render
-> telemetry for host-side proof. Do not mark Gate F complete until the physical
-> iPhone proves smooth stream stats, exact tap-to-click, native keyboard typing,
-> selected-app crop/focus, and input/app controls working.
+> preview, pre-scaled H.264 encoder input to mitigate the heavy stream path,
+> guarded 1280-wide high/ultra host profiles with higher bitrate, and dashboard
+> `/api/latest-frame.jpg` plus live tap/client render/source-vs-encoder telemetry
+> for host-side proof. Live proof after build 20 showed the host correctly using
+> `source 2560x1440 -> input 1280x720 @ 60 fps`, but the ffmpeg/VideoToolbox
+> subprocess path can still emit only about 14-15 H.264 samples/sec; locked 60fps
+> likely requires native ScreenCaptureKit + VideoToolbox rather than ffmpeg stdin.
+> Do not mark Gate F complete until the physical iPhone proves smooth stream stats,
+> exact tap-to-click, native keyboard typing, selected-app crop/focus, and
+> input/app controls working.
 
 ---
 
