@@ -146,16 +146,18 @@ steps remain inline as **[Physical iPhone]** notes.
 > The release video proof is now a **physical iPhone running the TestFlight build**
 > (or the free-provisioned equivalent) showing the live desktop.
 
-> **2026-06-06 status update:** TestFlight build `1.0.0 (17)` is the active
+> **2026-06-06 status update:** TestFlight build `1.0.0 (18)` is the active
 > physical-device proof build. It contains the decoded fallback renderer,
 > persistent saved-host reconnect by host ID, Mac-aware toolbar/app commands,
 > higher-resolution fallback frames, macOS app/window list + focus, selected-window
 > crop streaming, physical-iPhone-safe server endpoint defaults, Retina-aware Mac
 > input, native iPhone keyboard typing, adaptive quality, live stream health,
-> commanded cursor feedback, trusted reconnect marking, and dashboard
-> `/api/latest-frame.jpg` plus live client render telemetry for host-side proof.
-> Do not mark Gate F complete until the physical iPhone proves exact tap-to-click,
-> native keyboard typing, selected-app crop/focus, and input/app controls working.
+> commanded cursor feedback, trusted reconnect marking, stabilized quality
+> reconfiguration, longer real click press/release timing, and dashboard
+> `/api/latest-frame.jpg` plus live tap/client render telemetry for host-side
+> proof. Do not mark Gate F complete until the physical iPhone proves exact
+> tap-to-click, native keyboard typing, selected-app crop/focus, and input/app
+> controls working.
 
 ---
 
@@ -1146,6 +1148,21 @@ servers.** Bundle id `com.nexus.remote` is already set. Remote reach is handled 
       `relay_active=true`. H.6/H.7 remain open until the physical iPhone installs
       build 17 and proves exact tap-to-Mac-pixel clicks, native keyboard typing
       into a focused remote field, selected-app crop/focus, and working controls.
+      Progress note 2026-06-06 @ 9:03 AM CDT: live TestFlight build 17 session
+      showed connection health, but user reported lag and taps not clicking the
+      intended Mac UI. Dashboard telemetry showed the native renderer stuck at
+      `640x360` while adaptive quality repeatedly reconfigured the host encoder
+      between low/high profiles. Build `1.0.0 (18)` stabilizes adaptive quality
+      with sustained-pressure/sustained-recovery windows, starts direct sessions
+      at Ultra/40 Mbps defaults, replaces instant click up/down with a 55 ms
+      real press/release, and emits `tap_local`, `tap_stream`, and `tap_host`
+      telemetry for live diagnosis. Verification passed: `flutter analyze`,
+      focused adaptive/coordinate/click tests, full `flutter test`, Apple
+      validation, Apple upload, and Apple build-status processing. Delivery id
+      `4e5cb94a-16ea-4933-91e0-961942c42991` is `VALID`. H.6/H.7 remain open
+      until the physical iPhone installs build 18 and proves exact
+      tap-to-Mac-pixel clicks, native keyboard typing into a focused remote
+      field, selected-app crop/focus, and working controls.
 
 ### ✅ VERIFICATION GATE H (the "both programs, $0" bar)
 

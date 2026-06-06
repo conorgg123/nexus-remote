@@ -2,7 +2,7 @@
 
 ## Current Phase: TestFlight Internal Beta + Public Nexus Endpoint Bring-Up
 
-**Last Updated:** 2026-06-06 @ 08:24 AM CDT
+**Last Updated:** 2026-06-06 @ 09:03 AM CDT
 
 ---
 
@@ -23,8 +23,8 @@
 | CI: Rust + Flutter + Go | Done | PR #2 run `26949367865` green: Rust Checks, Rust Build, Go Checks, Flutter Checks, Android/iOS builds |
 | E2E smoke script | Done | `scripts/e2e-local.ps1` |
 | Host web dashboard (localhost:9080) | Done | All sidebar pages + settings API |
-| Full LAN/session on real device | Blocked on physical proof | Real iPhone/TestFlight build 17 is the current acceptance build. Build 17 adds adaptive quality, richer health HUD, commanded cursor overlay, explicit tap/drag labels, auto native keyboard after remote taps, trusted reconnect marking, and selected-window host-side crop streaming so selected apps encode as their own stream region instead of magnified desktop. **Only remaining hard gate:** physical iPhone/TestFlight build 17 proves exact tap-to-click, native keyboard typing, selected-app crop/focus, and working controls. |
-| TestFlight upload | Done | `Nexus Remote Beta` (`com.conorg.nexusrustdesk.beta`) build `1.0.0 (17)`, delivery/build id `ce44fdd4-89f3-4dcc-b375-c4735b3ae2c4`, App Store Connect `processingState=VALID`, internal group `First Test Group` has `hasAccessToAllBuilds=true`. Build 17 defaults to `10.95.160.3:18080/18081`. |
+| Full LAN/session on real device | Blocked on physical proof | Real iPhone/TestFlight build 18 is the current acceptance build. Build 18 stabilizes adaptive quality so it no longer rapidly reconfigures the encoder, starts direct sessions at Ultra/40 Mbps defaults, sends a longer real click press/release, and reports `tap_local`/`tap_stream`/`tap_host` telemetry so missed taps can be diagnosed live. **Only remaining hard gate:** physical iPhone/TestFlight build 18 proves exact tap-to-click, native keyboard typing, selected-app crop/focus, and working controls. |
+| TestFlight upload | Done | `Nexus Remote Beta` (`com.conorg.nexusrustdesk.beta`) build `1.0.0 (18)`, delivery id `4e5cb94a-16ea-4933-91e0-961942c42991`, App Store Connect `processingState=VALID`, internal group `First Test Group` has `hasAccessToAllBuilds=true`. Build 18 defaults to `10.95.160.3:18080/18081`. |
 | Computer packages | In progress | macOS host app was rebuilt and restarted from `dist/Nexus Host.app`; dashboard status reports `capture_ready=true`, `input_ready=true`, `signaling_connected=true`, and `relay_active=true` with fresh pairing code `7IMZOH`. The host includes H.264 + fallback-frame support, host-side crop streaming, launchd-safe env/logging, dashboard `/api/latest-frame.jpg`, macOS window list/focus/system-command support, and relative mouse input support. macOS host zip exists at `dist/NexusHost-macOS.zip`; Windows setup is script/doc based via `scripts/start-windows-for-ios.ps1` and `docs/WINDOWS-TESTFLIGHT-SETUP.md`. |
 
 ---
