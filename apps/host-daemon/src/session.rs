@@ -943,6 +943,43 @@ mod fallback_frame_tests {
     }
 
     #[test]
+    fn prepared_frame_refreshes_only_for_new_capture_or_settings() {
+        let crop = Some(StreamRegion {
+            x: 10,
+            y: 20,
+            width: 300,
+            height: 200,
+        });
+
+        assert!(!should_refresh_prepared_frame(None, 0, None, 1280));
+        assert!(should_refresh_prepared_frame(None, 1, None, 1280));
+        assert!(!should_refresh_prepared_frame(
+            Some((7, crop, 1280)),
+            7,
+            crop,
+            1280
+        ));
+        assert!(should_refresh_prepared_frame(
+            Some((7, crop, 1280)),
+            8,
+            crop,
+            1280
+        ));
+        assert!(should_refresh_prepared_frame(
+            Some((7, crop, 1280)),
+            7,
+            None,
+            1280
+        ));
+        assert!(should_refresh_prepared_frame(
+            Some((7, crop, 1280)),
+            7,
+            crop,
+            1920
+        ));
+    }
+
+    #[test]
     fn crop_bgra_clips_region_and_preserves_bgra_rows() {
         let bgra = vec![
             1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255, //
@@ -1205,12 +1242,20 @@ impl CaptureWorker {
         self.selected_monitor
     }
 
-    fn latest_frame(&self) -> Option<(CapturedFrameCache, u64)> {
+    fn generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+
+    fn latest_frame_snapshot(&self) -> Option<(CapturedFrameCache, u64)> {
+        let generation = self.generation.load(Ordering::SeqCst);
+        if generation == 0 {
+            return None;
+        }
         self.latest
             .lock()
             .unwrap()
             .clone()
-            .map(|frame| (frame, self.generation.load(Ordering::SeqCst)))
+            .map(|frame| (frame, generation))
     }
 
     fn take_error(&self) -> Option<String> {
@@ -1244,6 +1289,20 @@ struct PreparedFrameCache {
     encoder_width: u32,
     encoder_height: u32,
     encoder_bgra: Vec<u8>,
+}
+
+fn should_refresh_prepared_frame(
+    prepared: Option<(u64, Option<StreamRegion>, u32)>,
+    worker_generation: u64,
+    crop_region: Option<StreamRegion>,
+    max_width: u32,
+) -> bool {
+    worker_generation > 0
+        && prepared.is_none_or(|(generation, prepared_crop_region, prepared_max_width)| {
+            generation != worker_generation
+                || prepared_crop_region != crop_region
+                || prepared_max_width != max_width
+        })
 }
 
 fn prepare_stream_frame(
@@ -1345,6 +1404,7 @@ fn stream_video_loop(
     let mut debug_h264_dump_bytes: u64 = 0;
     let mut prepared_frame: Option<PreparedFrameCache> = None;
     let mut last_encoded_au: Option<Vec<u8>> = None;
+    let mut last_submitted_generation: u64 = 0;
     const MAX_CONSECUTIVE_CAPTURE_ERRORS: u32 = 30;
 
     loop {
@@ -1399,6 +1459,7 @@ fn stream_video_loop(
             prepared_frame = None;
             encoder = None;
             encoder_shape = None;
+            last_submitted_generation = 0;
         }
 
         if let Some(err_msg) = capture_worker.take_error() {
@@ -1417,21 +1478,32 @@ fn stream_video_loop(
             }
         }
 
-        if let Some((captured, generation)) = capture_worker.latest_frame() {
-            consecutive_capture_errors = 0;
-            let needs_prepare = prepared_frame.as_ref().is_none_or(|prepared| {
-                prepared.generation != generation
-                    || prepared.crop_region != crop_region
-                    || prepared.max_width != max_width
-            });
-            if needs_prepare {
+        let worker_generation = capture_worker.generation();
+        let prepared_descriptor = prepared_frame.as_ref().map(|prepared| {
+            (
+                prepared.generation,
+                prepared.crop_region,
+                prepared.max_width,
+            )
+        });
+        if should_refresh_prepared_frame(
+            prepared_descriptor,
+            worker_generation,
+            crop_region,
+            max_width,
+        ) {
+            if let Some((captured, generation)) = capture_worker.latest_frame_snapshot() {
+                consecutive_capture_errors = 0;
                 prepared_frame = Some(prepare_stream_frame(
                     &captured,
                     generation,
                     crop_region,
                     max_width,
                 )?);
+                last_submitted_generation = 0;
             }
+        } else if worker_generation > 0 {
+            consecutive_capture_errors = 0;
         } else if prepared_frame.is_none() {
             consecutive_capture_errors += 1;
             if consecutive_capture_errors == 1 || consecutive_capture_errors.is_multiple_of(10) {
@@ -1506,6 +1578,7 @@ fn stream_video_loop(
                         bitrate_kbps
                     ),
                 );
+                last_submitted_generation = 0;
             }
 
             if last_fallback_frame_at.elapsed() >= fallback_settings.interval() {
@@ -1566,7 +1639,10 @@ fn stream_video_loop(
             }
 
             if let Some(enc) = encoder.as_mut() {
-                enc.submit_bgra(&prepared.encoder_bgra)?;
+                if prepared.generation != last_submitted_generation {
+                    enc.submit_bgra(&prepared.encoder_bgra)?;
+                    last_submitted_generation = prepared.generation;
+                }
                 let mut wrote_fresh_sample = false;
                 while let Some(au) = enc.next_sample() {
                     let len = au.len();
