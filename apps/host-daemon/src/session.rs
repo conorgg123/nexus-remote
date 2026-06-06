@@ -44,9 +44,9 @@ use crate::security::SecurityContext;
 use crate::session_control::{SessionControl, StreamRegion};
 
 const SIGNALING_PATH: &str = "/api/v1/signaling";
-const FALLBACK_FRAME_DEFAULT_FPS: u32 = 10;
-const FALLBACK_FRAME_DEFAULT_MAX_WIDTH: u32 = 1920;
-const FALLBACK_FRAME_DEFAULT_QUALITY: u8 = 72;
+const FALLBACK_FRAME_DEFAULT_FPS: u32 = 0;
+const FALLBACK_FRAME_DEFAULT_MAX_WIDTH: u32 = 640;
+const FALLBACK_FRAME_DEFAULT_QUALITY: u8 = 60;
 
 #[derive(Debug, Deserialize)]
 struct SignalingMessage {
@@ -730,7 +730,7 @@ struct FallbackFrameSettings {
 impl FallbackFrameSettings {
     fn from_env() -> Self {
         Self {
-            fps: env_u32("NEXUS_FALLBACK_FRAME_FPS", FALLBACK_FRAME_DEFAULT_FPS).clamp(1, 15),
+            fps: env_u32("NEXUS_FALLBACK_FRAME_FPS", FALLBACK_FRAME_DEFAULT_FPS).clamp(0, 15),
             max_width: env_u32(
                 "NEXUS_FALLBACK_FRAME_MAX_WIDTH",
                 FALLBACK_FRAME_DEFAULT_MAX_WIDTH,
@@ -744,8 +744,11 @@ impl FallbackFrameSettings {
         }
     }
 
-    fn interval(self) -> std::time::Duration {
-        std::time::Duration::from_millis(1000 / self.fps as u64)
+    fn interval(self) -> Option<std::time::Duration> {
+        if self.fps == 0 {
+            return None;
+        }
+        Some(std::time::Duration::from_millis(1000 / self.fps as u64))
     }
 }
 
@@ -904,6 +907,34 @@ mod fallback_frame_tests {
         assert_eq!(fallback_dimensions(2560, 1440, 640), (640, 360));
         assert_eq!(fallback_dimensions(800, 600, 960), (800, 600));
         assert_eq!(fallback_dimensions(0, 0, 640), (1, 1));
+    }
+
+    #[test]
+    fn fallback_settings_default_to_disabled_for_native_video() {
+        let settings = FallbackFrameSettings {
+            fps: FALLBACK_FRAME_DEFAULT_FPS,
+            max_width: FALLBACK_FRAME_DEFAULT_MAX_WIDTH,
+            quality: FALLBACK_FRAME_DEFAULT_QUALITY,
+        };
+
+        assert_eq!(settings.fps, 0);
+        assert_eq!(settings.max_width, 640);
+        assert_eq!(settings.quality, 60);
+        assert!(settings.interval().is_none());
+    }
+
+    #[test]
+    fn fallback_settings_interval_exists_when_enabled() {
+        let settings = FallbackFrameSettings {
+            fps: 5,
+            max_width: 640,
+            quality: 60,
+        };
+
+        assert_eq!(
+            settings.interval(),
+            Some(std::time::Duration::from_millis(200))
+        );
     }
 
     #[test]
@@ -1392,7 +1423,11 @@ fn stream_video_loop(
     let fallback_settings = FallbackFrameSettings::from_env();
     let mut fallback_frame_sequence: u64 = 0;
     let mut last_fallback_frame_at = std::time::Instant::now()
-        .checked_sub(fallback_settings.interval())
+        .checked_sub(
+            fallback_settings
+                .interval()
+                .unwrap_or_else(|| std::time::Duration::from_secs(0)),
+        )
         .unwrap_or_else(std::time::Instant::now);
     let mut last_pipeline_state_at = std::time::Instant::now()
         .checked_sub(std::time::Duration::from_secs(1))
@@ -1581,7 +1616,10 @@ fn stream_video_loop(
                 last_submitted_generation = 0;
             }
 
-            if last_fallback_frame_at.elapsed() >= fallback_settings.interval() {
+            if fallback_settings
+                .interval()
+                .is_some_and(|interval| last_fallback_frame_at.elapsed() >= interval)
+            {
                 let fallback_max_width = fallback_settings.max_width.max(max_width).min(1920);
                 match encode_fallback_jpeg(
                     &prepared.stream_bgra,

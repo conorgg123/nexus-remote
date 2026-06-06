@@ -18,6 +18,8 @@ Improve Nexus Remote runtime behavior and daily usability for real iPhone to Mac
 - [x] Smooth phone stream guard: pre-scale Mac BGRA frames before ffmpeg, force mobile sessions to 1280-wide/60fps high profile, disable adaptive downshift for proof builds, and clamp host `ultra` to a 1280-wide higher-bitrate stream so old TestFlight settings cannot re-trigger the slow 1920-wide path.
 - [x] Encoder telemetry: live diagnostics now reports captured source dimensions and encoder input dimensions, e.g. `src=2560x1440 enc=1280x720`, so low FPS can be traced to capture/encode/decode instead of guessing.
 - [x] Current-stack 60Hz cadence: create the macOS `scrap::Capturer` inside a capture worker thread, cache prepared encoder frames, and repeat the last encoded H.264 access unit on ticks where ffmpeg/VideoToolbox has no fresh output.
+- [x] Native renderer priority: TestFlight build 21 no longer lets diagnostic JPEG fallback frames override the native WebRTC renderer.
+- [x] Fallback JPEG hot-path removal: macOS host defaults `NEXUS_FALLBACK_FRAME_FPS` to `0`, so 1920x1080 base64 JPEG diagnostics no longer compete with the 60fps video loop.
 - [ ] Native 60fps path: replace the ffmpeg stdin prototype path with ScreenCaptureKit capture at target size and direct VideoToolbox encoding. Build 20 telemetry shows the subprocess path can still emit only about 14-15 H.264 samples/sec in a static retest even after clamping to 1280-wide.
 
 ## Acceptance Criteria
@@ -29,7 +31,7 @@ Improve Nexus Remote runtime behavior and daily usability for real iPhone to Mac
 - Runtime health explains quality drops without requiring dashboard inspection.
 - Saved/trusted hosts reconnect from device list without requiring a fresh pairing code.
 - Live diagnostics shows source size, encoder input size, RTP samples, decoded frames, and renderer size during a connected session.
-- Current TestFlight acceptance profile targets a smoother 1280-wide/60fps stream. The host now forces a 60Hz WebRTC sample cadence with cached/repeated H.264 access units, but true acceptance still requires physical iPhone proof showing decoded frames near 60 during motion. Full-Retina `1920+` should only return after replacing the ffmpeg stdin path with a native hardware encoder path.
+- Current TestFlight acceptance profile targets a smoother 1280-wide/60fps stream. The host now keeps diagnostic JPEG fallback off by default, and TestFlight build 21 prefers the native WebRTC renderer when it exists. True acceptance still requires physical iPhone proof showing decoded frames near 60 during motion. Full-Retina `1920+` should only return after replacing the ffmpeg stdin path with a native hardware encoder path.
 - Tests cover new decision logic and input behavior.
 
 ## Implementation Notes
@@ -58,3 +60,4 @@ Improve Nexus Remote runtime behavior and daily usability for real iPhone to Mac
 - `cargo check --manifest-path apps/host-daemon/Cargo.toml`
 - `cargo test --manifest-path apps/host-daemon/Cargo.toml`
 - TestFlight build `1.0.0 (20)` validated and uploaded: delivery `29c709d3-8e0d-4648-9923-ff72e16565d7`, App Store Connect `processingState=VALID`.
+- TestFlight build `1.0.0 (21)` validated and uploaded: delivery `fb5f7f7e-70a7-4ef3-a45f-5ee18dbb7b55`, App Store Connect `processingState=VALID`.

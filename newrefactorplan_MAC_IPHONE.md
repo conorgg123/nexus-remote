@@ -1188,6 +1188,24 @@ servers.** Bundle id `com.nexus.remote` is already set. Remote reach is handled 
       stream stats, exact tap-to-Mac-pixel clicks, visible cursor overlay, native
       keyboard typing into a focused remote field, selected-app fill/crop/focus,
       and working controls.
+      Progress note 2026-06-06 @ 1:24 PM CDT: user-provided build 20 testing
+      still showed roughly 13-14fps despite low latency. Diagnosis found the
+      old black-screen fallback workaround was now the performance bottleneck:
+      the Mac host encoded/sent 1920x1080 base64 JPEG `host_frame` messages at
+      10fps inside the same loop as WebRTC, and the mobile render strategy
+      preferred any fallback frame over the native `RTCVideoView`. Build
+      `1.0.0 (21)` fixes that path by preferring native WebRTC whenever a
+      renderer exists, and the current Mac host disables fallback JPEG by
+      default (`NEXUS_FALLBACK_FRAME_FPS=0`). Verification passed: `flutter
+      analyze`, full `flutter test`, `cargo check --manifest-path
+      apps/host-daemon/Cargo.toml`, full `cargo test --manifest-path
+      apps/host-daemon/Cargo.toml`, host app rebuild/restart, Apple upload, and
+      App Store Connect processing. Delivery id
+      `fb5f7f7e-70a7-4ef3-a45f-5ee18dbb7b55` is `VALID`. Fresh Mac host pairing
+      code after restart was `S76MGD`. H.6/H.7 remain open until the physical
+      iPhone installs build 21 and proves near-60fps native WebRTC video, exact
+      tap-to-Mac-pixel clicks, visible cursor overlay, native keyboard typing,
+      selected-app fill/crop/focus, and working controls.
 
 ### ✅ VERIFICATION GATE H (the "both programs, $0" bar)
 

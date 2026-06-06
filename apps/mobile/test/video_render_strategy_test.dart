@@ -3,10 +3,10 @@ import 'package:nexus_mobile/models/video_render_strategy.dart';
 
 void main() {
   group('chooseVideoRenderMode', () {
-    test('prefers fallback frames over a native renderer', () {
+    test('prefers native renderer over fallback frames', () {
       expect(
         chooseVideoRenderMode(hasRenderer: true, hasFallbackFrame: true),
-        VideoRenderMode.fallback,
+        VideoRenderMode.native,
       );
     });
 
