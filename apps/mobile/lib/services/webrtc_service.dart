@@ -56,6 +56,9 @@ class SessionDiagnostics {
   final int rendererWidth;
   final int rendererHeight;
   final int inboundBytes;
+  final int inboundBitrateKbps;
+  final int decodedFps;
+  final int latencyMs;
   final int framesDecoded;
   final int framesReceived;
   final int keyFramesDecoded;
@@ -97,6 +100,9 @@ class SessionDiagnostics {
     this.rendererWidth = 0,
     this.rendererHeight = 0,
     this.inboundBytes = 0,
+    this.inboundBitrateKbps = 0,
+    this.decodedFps = 0,
+    this.latencyMs = 0,
     this.framesDecoded = 0,
     this.framesReceived = 0,
     this.keyFramesDecoded = 0,
@@ -139,6 +145,9 @@ class SessionDiagnostics {
     int? rendererWidth,
     int? rendererHeight,
     int? inboundBytes,
+    int? inboundBitrateKbps,
+    int? decodedFps,
+    int? latencyMs,
     int? framesDecoded,
     int? framesReceived,
     int? keyFramesDecoded,
@@ -180,6 +189,9 @@ class SessionDiagnostics {
       rendererWidth: rendererWidth ?? this.rendererWidth,
       rendererHeight: rendererHeight ?? this.rendererHeight,
       inboundBytes: inboundBytes ?? this.inboundBytes,
+      inboundBitrateKbps: inboundBitrateKbps ?? this.inboundBitrateKbps,
+      decodedFps: decodedFps ?? this.decodedFps,
+      latencyMs: latencyMs ?? this.latencyMs,
       framesDecoded: framesDecoded ?? this.framesDecoded,
       framesReceived: framesReceived ?? this.framesReceived,
       keyFramesDecoded: keyFramesDecoded ?? this.keyFramesDecoded,
@@ -393,6 +405,9 @@ class WebRTCSession {
     int? rendererWidth,
     int? rendererHeight,
     int? inboundBytes,
+    int? inboundBitrateKbps,
+    int? decodedFps,
+    int? latencyMs,
     int? framesDecoded,
     int? framesReceived,
     int? keyFramesDecoded,
@@ -434,6 +449,9 @@ class WebRTCSession {
       rendererWidth: rendererWidth,
       rendererHeight: rendererHeight,
       inboundBytes: inboundBytes,
+      inboundBitrateKbps: inboundBitrateKbps,
+      decodedFps: decodedFps,
+      latencyMs: latencyMs,
       framesDecoded: framesDecoded,
       framesReceived: framesReceived,
       keyFramesDecoded: keyFramesDecoded,
@@ -1229,6 +1247,9 @@ class WebRTCSession {
             _updateRendererDiagnostics();
             _updateDiagnostics(
               inboundBytes: bytesReceived,
+              inboundBitrateKbps: bitrate,
+              decodedFps: decodedFps,
+              latencyMs: latency,
               framesDecoded: framesDecoded,
               framesReceived: framesReceived,
               keyFramesDecoded: keyFramesDecoded,

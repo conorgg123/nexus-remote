@@ -448,8 +448,8 @@ class SettingsScreen extends ConsumerWidget {
 
   String _streamResolutionLabel(String v) => switch (v) {
         'low' => 'Low (640p)',
-        'high' => 'High (1280p)',
-        'ultra' => 'Ultra (native)',
+        'high' => 'High (smooth 60)',
+        'ultra' => 'Ultra (1280p)',
         _ => 'Balanced (960p)',
       };
 
@@ -461,8 +461,8 @@ class SettingsScreen extends ConsumerWidget {
         [
           ('low', 'Low (640p) — less data'),
           ('balanced', 'Balanced (960p)'),
-          ('high', 'High (1280p)'),
-          ('ultra', 'Ultra (native width)'),
+          ('high', 'High (smooth 60)'),
+          ('ultra', 'Ultra (1280p sharp)'),
         ],
         s.streamResolution,
         (v) => ref.read(settingsProvider.notifier).setStreamResolution(v));

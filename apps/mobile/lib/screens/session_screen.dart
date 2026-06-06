@@ -861,7 +861,7 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
       'view=${d.videoRenderMode} last_msg=${d.lastDataMessageType} dc_rx=${d.dataMessagesReceived} frame_rx=${d.hostFrameMessagesReceived} dbg_rx=${d.hostDebugMessagesReceived}',
       'pc=${d.peerConnectionState} ice=${d.iceConnectionState} dc=${d.dataChannelState}',
       'track=${d.remoteTrackAttached ? 'yes' : 'no'} render=${d.renderVideo ? 'yes' : 'no'} renderer=${d.rendererWidth}x${d.rendererHeight}',
-      'rtp=${d.inboundBytes}B frames=${d.framesDecoded}/${d.framesReceived} key=${d.keyFramesDecoded} lost=${d.packetsLost}',
+      'rtp=${d.inboundBytes}B ${d.inboundBitrateKbps}kbps fps=${d.decodedFps} frames=${d.framesDecoded}/${d.framesReceived} key=${d.keyFramesDecoded} lost=${d.packetsLost}',
       if (d.hostSamplesSent > 0)
         'host=${d.hostSamplesSent} samples ${d.hostBytesSent}B last=${d.hostLastSampleBytes}B',
       if (d.hostRawFramesSubmitted > 0 || d.hostRawFramesDropped > 0)
@@ -1221,6 +1221,16 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
       'dc': _diagnostics.dataChannelState,
       'renderer':
           '${_diagnostics.rendererWidth}x${_diagnostics.rendererHeight}',
+      'decoded_fps': _diagnostics.decodedFps,
+      'bitrate_kbps': _diagnostics.inboundBitrateKbps,
+      'latency_ms': _diagnostics.latencyMs,
+      'frames_decoded': _diagnostics.framesDecoded,
+      'frames_received': _diagnostics.framesReceived,
+      'packets_lost': _diagnostics.packetsLost,
+      'host_samples': _diagnostics.hostSamplesSent,
+      'host_raw': _diagnostics.hostRawFramesSubmitted,
+      'host_repeat': _diagnostics.hostRepeatedInputFrames,
+      'host_ice': _diagnostics.hostIcePath,
       'render_video': _diagnostics.renderVideo,
       'stream_crop': _activeStreamCrop == null
           ? ''
