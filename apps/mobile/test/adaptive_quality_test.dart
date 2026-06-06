@@ -3,10 +3,23 @@ import 'package:nexus_mobile/utils/adaptive_quality.dart';
 
 void main() {
   group('AdaptiveQualityController', () {
-    test('drops to low under severe pressure', () {
+    test('holds quality until severe pressure is sustained', () {
       final controller = AdaptiveQualityController();
 
-      final decision = controller.observe(
+      for (var i = 0; i < 5; i++) {
+        final decision = controller.observe(
+          const AdaptiveQualitySample(
+            latencyMs: 220,
+            packetsLost: 25,
+            decodedFps: 12,
+            framesDecoded: 10,
+            framesReceived: 80,
+          ),
+        );
+        expect(decision.streamResolution, 'ultra');
+      }
+
+      final degraded = controller.observe(
         const AdaptiveQualitySample(
           latencyMs: 220,
           packetsLost: 25,
@@ -16,41 +29,47 @@ void main() {
         ),
       );
 
-      expect(decision.streamResolution, 'low');
-      expect(decision.targetFps, 30);
-      expect(decision.bandwidthMbps, 6);
+      expect(degraded.streamResolution, 'high');
+      expect(degraded.targetFps, 60);
+      expect(degraded.bandwidthMbps, 20);
     });
 
-    test('drops to balanced under moderate pressure', () {
+    test('drops one step under sustained moderate pressure', () {
       final controller = AdaptiveQualityController();
 
-      final decision = controller.observe(
-        const AdaptiveQualitySample(
-          latencyMs: 95,
-          packetsLost: 6,
-          decodedFps: 50,
-          framesDecoded: 90,
-          framesReceived: 90,
-        ),
-      );
+      AdaptiveQualityDecision decision = controller.current;
+      for (var i = 0; i < 6; i++) {
+        decision = controller.observe(
+          const AdaptiveQualitySample(
+            latencyMs: 95,
+            packetsLost: 6,
+            decodedFps: 50,
+            framesDecoded: 90,
+            framesReceived: 90,
+          ),
+        );
+      }
 
-      expect(decision.streamResolution, 'balanced');
-      expect(decision.targetFps, 45);
+      expect(decision.streamResolution, 'high');
+      expect(decision.targetFps, 60);
     });
 
-    test('requires sustained healthy samples before returning to ultra', () {
+    test('requires sustained healthy samples before stepping back up', () {
       final controller = AdaptiveQualityController();
-      controller.observe(
-        const AdaptiveQualitySample(
-          latencyMs: 220,
-          packetsLost: 25,
-          decodedFps: 12,
-          framesDecoded: 10,
-          framesReceived: 80,
-        ),
-      );
+      for (var i = 0; i < 6; i++) {
+        controller.observe(
+          const AdaptiveQualitySample(
+            latencyMs: 220,
+            packetsLost: 25,
+            decodedFps: 12,
+            framesDecoded: 10,
+            framesReceived: 80,
+          ),
+        );
+      }
+      expect(controller.current.streamResolution, 'high');
 
-      for (var i = 0; i < 2; i++) {
+      for (var i = 0; i < 9; i++) {
         final decision = controller.observe(
           const AdaptiveQualitySample(
             latencyMs: 12,
@@ -60,7 +79,7 @@ void main() {
             framesReceived: 180,
           ),
         );
-        expect(decision.streamResolution, 'low');
+        expect(decision.streamResolution, 'high');
       }
 
       final recovered = controller.observe(

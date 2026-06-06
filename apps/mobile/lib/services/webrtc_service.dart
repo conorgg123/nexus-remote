@@ -210,8 +210,8 @@ class SessionConnectOptions {
     this.targetFps = 60,
     this.colorDepth = 'high',
     this.adjustForNetwork = true,
-    this.bandwidthLimitMbps = 20,
-    this.streamResolution = 'balanced',
+    this.bandwidthLimitMbps = 40,
+    this.streamResolution = 'ultra',
   });
 
   factory SessionConnectOptions.fromSettings(AppSettings settings) {

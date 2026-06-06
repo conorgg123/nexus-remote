@@ -18,7 +18,6 @@ import '../services/device_service.dart';
 import '../services/webrtc_service.dart';
 import '../theme/nexus_theme.dart';
 import '../utils/relative_move_accumulator.dart';
-import '../utils/remote_click_planner.dart';
 import '../utils/remote_coordinate_mapper.dart';
 import '../widgets/app_picker_sheet.dart';
 import '../widgets/fallback_frame_view.dart';
@@ -1329,22 +1328,37 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
     String button,
   ) {
     final remote = mapper.mapLocalToRemote(local);
-    final ops = planRemoteClick(
-      remoteAbsolute: remote,
-      button: button,
-    );
-    for (final op in ops) {
-      switch (op.type) {
-        case 'move':
-          final hostPoint = _streamPointToHostPoint(Offset(op.x, op.y));
-          session.sendMouseMove(hostPoint.dx, hostPoint.dy);
-          setState(() => _remoteCursor = Offset(op.x, op.y));
-        case 'down':
-          session.sendMouseClick(op.button, true);
-        case 'up':
-          session.sendMouseClick(op.button, false);
-      }
+    if (remote == null) {
+      session.sendClientRenderState({
+        'event': 'tap_miss',
+        'tap_local':
+            '${local.dx.toStringAsFixed(1)},${local.dy.toStringAsFixed(1)}',
+        'tap_button': button,
+      });
+      return;
     }
+
+    final streamPoint = _clampStreamPoint(remote, session);
+    final hostPoint = _streamPointToHostPoint(streamPoint);
+    session.sendMouseMove(hostPoint.dx, hostPoint.dy);
+    setState(() => _remoteCursor = streamPoint);
+    session.sendClientRenderState({
+      'event': 'tap_click',
+      'tap_local':
+          '${local.dx.toStringAsFixed(1)},${local.dy.toStringAsFixed(1)}',
+      'tap_stream':
+          '${streamPoint.dx.toStringAsFixed(1)},${streamPoint.dy.toStringAsFixed(1)}',
+      'tap_host':
+          '${hostPoint.dx.toStringAsFixed(1)},${hostPoint.dy.toStringAsFixed(1)}',
+      'tap_button': button,
+      'stream_crop': _activeStreamCrop == null
+          ? ''
+          : '${_activeStreamCrop!.left.round()},${_activeStreamCrop!.top.round()},${_activeStreamCrop!.width.round()}x${_activeStreamCrop!.height.round()}',
+    });
+    session.sendMouseClick(button, true);
+    unawaited(Future<void>.delayed(const Duration(milliseconds: 55), () {
+      session.sendMouseClick(button, false);
+    }));
   }
 
   Widget _buildGestureLayer(WebRTCSession session, AppSettings settings) {

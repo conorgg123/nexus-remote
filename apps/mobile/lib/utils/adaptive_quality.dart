@@ -59,6 +59,8 @@ class AdaptiveQualityDecision {
 class AdaptiveQualityController {
   AdaptiveQualityDecision _current;
   int _healthyWindows = 0;
+  int _pressureWindows = 0;
+  int _samplesSinceChange = 0;
 
   AdaptiveQualityController({
     AdaptiveQualityDecision initial = AdaptiveQualityDecision.ultra,
@@ -67,23 +69,25 @@ class AdaptiveQualityController {
   AdaptiveQualityDecision get current => _current;
 
   AdaptiveQualityDecision observe(AdaptiveQualitySample sample) {
+    _samplesSinceChange += 1;
     final pressure = _pressure(sample);
-    if (pressure >= 3) {
+    if (pressure >= 2) {
+      _pressureWindows += 1;
       _healthyWindows = 0;
-      return _current = AdaptiveQualityDecision.low;
-    }
-    if (pressure == 2) {
+      if (_pressureWindows < 3 || _samplesSinceChange < 6) {
+        return _current;
+      }
+      return _set(_stepDown(_current));
+    } else if (pressure == 1) {
+      _pressureWindows = 0;
       _healthyWindows = 0;
-      return _current = AdaptiveQualityDecision.balanced;
-    }
-    if (pressure == 1) {
-      _healthyWindows = 0;
-      return _current = AdaptiveQualityDecision.high;
+      return _current;
     }
 
+    _pressureWindows = 0;
     _healthyWindows += 1;
-    if (_healthyWindows < 3) return _current;
-    return _current = AdaptiveQualityDecision.ultra;
+    if (_healthyWindows < 8 || _samplesSinceChange < 10) return _current;
+    return _set(_stepUp(_current));
   }
 
   int _pressure(AdaptiveQualitySample sample) {
@@ -110,5 +114,39 @@ class AdaptiveQualityController {
       score += 1;
     }
     return score;
+  }
+
+  AdaptiveQualityDecision _set(AdaptiveQualityDecision decision) {
+    if (decision.streamResolution != _current.streamResolution ||
+        decision.targetFps != _current.targetFps ||
+        decision.bandwidthMbps != _current.bandwidthMbps) {
+      _samplesSinceChange = 0;
+      _healthyWindows = 0;
+      _pressureWindows = 0;
+      _current = decision;
+    }
+    return _current;
+  }
+
+  AdaptiveQualityDecision _stepDown(AdaptiveQualityDecision decision) {
+    switch (decision.streamResolution) {
+      case 'ultra':
+        return AdaptiveQualityDecision.high;
+      case 'high':
+        return AdaptiveQualityDecision.balanced;
+      default:
+        return AdaptiveQualityDecision.low;
+    }
+  }
+
+  AdaptiveQualityDecision _stepUp(AdaptiveQualityDecision decision) {
+    switch (decision.streamResolution) {
+      case 'low':
+        return AdaptiveQualityDecision.balanced;
+      case 'balanced':
+        return AdaptiveQualityDecision.high;
+      default:
+        return AdaptiveQualityDecision.ultra;
+    }
   }
 }
