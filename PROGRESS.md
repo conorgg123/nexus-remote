@@ -2,7 +2,7 @@
 
 ## Current Phase: TestFlight Internal Beta + Public Nexus Endpoint Bring-Up
 
-**Last Updated:** 2026-06-06 @ 09:03 AM CDT
+**Last Updated:** 2026-06-06 @ 09:47 AM CDT
 
 ---
 
@@ -23,9 +23,9 @@
 | CI: Rust + Flutter + Go | Done | PR #2 run `26949367865` green: Rust Checks, Rust Build, Go Checks, Flutter Checks, Android/iOS builds |
 | E2E smoke script | Done | `scripts/e2e-local.ps1` |
 | Host web dashboard (localhost:9080) | Done | All sidebar pages + settings API |
-| Full LAN/session on real device | Blocked on physical proof | Real iPhone/TestFlight build 18 is the current acceptance build. Build 18 stabilizes adaptive quality so it no longer rapidly reconfigures the encoder, starts direct sessions at Ultra/40 Mbps defaults, sends a longer real click press/release, and reports `tap_local`/`tap_stream`/`tap_host` telemetry so missed taps can be diagnosed live. **Only remaining hard gate:** physical iPhone/TestFlight build 18 proves exact tap-to-click, native keyboard typing, selected-app crop/focus, and working controls. |
-| TestFlight upload | Done | `Nexus Remote Beta` (`com.conorg.nexusrustdesk.beta`) build `1.0.0 (18)`, delivery id `4e5cb94a-16ea-4933-91e0-961942c42991`, App Store Connect `processingState=VALID`, internal group `First Test Group` has `hasAccessToAllBuilds=true`. Build 18 defaults to `10.95.160.3:18080/18081`. |
-| Computer packages | In progress | macOS host app was rebuilt and restarted from `dist/Nexus Host.app`; dashboard status reports `capture_ready=true`, `input_ready=true`, `signaling_connected=true`, and `relay_active=true` with fresh pairing code `7IMZOH`. The host includes H.264 + fallback-frame support, host-side crop streaming, launchd-safe env/logging, dashboard `/api/latest-frame.jpg`, macOS window list/focus/system-command support, and relative mouse input support. macOS host zip exists at `dist/NexusHost-macOS.zip`; Windows setup is script/doc based via `scripts/start-windows-for-ios.ps1` and `docs/WINDOWS-TESTFLIGHT-SETUP.md`. |
+| Full LAN/session on real device | Blocked on physical proof | Real iPhone/TestFlight build 19 is the current acceptance build. Build 19 fixes the true low-FPS root cause by having the Mac host keep feeding the encoder from the last captured frame when macOS capture reports no new pixels, forces mobile sessions away from persisted Low/adaptive settings, makes app focus use Fill mode, shows the phone cursor overlay immediately on touch-down, and makes tap detection more forgiving. **Only remaining hard gate:** physical iPhone/TestFlight build 19 proves smooth stream stats, exact tap-to-click, visible cursor overlay, native keyboard typing, selected-app fill/crop/focus, and working controls. |
+| TestFlight upload | Done | `Nexus Remote Beta` (`com.conorg.nexusrustdesk.beta`) build `1.0.0 (19)`, delivery id `1a64b865-b33c-4963-b001-130dcc0c2b21`, App Store Connect `processingState=VALID`, internal group `First Test Group` has `hasAccessToAllBuilds=true`. Build 19 defaults to `10.95.160.3:18080/18081`. |
+| Computer packages | In progress | macOS host app was rebuilt and restarted from `dist/Nexus Host.app`; dashboard status reports `capture_ready=true`, `input_ready=true`, `signaling_connected=true`, and `relay_active=true` with fresh pairing code `UGAWGZ`. The host includes H.264 + fallback-frame support, last-frame repeat streaming for static macOS screens, host-side crop streaming with session-config logging, launchd-safe env/logging, dashboard `/api/latest-frame.jpg`, macOS window list/focus/system-command support, and relative mouse input support. macOS host zip exists at `dist/NexusHost-macOS.zip`; Windows setup is script/doc based via `scripts/start-windows-for-ios.ps1` and `docs/WINDOWS-TESTFLIGHT-SETUP.md`. |
 
 ---
 

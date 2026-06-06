@@ -218,11 +218,15 @@ class SessionConnectOptions {
     return SessionConnectOptions(
       preferredTransport: settings.preferredTransport,
       useNearestRelay: settings.useNearestRelay,
-      targetFps: settings.targetFps,
+      targetFps: settings.targetFps < 60 ? 60 : settings.targetFps,
       colorDepth: settings.colorDepth,
-      adjustForNetwork: settings.adjustForNetwork,
-      bandwidthLimitMbps: settings.bandwidthLimitMbps,
-      streamResolution: settings.streamResolution,
+      adjustForNetwork: false,
+      bandwidthLimitMbps:
+          settings.bandwidthLimitMbps < 40 ? 40 : settings.bandwidthLimitMbps,
+      streamResolution: settings.streamResolution == 'low' ||
+              settings.streamResolution == 'balanced'
+          ? 'ultra'
+          : settings.streamResolution,
     );
   }
 

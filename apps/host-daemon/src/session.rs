@@ -1013,6 +1013,13 @@ fn media_transport_closed(pc: &RTCPeerConnection) -> bool {
     )
 }
 
+struct CapturedFrameCache {
+    bgra: Vec<u8>,
+    width: u32,
+    height: u32,
+    stride: u32,
+}
+
 fn stream_video_loop(
     capture_config: CaptureConfig,
     session_control: Arc<StdMutex<SessionControl>>,
@@ -1057,6 +1064,7 @@ fn stream_video_loop(
     let mut debug_h264_dump =
         std::env::var_os("NEXUS_DEBUG_H264_DUMP").and_then(|path| std::fs::File::create(path).ok());
     let mut debug_h264_dump_bytes: u64 = 0;
+    let mut last_captured_frame: Option<CapturedFrameCache> = None;
     const MAX_CONSECUTIVE_CAPTURE_ERRORS: u32 = 30;
 
     loop {
@@ -1119,210 +1127,18 @@ fn stream_video_loop(
             }
         }
 
-        let frame_result = capturer.capture_frame();
-        match frame_result {
+        let should_process_frame = match capturer.capture_frame() {
             Ok(Some(frame)) => {
                 consecutive_capture_errors = 0;
-
-                let full_bgra =
-                    contiguous_bgra(&frame.data, frame.width, frame.height, frame.stride);
-                let (bgra, source_width, source_height, active_crop) = match crop_region {
-                    Some(region) => {
-                        match crop_bgra(&full_bgra, frame.width, frame.height, region) {
-                            Ok(cropped) => (cropped, region.width, region.height, Some(region)),
-                            Err(e) => {
-                                warn!("stream crop ignored: {e:#}");
-                                (full_bgra, frame.width, frame.height, None)
-                            }
-                        }
-                    }
-                    None => (full_bgra, frame.width, frame.height, None),
-                };
-
-                let shape = (source_width, source_height, fps, bitrate_kbps, max_width);
-                if encoder_shape != Some(shape) {
-                    encoder = Some(VideoEncoder::start(
-                        video_codec,
-                        source_width,
-                        source_height,
-                        fps,
-                        bitrate_kbps,
-                        max_width,
-                    )?);
-                    encoder_shape = Some(shape);
-                    info!(
-                        "video encoder configured: {} {}x{} -> max {} wide @ {} fps, {} kbps",
-                        video_codec.label(),
-                        source_width,
-                        source_height,
-                        max_width,
-                        fps,
-                        bitrate_kbps
-                    );
-                    push_debug_to_input(
-                        &runtime,
-                        &input,
-                        &format!(
-                            "video encoder configured: {} {}x{} -> max {} wide @ {} fps, {} kbps",
-                            video_codec.label(),
-                            source_width,
-                            source_height,
-                            max_width,
-                            fps,
-                            bitrate_kbps
-                        ),
-                    );
-                }
-
-                let source_mean = mean_bgra_brightness(&bgra);
-                if !logged_first_source_frame {
-                    logged_first_source_frame = true;
-                    let message = format!(
-                        "source frame: {}x{} stride={} bytes={} mean={source_mean}",
-                        source_width,
-                        source_height,
-                        frame.stride,
-                        bgra.len(),
-                    );
-                    info!("{message}");
-                    push_debug_to_input(&runtime, &input, &message);
-                }
-                if last_fallback_frame_at.elapsed() >= fallback_settings.interval() {
-                    let fallback_max_width = fallback_settings.max_width.max(max_width).min(1920);
-                    match encode_fallback_jpeg(
-                        &bgra,
-                        source_width,
-                        source_height,
-                        fallback_max_width,
-                        fallback_settings.quality,
-                    ) {
-                        Ok((jpeg, fallback_width, fallback_height)) => {
-                            fallback_frame_sequence += 1;
-                            last_fallback_frame_at = std::time::Instant::now();
-                            let fallback_bytes = jpeg.len();
-                            last_fallback_frame_shape =
-                                (fallback_width, fallback_height, fallback_bytes);
-                            if let Some(dash) = &dashboard {
-                                let dash = dash.clone();
-                                let jpeg_for_dashboard = jpeg.clone();
-                                let seq = fallback_frame_sequence;
-                                runtime.spawn(async move {
-                                    dash.write().await.set_latest_frame(
-                                        seq,
-                                        fallback_width,
-                                        fallback_height,
-                                        jpeg_for_dashboard,
-                                    );
-                                });
-                            }
-                            if !logged_first_fallback_frame {
-                                logged_first_fallback_frame = true;
-                                let message = format!(
-                                    "fallback frame stream: jpeg {}x{} @ {} fps, q={}, first={}B",
-                                    fallback_width,
-                                    fallback_height,
-                                    fallback_settings.fps,
-                                    fallback_settings.quality,
-                                    fallback_bytes
-                                );
-                                info!("{message}");
-                                push_debug_to_input(&runtime, &input, &message);
-                            }
-                            push_host_frame_to_input(
-                                &runtime,
-                                &input,
-                                fallback_frame_sequence,
-                                fallback_width,
-                                fallback_height,
-                                active_crop,
-                                jpeg,
-                            );
-                        }
-                        Err(e) => {
-                            warn!("fallback JPEG encode failed: {e:#}");
-                        }
-                    }
-                }
-                if let Some(enc) = encoder.as_mut() {
-                    enc.submit_bgra(&bgra)?;
-                    while let Some(au) = enc.next_sample() {
-                        let len = au.len();
-                        write_debug_h264_dump(
-                            &mut debug_h264_dump,
-                            &mut debug_h264_dump_bytes,
-                            &au,
-                        );
-                        let sample = Sample {
-                            data: Bytes::from(au),
-                            duration: std::time::Duration::from_secs_f64(1.0 / fps as f64),
-                            ..Default::default()
-                        };
-                        runtime.block_on(async {
-                            video_track
-                                .write_sample(&sample)
-                                .await
-                                .map_err(anyhow::Error::from)
-                        })?;
-                        record_video_sample_written(
-                            &runtime,
-                            &input,
-                            &pc,
-                            &mut video_sample_stats,
-                            len,
-                        );
-                    }
-                }
-                if last_pipeline_state_at.elapsed() >= std::time::Duration::from_secs(1) {
-                    push_pipeline_state_to_input(
-                        &runtime,
-                        &input,
-                        &pc,
-                        video_codec,
-                        source_width,
-                        source_height,
-                        bgra.len(),
-                        source_mean,
-                        active_crop,
-                        fallback_frame_sequence,
-                        last_fallback_frame_shape.0,
-                        last_fallback_frame_shape.1,
-                        last_fallback_frame_shape.2,
-                        fallback_settings,
-                        &video_sample_stats,
-                    );
-                    last_pipeline_state_at = std::time::Instant::now();
-                }
+                last_captured_frame = Some(CapturedFrameCache {
+                    bgra: contiguous_bgra(&frame.data, frame.width, frame.height, frame.stride),
+                    width: frame.width,
+                    height: frame.height,
+                    stride: frame.stride,
+                });
+                true
             }
-            Ok(None) => {
-                if let Some(enc) = encoder.as_mut() {
-                    while let Some(au) = enc.next_sample() {
-                        let len = au.len();
-                        write_debug_h264_dump(
-                            &mut debug_h264_dump,
-                            &mut debug_h264_dump_bytes,
-                            &au,
-                        );
-                        let sample = Sample {
-                            data: Bytes::from(au),
-                            duration: std::time::Duration::from_secs_f64(1.0 / fps as f64),
-                            ..Default::default()
-                        };
-                        runtime.block_on(async {
-                            video_track
-                                .write_sample(&sample)
-                                .await
-                                .map_err(anyhow::Error::from)
-                        })?;
-                        record_video_sample_written(
-                            &runtime,
-                            &input,
-                            &pc,
-                            &mut video_sample_stats,
-                            len,
-                        );
-                    }
-                }
-            }
+            Ok(None) => last_captured_frame.is_some(),
             Err(e) => {
                 let err_msg = format!("{e:#}");
                 if err_msg.contains("Capturer not initialized") {
@@ -1348,6 +1164,187 @@ fn stream_video_loop(
                         consecutive_capture_errors
                     );
                 }
+                false
+            }
+        };
+
+        if should_process_frame {
+            let Some(cached) = last_captured_frame.as_ref() else {
+                std::thread::sleep(frame_delay);
+                continue;
+            };
+
+            let mut source_width = cached.width;
+            let mut source_height = cached.height;
+            let mut active_crop = None;
+            let stream_bgra: std::borrow::Cow<'_, [u8]> = match crop_region {
+                Some(region) => {
+                    match crop_bgra(&cached.bgra, cached.width, cached.height, region) {
+                        Ok(cropped) => {
+                            source_width = region.width;
+                            source_height = region.height;
+                            active_crop = Some(region);
+                            std::borrow::Cow::Owned(cropped)
+                        }
+                        Err(e) => {
+                            warn!("stream crop ignored: {e:#}");
+                            std::borrow::Cow::Borrowed(&cached.bgra)
+                        }
+                    }
+                }
+                None => std::borrow::Cow::Borrowed(&cached.bgra),
+            };
+
+            let shape = (source_width, source_height, fps, bitrate_kbps, max_width);
+            if encoder_shape != Some(shape) {
+                encoder = Some(VideoEncoder::start(
+                    video_codec,
+                    source_width,
+                    source_height,
+                    fps,
+                    bitrate_kbps,
+                    max_width,
+                )?);
+                encoder_shape = Some(shape);
+                info!(
+                    "video encoder configured: {} {}x{} -> max {} wide @ {} fps, {} kbps",
+                    video_codec.label(),
+                    source_width,
+                    source_height,
+                    max_width,
+                    fps,
+                    bitrate_kbps
+                );
+                push_debug_to_input(
+                    &runtime,
+                    &input,
+                    &format!(
+                        "video encoder configured: {} {}x{} -> max {} wide @ {} fps, {} kbps",
+                        video_codec.label(),
+                        source_width,
+                        source_height,
+                        max_width,
+                        fps,
+                        bitrate_kbps
+                    ),
+                );
+            }
+
+            let source_mean = mean_bgra_brightness(&stream_bgra);
+            if !logged_first_source_frame {
+                logged_first_source_frame = true;
+                let message = format!(
+                    "source frame: {}x{} stride={} bytes={} mean={source_mean}",
+                    source_width,
+                    source_height,
+                    cached.stride,
+                    stream_bgra.len(),
+                );
+                info!("{message}");
+                push_debug_to_input(&runtime, &input, &message);
+            }
+            if last_fallback_frame_at.elapsed() >= fallback_settings.interval() {
+                let fallback_max_width = fallback_settings.max_width.max(max_width).min(1920);
+                match encode_fallback_jpeg(
+                    &stream_bgra,
+                    source_width,
+                    source_height,
+                    fallback_max_width,
+                    fallback_settings.quality,
+                ) {
+                    Ok((jpeg, fallback_width, fallback_height)) => {
+                        fallback_frame_sequence += 1;
+                        last_fallback_frame_at = std::time::Instant::now();
+                        let fallback_bytes = jpeg.len();
+                        last_fallback_frame_shape =
+                            (fallback_width, fallback_height, fallback_bytes);
+                        if let Some(dash) = &dashboard {
+                            let dash = dash.clone();
+                            let jpeg_for_dashboard = jpeg.clone();
+                            let seq = fallback_frame_sequence;
+                            runtime.spawn(async move {
+                                dash.write().await.set_latest_frame(
+                                    seq,
+                                    fallback_width,
+                                    fallback_height,
+                                    jpeg_for_dashboard,
+                                );
+                            });
+                        }
+                        if !logged_first_fallback_frame {
+                            logged_first_fallback_frame = true;
+                            let message = format!(
+                                "fallback frame stream: jpeg {}x{} @ {} fps, q={}, first={}B",
+                                fallback_width,
+                                fallback_height,
+                                fallback_settings.fps,
+                                fallback_settings.quality,
+                                fallback_bytes
+                            );
+                            info!("{message}");
+                            push_debug_to_input(&runtime, &input, &message);
+                        }
+                        push_host_frame_to_input(
+                            &runtime,
+                            &input,
+                            fallback_frame_sequence,
+                            fallback_width,
+                            fallback_height,
+                            active_crop,
+                            jpeg,
+                        );
+                    }
+                    Err(e) => {
+                        warn!("fallback JPEG encode failed: {e:#}");
+                    }
+                }
+            }
+
+            if let Some(enc) = encoder.as_mut() {
+                enc.submit_bgra(&stream_bgra)?;
+                while let Some(au) = enc.next_sample() {
+                    let len = au.len();
+                    write_debug_h264_dump(&mut debug_h264_dump, &mut debug_h264_dump_bytes, &au);
+                    let sample = Sample {
+                        data: Bytes::from(au),
+                        duration: std::time::Duration::from_secs_f64(1.0 / fps as f64),
+                        ..Default::default()
+                    };
+                    runtime.block_on(async {
+                        video_track
+                            .write_sample(&sample)
+                            .await
+                            .map_err(anyhow::Error::from)
+                    })?;
+                    record_video_sample_written(
+                        &runtime,
+                        &input,
+                        &pc,
+                        &mut video_sample_stats,
+                        len,
+                    );
+                }
+            }
+
+            if last_pipeline_state_at.elapsed() >= std::time::Duration::from_secs(1) {
+                push_pipeline_state_to_input(
+                    &runtime,
+                    &input,
+                    &pc,
+                    video_codec,
+                    source_width,
+                    source_height,
+                    stream_bgra.len(),
+                    source_mean,
+                    active_crop,
+                    fallback_frame_sequence,
+                    last_fallback_frame_shape.0,
+                    last_fallback_frame_shape.1,
+                    last_fallback_frame_shape.2,
+                    fallback_settings,
+                    &video_sample_stats,
+                );
+                last_pipeline_state_at = std::time::Instant::now();
             }
         }
 

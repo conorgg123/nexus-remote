@@ -342,6 +342,15 @@ impl InputHandler {
                 if let Some(control) = &self.session_control {
                     let mut guard = control.lock().unwrap();
                     guard.apply_session_config(&value)?;
+                    let settings = guard.stream_settings();
+                    debug!(
+                        "Session config applied: fps={} max_width={} bitrate={} monitor={} crop={:?}",
+                        settings.target_fps,
+                        settings.max_width,
+                        settings.bitrate_kbps,
+                        settings.selected_monitor,
+                        settings.crop_region
+                    );
                 }
                 Ok(None)
             }

@@ -182,9 +182,13 @@ class SettingsNotifier extends StateNotifier<AppSettings> {
             auditLogging: parts.length > 16 ? parts[16] == '1' : false,
             streamResolution: parts.length > 17 ? parts[17] : 'ultra',
           );
-          if (state.streamResolution == 'balanced') {
+          if (state.streamResolution == 'low' ||
+              state.streamResolution == 'balanced' ||
+              state.adjustForNetwork ||
+              state.bandwidthLimitMbps < 40) {
             state = state.copyWith(
               streamResolution: 'ultra',
+              adjustForNetwork: false,
               bandwidthLimitMbps:
                   state.bandwidthLimitMbps < 40 ? 40 : state.bandwidthLimitMbps,
             );

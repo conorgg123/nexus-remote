@@ -351,7 +351,10 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
     }
 
     session.setStreamCrop(target);
-    unawaited(ref.read(settingsProvider.notifier).setScalingMode('fit'));
+    // Fill the phone with the cropped app (cover), trimming overflow edges,
+    // rather than letterboxing it. mapLocalToRemote/mapRemoteToLocal both
+    // handle 'fill', so taps and the cursor overlay stay aligned.
+    unawaited(ref.read(settingsProvider.notifier).setScalingMode('fill'));
     setState(() {
       _activeStreamCrop = target;
       _focusedWindowTitle = window.title;
@@ -1374,6 +1377,10 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
           onPointerDown: (event) {
             _pointers[event.pointer] = event.localPosition;
             _lastKnownPosition = event.localPosition;
+            final remote = mapper.mapLocalToRemote(event.localPosition);
+            if (remote != null) {
+              setState(() => _remoteCursor = _clampStreamPoint(remote, session));
+            }
             if (_pointers.length == 1) {
               _tapDownPosition = event.localPosition;
               _touchMoved = false;
@@ -1401,7 +1408,7 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
             final start = _tapDownPosition;
             if (start == null) return;
             final delta = event.localPosition - start;
-            if (delta.distance > 8) _touchMoved = true;
+            if (delta.distance > 22) _touchMoved = true;
             if (!_touchMoved) return;
 
             if (settings.trackpadMode) {

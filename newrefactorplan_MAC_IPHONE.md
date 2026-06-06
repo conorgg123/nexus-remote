@@ -146,18 +146,19 @@ steps remain inline as **[Physical iPhone]** notes.
 > The release video proof is now a **physical iPhone running the TestFlight build**
 > (or the free-provisioned equivalent) showing the live desktop.
 
-> **2026-06-06 status update:** TestFlight build `1.0.0 (18)` is the active
+> **2026-06-06 status update:** TestFlight build `1.0.0 (19)` is the active
 > physical-device proof build. It contains the decoded fallback renderer,
 > persistent saved-host reconnect by host ID, Mac-aware toolbar/app commands,
 > higher-resolution fallback frames, macOS app/window list + focus, selected-window
 > crop streaming, physical-iPhone-safe server endpoint defaults, Retina-aware Mac
 > input, native iPhone keyboard typing, adaptive quality, live stream health,
 > commanded cursor feedback, trusted reconnect marking, stabilized quality
-> reconfiguration, longer real click press/release timing, and dashboard
-> `/api/latest-frame.jpg` plus live tap/client render telemetry for host-side
-> proof. Do not mark Gate F complete until the physical iPhone proves exact
-> tap-to-click, native keyboard typing, selected-app crop/focus, and input/app
-> controls working.
+> reconfiguration, last-frame repeat streaming for static macOS screens, longer
+> real click press/release timing, app focus Fill mode, touch-down cursor
+> preview, and dashboard `/api/latest-frame.jpg` plus live tap/client render
+> telemetry for host-side proof. Do not mark Gate F complete until the physical
+> iPhone proves smooth stream stats, exact tap-to-click, native keyboard typing,
+> selected-app crop/focus, and input/app controls working.
 
 ---
 
@@ -1163,6 +1164,26 @@ servers.** Bundle id `com.nexus.remote` is already set. Remote reach is handled 
       until the physical iPhone installs build 18 and proves exact
       tap-to-Mac-pixel clicks, native keyboard typing into a focused remote
       field, selected-app crop/focus, and working controls.
+      Progress note 2026-06-06 @ 9:47 AM CDT: user-provided build 18 screenshots
+      showed the stream connected but reporting `Low · 640x360 · 1fps`, selected
+      Cursor focus still not filling the iPhone viewport, no visible cursor, and
+      no reliable clicking. Live host telemetry showed `frame_rx=0`, native
+      renderer `640x360`, and host H.264 sample counts near 1 fps because macOS
+      capture returns no new frame when the desktop pixels are static. Build
+      `1.0.0 (19)` fixes the root cause by caching the last captured Mac frame
+      and feeding it to the encoder every target frame interval, forcing mobile
+      sessions away from persisted Low/adaptive settings, using Fill mode for
+      selected app/window focus, showing the phone-side cursor overlay on
+      touch-down, increasing tap jitter tolerance, and logging applied host
+      `session_config` crop values. Verification passed: `cargo check`, full
+      `cargo test`, `flutter analyze`, full `flutter test`, host app
+      rebuild/restart, Apple validation, Apple upload, and Apple build-status
+      processing. Delivery id `1a64b865-b33c-4963-b001-130dcc0c2b21` is
+      `VALID`. Fresh Mac host pairing code after restart was `UGAWGZ`. H.6/H.7
+      remain open until the physical iPhone installs build 19 and proves smooth
+      stream stats, exact tap-to-Mac-pixel clicks, visible cursor overlay, native
+      keyboard typing into a focused remote field, selected-app fill/crop/focus,
+      and working controls.
 
 ### ✅ VERIFICATION GATE H (the "both programs, $0" bar)
 
