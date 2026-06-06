@@ -53,6 +53,12 @@ Improve Nexus Remote runtime behavior and daily usability for real iPhone to Mac
 - Tune bitrate after FPS is stable. More Mbps improves clarity only when the host is already producing frames fast enough.
 - Keep live diagnostics visible until physical iPhone proof shows stable decoded FPS, exact tap-to-click, keyboard typing, and selected-app focus/crop.
 
+## Codec Bench - 2026-06-06
+
+- Local Mac encoder-only benchmark at `1280x720@60` shows H.264 VideoToolbox is not the bottleneck: 300 frames encoded in 1.09s, about 274fps.
+- Same benchmark with VP8/libvpx encoded 300 frames in 5.48s, about 55fps, so VP8 is worse than H.264 for this Mac host.
+- Current host runtime is back on H.264 with fallback JPEG disabled. If TestFlight build 21 still reports 13-14fps, next live suspect is WebRTC sample write pacing, iPhone decode/render stats, or remote offer/ICE path, not raw encoder capacity.
+
 ## Verification - 2026-06-06
 
 - `flutter test`
