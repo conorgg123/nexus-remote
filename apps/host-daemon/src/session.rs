@@ -8,7 +8,7 @@ use image::codecs::jpeg::JpegEncoder;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use tokio::sync::{Mutex, RwLock};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
@@ -1088,11 +1088,218 @@ fn media_transport_closed(pc: &RTCPeerConnection) -> bool {
     )
 }
 
+#[derive(Clone)]
 struct CapturedFrameCache {
     bgra: Vec<u8>,
     width: u32,
     height: u32,
     stride: u32,
+}
+
+struct CaptureWorker {
+    selected_monitor: usize,
+    latest: Arc<StdMutex<Option<CapturedFrameCache>>>,
+    generation: Arc<AtomicU64>,
+    last_error: Arc<StdMutex<Option<String>>>,
+    cancel: Arc<AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl CaptureWorker {
+    fn start(capture_config: CaptureConfig, selected_monitor: usize) -> Result<Self> {
+        let latest: Arc<StdMutex<Option<CapturedFrameCache>>> = Arc::new(StdMutex::new(None));
+        let generation = Arc::new(AtomicU64::new(0));
+        let last_error = Arc::new(StdMutex::new(None));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (init_tx, init_rx) = std::sync::mpsc::channel::<std::result::Result<(), String>>();
+
+        let latest_for_thread = latest.clone();
+        let generation_for_thread = generation.clone();
+        let last_error_for_thread = last_error.clone();
+        let cancel_for_thread = cancel.clone();
+
+        let handle = std::thread::spawn(move || {
+            let mut capturer = match ScreenCapturer::new(capture_config).and_then(|mut capturer| {
+                if capturer.selected_monitor_index() != selected_monitor {
+                    capturer.select_monitor(selected_monitor)?;
+                } else {
+                    capturer.initialize()?;
+                }
+                Ok(capturer)
+            }) {
+                Ok(capturer) => {
+                    let _ = init_tx.send(Ok(()));
+                    capturer
+                }
+                Err(e) => {
+                    let _ = init_tx.send(Err(format!("{e:#}")));
+                    return;
+                }
+            };
+
+            let mut consecutive_errors = 0u32;
+            while !cancel_for_thread.load(Ordering::SeqCst) {
+                match capturer.capture_frame() {
+                    Ok(Some(frame)) => {
+                        consecutive_errors = 0;
+                        *latest_for_thread.lock().unwrap() = Some(CapturedFrameCache {
+                            bgra: contiguous_bgra(
+                                &frame.data,
+                                frame.width,
+                                frame.height,
+                                frame.stride,
+                            ),
+                            width: frame.width,
+                            height: frame.height,
+                            stride: frame.stride,
+                        });
+                        generation_for_thread.fetch_add(1, Ordering::SeqCst);
+                    }
+                    Ok(None) => {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    Err(e) => {
+                        consecutive_errors += 1;
+                        *last_error_for_thread.lock().unwrap() = Some(format!("{e:#}"));
+                        if consecutive_errors.is_multiple_of(10) {
+                            warn!(
+                                "capture worker saw {} consecutive errors: {e:#}",
+                                consecutive_errors
+                            );
+                        }
+                        if consecutive_errors >= 30 {
+                            if let Err(init_err) = capturer.initialize() {
+                                warn!("capture worker reinitialize failed: {init_err:#}");
+                                std::thread::sleep(std::time::Duration::from_millis(100));
+                            } else {
+                                consecutive_errors = 0;
+                            }
+                        } else {
+                            std::thread::sleep(std::time::Duration::from_millis(10));
+                        }
+                    }
+                }
+            }
+        });
+
+        match init_rx
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .context("capture worker did not initialize")?
+        {
+            Ok(()) => Ok(Self {
+                selected_monitor,
+                latest,
+                generation,
+                last_error,
+                cancel,
+                handle: Some(handle),
+            }),
+            Err(message) => {
+                let _ = handle.join();
+                anyhow::bail!(message)
+            }
+        }
+    }
+
+    fn selected_monitor(&self) -> usize {
+        self.selected_monitor
+    }
+
+    fn latest_frame(&self) -> Option<(CapturedFrameCache, u64)> {
+        self.latest
+            .lock()
+            .unwrap()
+            .clone()
+            .map(|frame| (frame, self.generation.load(Ordering::SeqCst)))
+    }
+
+    fn take_error(&self) -> Option<String> {
+        self.last_error.lock().unwrap().take()
+    }
+
+    fn stop(&mut self) {
+        self.cancel.store(true, Ordering::SeqCst);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for CaptureWorker {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+struct PreparedFrameCache {
+    generation: u64,
+    crop_region: Option<StreamRegion>,
+    max_width: u32,
+    source_width: u32,
+    source_height: u32,
+    source_stride: u32,
+    stream_bgra: Vec<u8>,
+    source_mean: u8,
+    active_crop: Option<StreamRegion>,
+    encoder_width: u32,
+    encoder_height: u32,
+    encoder_bgra: Vec<u8>,
+}
+
+fn prepare_stream_frame(
+    cached: &CapturedFrameCache,
+    generation: u64,
+    crop_region: Option<StreamRegion>,
+    max_width: u32,
+) -> Result<PreparedFrameCache> {
+    let mut source_width = cached.width;
+    let mut source_height = cached.height;
+    let mut active_crop = None;
+    let stream_bgra = match crop_region {
+        Some(region) => match crop_bgra(&cached.bgra, cached.width, cached.height, region) {
+            Ok(cropped) => {
+                source_width = region.width;
+                source_height = region.height;
+                active_crop = Some(region);
+                cropped
+            }
+            Err(e) => {
+                warn!("stream crop ignored: {e:#}");
+                cached.bgra.clone()
+            }
+        },
+        None => cached.bgra.clone(),
+    };
+
+    let (encoder_width, encoder_height) =
+        encoder_input_dimensions(source_width, source_height, max_width);
+    let encoder_bgra = if encoder_width == source_width && encoder_height == source_height {
+        stream_bgra.clone()
+    } else {
+        downscale_bgra_to_bgra(
+            &stream_bgra,
+            source_width,
+            source_height,
+            encoder_width,
+            encoder_height,
+        )?
+    };
+    let source_mean = mean_bgra_brightness(&stream_bgra);
+
+    Ok(PreparedFrameCache {
+        generation,
+        crop_region,
+        max_width,
+        source_width,
+        source_height,
+        source_stride: cached.stride,
+        stream_bgra,
+        source_mean,
+        active_crop,
+        encoder_width,
+        encoder_height,
+        encoder_bgra,
+    })
 }
 
 fn stream_video_loop(
@@ -1110,12 +1317,9 @@ fn stream_video_loop(
         return Ok(());
     }
 
-    let mut capturer = ScreenCapturer::new(capture_config)?;
     let initial_settings = session_control.lock().unwrap().stream_settings();
-    if capturer.selected_monitor_index() != initial_settings.selected_monitor {
-        capturer.select_monitor(initial_settings.selected_monitor)?;
-    }
-    capturer.initialize()?;
+    let mut capture_worker =
+        CaptureWorker::start(capture_config.clone(), initial_settings.selected_monitor)?;
 
     let mut video_sample_stats = VideoSampleStats::new();
     let mut consecutive_capture_errors: u32 = 0;
@@ -1139,7 +1343,8 @@ fn stream_video_loop(
     let mut debug_h264_dump =
         std::env::var_os("NEXUS_DEBUG_H264_DUMP").and_then(|path| std::fs::File::create(path).ok());
     let mut debug_h264_dump_bytes: u64 = 0;
-    let mut last_captured_frame: Option<CapturedFrameCache> = None;
+    let mut prepared_frame: Option<PreparedFrameCache> = None;
+    let mut last_encoded_au: Option<Vec<u8>> = None;
     const MAX_CONSECUTIVE_CAPTURE_ERRORS: u32 = 30;
 
     loop {
@@ -1188,109 +1393,90 @@ fn stream_video_loop(
         };
         let frame_delay = std::time::Duration::from_millis(1000 / fps as u64);
 
-        if capturer.selected_monitor_index() != selected_monitor {
-            capturer.select_monitor(selected_monitor)?;
+        if capture_worker.selected_monitor() != selected_monitor {
+            capture_worker.stop();
+            capture_worker = CaptureWorker::start(capture_config.clone(), selected_monitor)?;
+            prepared_frame = None;
             encoder = None;
             encoder_shape = None;
         }
 
-        if !capturer.is_capturer_initialized() {
-            if let Err(e) = capturer.initialize() {
-                warn!("Capturer reinitialize before capture failed: {e:#}");
-            } else {
-                consecutive_capture_errors = 0;
+        if let Some(err_msg) = capture_worker.take_error() {
+            consecutive_capture_errors += 1;
+            if consecutive_capture_errors == 1 || consecutive_capture_errors.is_multiple_of(10) {
+                warn!(
+                    "Capture frame failed ({} consecutive): {err_msg}",
+                    consecutive_capture_errors
+                );
+            }
+            if consecutive_capture_errors >= MAX_CONSECUTIVE_CAPTURE_ERRORS {
+                anyhow::bail!(
+                    "Capture failed {} times in a row — reinitializing capturer",
+                    consecutive_capture_errors
+                );
             }
         }
 
-        let should_process_frame = match capturer.capture_frame() {
-            Ok(Some(frame)) => {
-                consecutive_capture_errors = 0;
-                last_captured_frame = Some(CapturedFrameCache {
-                    bgra: contiguous_bgra(&frame.data, frame.width, frame.height, frame.stride),
-                    width: frame.width,
-                    height: frame.height,
-                    stride: frame.stride,
-                });
-                true
+        if let Some((captured, generation)) = capture_worker.latest_frame() {
+            consecutive_capture_errors = 0;
+            let needs_prepare = prepared_frame.as_ref().is_none_or(|prepared| {
+                prepared.generation != generation
+                    || prepared.crop_region != crop_region
+                    || prepared.max_width != max_width
+            });
+            if needs_prepare {
+                prepared_frame = Some(prepare_stream_frame(
+                    &captured,
+                    generation,
+                    crop_region,
+                    max_width,
+                )?);
             }
-            Ok(None) => last_captured_frame.is_some(),
-            Err(e) => {
-                let err_msg = format!("{e:#}");
-                if err_msg.contains("Capturer not initialized") {
-                    if let Err(init_err) = capturer.initialize() {
-                        warn!("Capturer reinitialize after monitor switch failed: {init_err:#}");
-                    } else {
-                        consecutive_capture_errors = 0;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                    continue;
-                }
-                consecutive_capture_errors += 1;
-                if consecutive_capture_errors == 1 || consecutive_capture_errors.is_multiple_of(10)
-                {
-                    warn!(
-                        "Capture frame failed ({} consecutive): {e}",
-                        consecutive_capture_errors
-                    );
-                }
-                if consecutive_capture_errors >= MAX_CONSECUTIVE_CAPTURE_ERRORS {
-                    anyhow::bail!(
-                        "Capture failed {} times in a row — reinitializing capturer",
-                        consecutive_capture_errors
-                    );
-                }
-                false
+        } else if prepared_frame.is_none() {
+            consecutive_capture_errors += 1;
+            if consecutive_capture_errors == 1 || consecutive_capture_errors.is_multiple_of(10) {
+                warn!(
+                    "Capture worker has no frame yet ({} checks)",
+                    consecutive_capture_errors
+                );
             }
-        };
+            if consecutive_capture_errors >= MAX_CONSECUTIVE_CAPTURE_ERRORS {
+                anyhow::bail!("Capture worker did not produce an initial frame");
+            }
+        }
 
-        if should_process_frame {
-            let Some(cached) = last_captured_frame.as_ref() else {
-                std::thread::sleep(frame_delay);
-                continue;
-            };
+        if let Some(prepared) = prepared_frame.as_ref() {
+            if !logged_first_source_frame {
+                logged_first_source_frame = true;
+                let message = format!(
+                    "source frame: {}x{} stride={} bytes={} mean={}",
+                    prepared.source_width,
+                    prepared.source_height,
+                    prepared.source_stride,
+                    prepared.stream_bgra.len(),
+                    prepared.source_mean,
+                );
+                info!("{message}");
+                push_debug_to_input(&runtime, &input, &message);
+            }
+        } else {
+            std::thread::sleep(frame_delay);
+            continue;
+        }
 
-            let mut source_width = cached.width;
-            let mut source_height = cached.height;
-            let mut active_crop = None;
-            let stream_bgra: std::borrow::Cow<'_, [u8]> = match crop_region {
-                Some(region) => {
-                    match crop_bgra(&cached.bgra, cached.width, cached.height, region) {
-                        Ok(cropped) => {
-                            source_width = region.width;
-                            source_height = region.height;
-                            active_crop = Some(region);
-                            std::borrow::Cow::Owned(cropped)
-                        }
-                        Err(e) => {
-                            warn!("stream crop ignored: {e:#}");
-                            std::borrow::Cow::Borrowed(&cached.bgra)
-                        }
-                    }
-                }
-                None => std::borrow::Cow::Borrowed(&cached.bgra),
-            };
-
-            let (encoder_width, encoder_height) =
-                encoder_input_dimensions(source_width, source_height, max_width);
-            let encoder_bgra: std::borrow::Cow<'_, [u8]> =
-                if encoder_width == source_width && encoder_height == source_height {
-                    std::borrow::Cow::Borrowed(&stream_bgra)
-                } else {
-                    std::borrow::Cow::Owned(downscale_bgra_to_bgra(
-                        &stream_bgra,
-                        source_width,
-                        source_height,
-                        encoder_width,
-                        encoder_height,
-                    )?)
-                };
-
-            let shape = (encoder_width, encoder_height, fps, bitrate_kbps, max_width);
+        if let Some(prepared) = prepared_frame.as_ref() {
+            let shape = (
+                prepared.encoder_width,
+                prepared.encoder_height,
+                fps,
+                bitrate_kbps,
+                max_width,
+            );
             if encoder_shape != Some(shape) {
                 encoder = Some(VideoEncoder::start(
                     video_codec,
-                    encoder_width,
-                    encoder_height,
+                    prepared.encoder_width,
+                    prepared.encoder_height,
                     fps,
                     bitrate_kbps,
                     max_width,
@@ -1299,10 +1485,10 @@ fn stream_video_loop(
                 info!(
                     "video encoder configured: {} source {}x{} -> input {}x{} @ {} fps, {} kbps",
                     video_codec.label(),
-                    source_width,
-                    source_height,
-                    encoder_width,
-                    encoder_height,
+                    prepared.source_width,
+                    prepared.source_height,
+                    prepared.encoder_width,
+                    prepared.encoder_height,
                     fps,
                     bitrate_kbps
                 );
@@ -1312,35 +1498,22 @@ fn stream_video_loop(
                     &format!(
                         "video encoder configured: {} source {}x{} -> input {}x{} @ {} fps, {} kbps",
                         video_codec.label(),
-                        source_width,
-                        source_height,
-                        encoder_width,
-                        encoder_height,
+                        prepared.source_width,
+                        prepared.source_height,
+                        prepared.encoder_width,
+                        prepared.encoder_height,
                         fps,
                         bitrate_kbps
                     ),
                 );
             }
 
-            let source_mean = mean_bgra_brightness(&stream_bgra);
-            if !logged_first_source_frame {
-                logged_first_source_frame = true;
-                let message = format!(
-                    "source frame: {}x{} stride={} bytes={} mean={source_mean}",
-                    source_width,
-                    source_height,
-                    cached.stride,
-                    stream_bgra.len(),
-                );
-                info!("{message}");
-                push_debug_to_input(&runtime, &input, &message);
-            }
             if last_fallback_frame_at.elapsed() >= fallback_settings.interval() {
                 let fallback_max_width = fallback_settings.max_width.max(max_width).min(1920);
                 match encode_fallback_jpeg(
-                    &stream_bgra,
-                    source_width,
-                    source_height,
+                    &prepared.stream_bgra,
+                    prepared.source_width,
+                    prepared.source_height,
                     fallback_max_width,
                     fallback_settings.quality,
                 ) {
@@ -1382,7 +1555,7 @@ fn stream_video_loop(
                             fallback_frame_sequence,
                             fallback_width,
                             fallback_height,
-                            active_crop,
+                            prepared.active_crop,
                             jpeg,
                         );
                     }
@@ -1393,15 +1566,17 @@ fn stream_video_loop(
             }
 
             if let Some(enc) = encoder.as_mut() {
-                enc.submit_bgra(&encoder_bgra)?;
+                enc.submit_bgra(&prepared.encoder_bgra)?;
+                let mut wrote_fresh_sample = false;
                 while let Some(au) = enc.next_sample() {
                     let len = au.len();
                     write_debug_h264_dump(&mut debug_h264_dump, &mut debug_h264_dump_bytes, &au);
                     let sample = Sample {
-                        data: Bytes::from(au),
+                        data: Bytes::from(au.clone()),
                         duration: std::time::Duration::from_secs_f64(1.0 / fps as f64),
                         ..Default::default()
                     };
+                    last_encoded_au = Some(au);
                     runtime.block_on(async {
                         video_track
                             .write_sample(&sample)
@@ -1415,6 +1590,30 @@ fn stream_video_loop(
                         &mut video_sample_stats,
                         len,
                     );
+                    wrote_fresh_sample = true;
+                }
+                if !wrote_fresh_sample {
+                    if let Some(au) = last_encoded_au.as_ref() {
+                        let len = au.len();
+                        let sample = Sample {
+                            data: Bytes::copy_from_slice(au),
+                            duration: std::time::Duration::from_secs_f64(1.0 / fps as f64),
+                            ..Default::default()
+                        };
+                        runtime.block_on(async {
+                            video_track
+                                .write_sample(&sample)
+                                .await
+                                .map_err(anyhow::Error::from)
+                        })?;
+                        record_video_sample_written(
+                            &runtime,
+                            &input,
+                            &pc,
+                            &mut video_sample_stats,
+                            len,
+                        );
+                    }
                 }
             }
 
@@ -1424,14 +1623,14 @@ fn stream_video_loop(
                     &input,
                     &pc,
                     video_codec,
-                    source_width,
-                    source_height,
-                    stream_bgra.len(),
-                    source_mean,
-                    encoder_width,
-                    encoder_height,
-                    encoder_bgra.len(),
-                    active_crop,
+                    prepared.source_width,
+                    prepared.source_height,
+                    prepared.stream_bgra.len(),
+                    prepared.source_mean,
+                    prepared.encoder_width,
+                    prepared.encoder_height,
+                    prepared.encoder_bgra.len(),
+                    prepared.active_crop,
                     fallback_frame_sequence,
                     last_fallback_frame_shape.0,
                     last_fallback_frame_shape.1,

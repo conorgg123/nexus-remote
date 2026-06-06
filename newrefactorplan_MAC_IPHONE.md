@@ -156,15 +156,13 @@ steps remain inline as **[Physical iPhone]** notes.
 > reconfiguration, last-frame repeat streaming for static macOS screens, longer
 > real click press/release timing, app focus Fill mode, touch-down cursor
 > preview, pre-scaled H.264 encoder input to mitigate the heavy stream path,
-> guarded 1280-wide high/ultra host profiles with higher bitrate, and dashboard
+> guarded 1280-wide high/ultra host profiles with higher bitrate, capture worker
+> decoupling, prepared encoder-frame caching, repeated H.264 access units for
+> 60Hz WebRTC cadence when ffmpeg/VideoToolbox has no fresh AU, and dashboard
 > `/api/latest-frame.jpg` plus live tap/client render/source-vs-encoder telemetry
-> for host-side proof. Live proof after build 20 showed the host correctly using
-> `source 2560x1440 -> input 1280x720 @ 60 fps`, but the ffmpeg/VideoToolbox
-> subprocess path can still emit only about 14-15 H.264 samples/sec; locked 60fps
-> likely requires native ScreenCaptureKit + VideoToolbox rather than ffmpeg stdin.
-> Do not mark Gate F complete until the physical iPhone proves smooth stream stats,
-> exact tap-to-click, native keyboard typing, selected-app crop/focus, and
-> input/app controls working.
+> for host-side proof. Do not mark Gate F complete until the physical iPhone proves
+> smooth near-60 decoded stream stats, exact tap-to-click, native keyboard typing,
+> selected-app crop/focus, and input/app controls working.
 
 ---
 
