@@ -1105,6 +1105,28 @@ servers.** Bundle id `com.nexus.remote` is already set. Remote reach is handled 
       `internalBuildState=IN_BETA_TESTING`. H.6/H.7 remain open until the
       physical iPhone installs build 15 and proves clear live desktop, precise
       app zoom/focus, trackpad click, and native keyboard input.
+      Progress note 2026-06-05 @ 8:20 PM CDT: user-provided build 15
+      screenshot proved live Mac video is visible, but tapping a visible remote
+      text field did not reliably click/focus it and the native typing bar did
+      not reliably raise the iPhone keyboard. Root cause found: the mobile click
+      planner treated trackpad-mode taps as "click current host cursor" instead
+      of "move to the rendered Mac pixel under the phone tap, then click".
+      Build `1.0.0 (16)` makes every phone tap on the rendered Mac screen send
+      an absolute host mouse move to the mapped remote pixel before clicking,
+      keeps trackpad-relative behavior only for drags, forces the native
+      `SessionTextInputBar` to request/show iOS text input on appear/tap/return,
+      and tightens selected-window Pixel zoom with less padding, a higher zoom
+      ceiling, and landscape toolbar/header reserve so selected apps fill the
+      visible iPhone stage more precisely. Verification passed: `cargo check`,
+      `cargo test`, `flutter analyze`, `flutter test`, host app rebuild/restart,
+      Apple validation, Apple upload, and App Store Connect processing. Build
+      id `b63ea670-0b67-4f08-a62d-3f1b5ed68e4f` is `VALID`; internal group
+      `First Test Group` has `hasAccessToAllBuilds=true`. Fresh Mac host
+      pairing code after restart was `VKPLV9`; dashboard status reported
+      `capture_ready=true`, `input_ready=true`, `signaling_connected=true`, and
+      `relay_active=true`. H.6/H.7 remain open until the physical iPhone
+      installs build 16 and proves exact tap-to-Mac-pixel clicks, native
+      keyboard typing into a focused remote field, and selected-app zoom/focus.
 
 ### ✅ VERIFICATION GATE H (the "both programs, $0" bar)
 

@@ -18,6 +18,8 @@ import '../providers/theme_provider.dart';
 import '../services/device_service.dart';
 import '../services/webrtc_service.dart';
 import '../theme/nexus_theme.dart';
+import '../utils/relative_move_accumulator.dart';
+import '../utils/remote_click_planner.dart';
 import '../utils/remote_coordinate_mapper.dart';
 import '../widgets/app_picker_sheet.dart';
 import '../widgets/fallback_frame_view.dart';
@@ -50,6 +52,8 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
   Offset _panOffset = Offset.zero;
   Offset _panStart = Offset.zero;
   Offset _scaleFocalStart = Offset.zero;
+  final RelativeMoveAccumulator _relativeAccumulator =
+      RelativeMoveAccumulator();
   List<RemoteMonitor> _monitors = [];
   StreamSubscription<List<RemoteMonitor>>? _monitorsSub;
   StreamSubscription<String>? _clipboardSub;
@@ -339,30 +343,45 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
       unawaited(ref.read(settingsProvider.notifier).setScalingMode('readable'));
       return;
     }
-    final target = targetBounds.inflate(12).intersect(fullRemote);
+    final target = targetBounds.inflate(4).intersect(fullRemote);
     if (target.width <= 20 || target.height <= 20) {
       unawaited(ref.read(settingsProvider.notifier).setScalingMode('readable'));
       return;
     }
 
+    final screen = MediaQuery.sizeOf(context);
+    final isLandscape = screen.width > screen.height;
+    final padding = MediaQuery.paddingOf(context);
+    final headerReserve =
+        _showToolbar && isLandscape ? padding.top + 76.0 : 0.0;
+    final toolbarReserve = _showToolbar && isLandscape ? 116.0 : 0.0;
+    final visibleHeight = math.max(
+      120.0,
+      viewport.height - headerReserve - toolbarReserve,
+    );
+    final visibleCenter = Offset(
+      viewport.width / 2,
+      headerReserve + visibleHeight / 2,
+    );
     final baseScale = math.min(
       viewport.width / remoteSize.width,
       viewport.height / remoteSize.height,
     );
+    const maxPixelScale = 12.0;
     final desiredScale = math
         .min(viewport.width * 0.98 / target.width,
-            viewport.height * 0.92 / target.height)
-        .clamp(baseScale, baseScale * 6.0)
+            visibleHeight * 0.98 / target.height)
+        .clamp(baseScale, baseScale * maxPixelScale)
         .toDouble();
-    final pixelScale = (desiredScale / baseScale).clamp(1.0, 6.0).toDouble();
+    final pixelScale =
+        (desiredScale / baseScale).clamp(1.0, maxPixelScale).toDouble();
     final actualScale = baseScale * pixelScale;
     final remoteCenter = target.center;
     final contentOrigin = Offset(
       (viewport.width - remoteSize.width * actualScale) / 2,
       (viewport.height - remoteSize.height * actualScale) / 2,
     );
-    final pan = Offset(viewport.width / 2, viewport.height / 2) -
-        (contentOrigin + remoteCenter * actualScale);
+    final pan = visibleCenter - (contentOrigin + remoteCenter * actualScale);
 
     unawaited(ref.read(settingsProvider.notifier).setScalingMode('pixel'));
     setState(() {
@@ -1162,10 +1181,20 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
     String button,
   ) {
     final remote = mapper.mapLocalToRemote(local);
-    if (remote == null) return;
-    session.sendMouseMove(remote.dx, remote.dy);
-    session.sendMouseClick(button, true);
-    session.sendMouseClick(button, false);
+    final ops = planRemoteClick(
+      remoteAbsolute: remote,
+      button: button,
+    );
+    for (final op in ops) {
+      switch (op.type) {
+        case 'move':
+          session.sendMouseMove(op.x, op.y);
+        case 'down':
+          session.sendMouseClick(op.button, true);
+        case 'up':
+          session.sendMouseClick(op.button, false);
+      }
+    }
   }
 
   Widget _buildGestureLayer(WebRTCSession session, AppSettings settings) {
@@ -1184,6 +1213,7 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
             if (_pointers.length == 1) {
               _tapDownPosition = event.localPosition;
               _touchMoved = false;
+              _relativeAccumulator.reset();
             }
           },
           onPointerMove: (event) {
@@ -1211,11 +1241,12 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
             if (!_touchMoved) return;
 
             if (settings.trackpadMode) {
-              session.sendMouseMove(
-                delta.dx * sensitivity,
-                delta.dy * sensitivity,
-                relative: true,
+              final move = _relativeAccumulator.add(
+                Offset(delta.dx * sensitivity, delta.dy * sensitivity),
               );
+              if (move != Offset.zero) {
+                session.sendMouseMove(move.dx, move.dy, relative: true);
+              }
             } else {
               final remote = mapper.mapLocalToRemote(event.localPosition);
               if (remote != null) {
@@ -1226,7 +1257,12 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
           },
           onPointerUp: (event) {
             if (_pointers.length == 1 && !_touchMoved) {
-              _sendRemoteClick(session, mapper, event.localPosition, 'left');
+              _sendRemoteClick(
+                session,
+                mapper,
+                event.localPosition,
+                'left',
+              );
               if (settings.hapticFeedback) HapticFeedback.selectionClick();
             }
             _pointers.remove(event.pointer);
@@ -1249,21 +1285,45 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
             onLongPress: () {
               final pos = _lastKnownPosition;
               if (pos == null) return;
-              _sendRemoteClick(session, mapper, pos, 'right');
+              _sendRemoteClick(
+                session,
+                mapper,
+                pos,
+                'right',
+              );
               if (settings.hapticFeedback) HapticFeedback.mediumImpact();
             },
             onDoubleTap: () {
               final pos = _lastKnownPosition;
               if (pos == null) return;
-              _sendRemoteClick(session, mapper, pos, 'left');
-              _sendRemoteClick(session, mapper, pos, 'left');
+              _sendRemoteClick(
+                session,
+                mapper,
+                pos,
+                'left',
+              );
+              _sendRemoteClick(
+                session,
+                mapper,
+                pos,
+                'left',
+              );
               if (settings.hapticFeedback) HapticFeedback.lightImpact();
             },
             onScaleStart: scalingMode == 'pixel'
                 ? (details) => _handlePixelScaleStart(details)
                 : null,
             onScaleUpdate: scalingMode == 'pixel'
-                ? (details) => _handlePixelScaleUpdate(details, viewport)
+                ? (details) {
+                    // Trackpad mode: one finger = relative cursor (handled by
+                    // the Listener). Don't also pan the zoom with it — that
+                    // fight made the trackpad feel broken. Two fingers still
+                    // pan/zoom.
+                    if (settings.trackpadMode && details.pointerCount < 2) {
+                      return;
+                    }
+                    _handlePixelScaleUpdate(details, viewport);
+                  }
                 : null,
             child: const SizedBox.expand(),
           ),

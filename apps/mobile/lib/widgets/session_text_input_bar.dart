@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../theme/nexus_theme.dart';
 
@@ -30,7 +33,7 @@ class _SessionTextInputBarState extends State<SessionTextInputBar> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _focusNode.requestFocus();
+      _showKeyboard();
     });
   }
 
@@ -61,6 +64,13 @@ class _SessionTextInputBarState extends State<SessionTextInputBar> {
     widget.onEnter();
     _controller.clear();
     _lastText = '';
+    _showKeyboard();
+  }
+
+  void _showKeyboard() {
+    if (!mounted) return;
+    _focusNode.requestFocus();
+    unawaited(SystemChannels.textInput.invokeMethod<void>('TextInput.show'));
   }
 
   @override
@@ -80,9 +90,12 @@ class _SessionTextInputBarState extends State<SessionTextInputBar> {
                   autocorrect: false,
                   enableSuggestions: false,
                   autofocus: true,
+                  keyboardAppearance: Brightness.dark,
                   textInputAction: TextInputAction.send,
+                  textCapitalization: TextCapitalization.none,
                   onChanged: _handleChanged,
                   onSubmitted: (_) => _submit(),
+                  onTap: _showKeyboard,
                   decoration: InputDecoration(
                     hintText: 'Type to send to host…',
                     filled: true,

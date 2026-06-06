@@ -3,6 +3,35 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:nexus_mobile/widgets/session_text_input_bar.dart';
 
 void main() {
+  testWidgets('native keyboard bar takes focus when it appears and when tapped',
+      (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SessionTextInputBar(
+            onText: (_) {},
+            onBackspace: () {},
+            onEnter: () {},
+          ),
+        ),
+      ),
+    );
+
+    await tester.pump();
+    var editable = tester.widget<EditableText>(find.byType(EditableText));
+    expect(editable.focusNode.hasFocus, isTrue);
+
+    editable.focusNode.unfocus();
+    await tester.pump();
+    expect(editable.focusNode.hasFocus, isFalse);
+
+    await tester.tap(find.byType(TextField));
+    await tester.pump();
+
+    editable = tester.widget<EditableText>(find.byType(EditableText));
+    expect(editable.focusNode.hasFocus, isTrue);
+  });
+
   testWidgets('native keyboard bar sends inserted text, delete, and return',
       (tester) async {
     final sent = <String>[];

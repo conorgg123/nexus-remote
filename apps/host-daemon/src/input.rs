@@ -379,38 +379,48 @@ impl InputHandler {
     #[cfg(target_os = "windows")]
     fn system_command(&mut self, command: &str) -> Result<()> {
         match command {
-            "spotlight" | "start" => self.process(InputEvent::KeyPress {
-                key: KeyCode::LeftMeta,
-                modifiers: Modifiers::default(),
-            })?,
-            "app_switcher" => self.process(InputEvent::KeyPress {
-                key: KeyCode::Tab,
-                modifiers: Modifiers {
-                    alt: true,
-                    ..Modifiers::default()
-                },
-            })?,
-            "mission_control" | "task_view" => self.process(InputEvent::KeyPress {
-                key: KeyCode::Tab,
-                modifiers: Modifiers {
-                    meta: true,
-                    ..Modifiers::default()
-                },
-            })?,
-            "finder" | "explorer" => self.process(InputEvent::KeyPress {
-                key: KeyCode::E,
-                modifiers: Modifiers {
-                    meta: true,
-                    ..Modifiers::default()
-                },
-            })?,
-            "show_desktop" => self.process(InputEvent::KeyPress {
-                key: KeyCode::D,
-                modifiers: Modifiers {
-                    meta: true,
-                    ..Modifiers::default()
-                },
-            })?,
+            "spotlight" | "start" => {
+                self.process(InputEvent::KeyPress {
+                    key: KeyCode::LeftMeta,
+                    modifiers: Modifiers::default(),
+                })?;
+            }
+            "app_switcher" => {
+                self.process(InputEvent::KeyPress {
+                    key: KeyCode::Tab,
+                    modifiers: Modifiers {
+                        alt: true,
+                        ..Modifiers::default()
+                    },
+                })?;
+            }
+            "mission_control" | "task_view" => {
+                self.process(InputEvent::KeyPress {
+                    key: KeyCode::Tab,
+                    modifiers: Modifiers {
+                        meta: true,
+                        ..Modifiers::default()
+                    },
+                })?;
+            }
+            "finder" | "explorer" => {
+                self.process(InputEvent::KeyPress {
+                    key: KeyCode::E,
+                    modifiers: Modifiers {
+                        meta: true,
+                        ..Modifiers::default()
+                    },
+                })?;
+            }
+            "show_desktop" => {
+                self.process(InputEvent::KeyPress {
+                    key: KeyCode::D,
+                    modifiers: Modifiers {
+                        meta: true,
+                        ..Modifiers::default()
+                    },
+                })?;
+            }
             _ => {}
         }
         Ok(())
