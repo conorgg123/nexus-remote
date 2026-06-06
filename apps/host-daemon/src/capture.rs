@@ -212,19 +212,44 @@ impl ScreenCapturer {
 
     #[cfg(target_os = "macos")]
     pub fn enumerate_monitors() -> Result<Vec<MonitorInfo>> {
+        use core_graphics::display::CGDisplay;
+
         let displays = scrap::Display::all().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let cg_displays = CGDisplay::active_displays().unwrap_or_default();
+        let main_display_id = CGDisplay::main().id;
         let mut monitors = Vec::new();
 
         for (index, display) in displays.iter().enumerate() {
+            let capture_width = display.width() as u32;
+            let capture_height = display.height() as u32;
+            let cg_display = cg_displays.get(index).map(|id| CGDisplay::new(*id));
+
+            let (x, y, scale_factor, is_primary) = if let Some(cg_display) = cg_display {
+                let bounds = cg_display.bounds();
+                let point_width = bounds.size.width.max(1.0);
+                let point_height = bounds.size.height.max(1.0);
+                let scale_x = capture_width as f64 / point_width;
+                let scale_y = capture_height as f64 / point_height;
+                let scale_factor = ((scale_x + scale_y) / 2.0).max(0.1);
+                (
+                    (bounds.origin.x * scale_x).round() as i32,
+                    (bounds.origin.y * scale_y).round() as i32,
+                    scale_factor as f32,
+                    cg_display.id == main_display_id,
+                )
+            } else {
+                (0, 0, 1.0, index == 0)
+            };
+
             monitors.push(MonitorInfo {
                 index,
                 name: format!("Display {}", index + 1),
-                width: display.width() as u32,
-                height: display.height() as u32,
-                x: 0,
-                y: 0,
-                is_primary: index == 0,
-                scale_factor: 1.0,
+                width: capture_width,
+                height: capture_height,
+                x,
+                y,
+                is_primary,
+                scale_factor,
             });
         }
 

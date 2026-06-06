@@ -43,7 +43,7 @@ class AppSettings {
     this.sessionLockMinutes = 5,
     this.clipboardSync = true,
     this.auditLogging = false,
-    this.streamResolution = 'balanced',
+    this.streamResolution = 'ultra',
   });
 
   AppSettings copyWith({
@@ -107,7 +107,7 @@ class AppSettings {
       sessionLockMinutes: json['sessionLockMinutes'] as int? ?? 5,
       clipboardSync: json['clipboardSync'] as bool? ?? true,
       auditLogging: json['auditLogging'] as bool? ?? false,
-      streamResolution: json['streamResolution'] as String? ?? 'balanced',
+      streamResolution: json['streamResolution'] as String? ?? 'ultra',
     );
   }
 
@@ -180,8 +180,16 @@ class SettingsNotifier extends StateNotifier<AppSettings> {
                 parts.length > 14 ? int.tryParse(parts[14]) ?? 5 : 5,
             clipboardSync: parts.length > 15 ? parts[15] == '1' : true,
             auditLogging: parts.length > 16 ? parts[16] == '1' : false,
-            streamResolution: parts.length > 17 ? parts[17] : 'balanced',
+            streamResolution: parts.length > 17 ? parts[17] : 'ultra',
           );
+          if (state.streamResolution == 'balanced') {
+            state = state.copyWith(
+              streamResolution: 'ultra',
+              bandwidthLimitMbps:
+                  state.bandwidthLimitMbps < 40 ? 40 : state.bandwidthLimitMbps,
+            );
+            await _save();
+          }
         }
       } catch (_) {}
     }

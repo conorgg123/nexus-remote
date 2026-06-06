@@ -1,5 +1,7 @@
 import 'dart:ui';
 
+import 'monitor.dart';
+
 class RemoteWindow {
   final int hwnd;
   final String title;
@@ -45,4 +47,16 @@ class RemoteWindow {
   }
 
   bool get isAppOnly => kind == 'app';
+
+  Rect? boundsInRemotePixels(RemoteMonitor monitor) {
+    final logicalBounds = bounds;
+    if (logicalBounds == null) return null;
+    final scale = monitor.scaleFactor > 0 ? monitor.scaleFactor : 1.0;
+    return Rect.fromLTWH(
+      logicalBounds.left * scale - monitor.x,
+      logicalBounds.top * scale - monitor.y,
+      logicalBounds.width * scale,
+      logicalBounds.height * scale,
+    );
+  }
 }

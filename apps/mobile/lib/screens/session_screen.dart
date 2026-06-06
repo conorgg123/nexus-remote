@@ -24,7 +24,6 @@ import '../widgets/fallback_frame_view.dart';
 import '../widgets/quality_indicator.dart';
 import '../widgets/session_text_input_bar.dart';
 import '../widgets/session_toolbar.dart';
-import '../widgets/virtual_keyboard.dart';
 
 class SessionScreen extends ConsumerStatefulWidget {
   final String deviceId;
@@ -328,11 +327,19 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
       return;
     }
 
+    final selectedMonitor = _selectedMonitor(session);
     final remoteSize = _remoteDesktopSize(session);
     if (remoteSize.width <= 0 || remoteSize.height <= 0) return;
 
     final fullRemote = Offset.zero & remoteSize;
-    final target = window.bounds!.inflate(20).intersect(fullRemote);
+    final targetBounds = selectedMonitor == null
+        ? window.bounds
+        : window.boundsInRemotePixels(selectedMonitor);
+    if (targetBounds == null) {
+      unawaited(ref.read(settingsProvider.notifier).setScalingMode('readable'));
+      return;
+    }
+    final target = targetBounds.inflate(12).intersect(fullRemote);
     if (target.width <= 20 || target.height <= 20) {
       unawaited(ref.read(settingsProvider.notifier).setScalingMode('readable'));
       return;
@@ -485,13 +492,12 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
         if (_showKeyboard) ...[
           const SizedBox(height: 8),
           SessionTextInputBar(
-            onSubmit: session.sendText,
-            onDismiss: () => setState(() => _showKeyboard = false),
-          ),
-          const SizedBox(height: 8),
-          VirtualKeyboard(
-            onKey: (key, modifiers) => _sendVirtualKey(session, key, modifiers),
             onText: session.sendText,
+            onBackspace: () =>
+                _sendVirtualKey(session, 'Backspace', const <String, bool>{}),
+            onEnter: () =>
+                _sendVirtualKey(session, 'Enter', const <String, bool>{}),
+            onDismiss: () => setState(() => _showKeyboard = false),
           ),
         ],
         SizedBox(height: MediaQuery.paddingOf(context).bottom + 8),
@@ -600,18 +606,12 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
             left: 0,
             right: 0,
             child: SessionTextInputBar(
-              onSubmit: session.sendText,
-              onDismiss: () => setState(() => _showKeyboard = false),
-            ),
-          ),
-          Positioned(
-            bottom: isLandscape ? 156 : 190,
-            left: 0,
-            right: 0,
-            child: VirtualKeyboard(
-              onKey: (key, modifiers) =>
-                  _sendVirtualKey(session, key, modifiers),
               onText: session.sendText,
+              onBackspace: () =>
+                  _sendVirtualKey(session, 'Backspace', const <String, bool>{}),
+              onEnter: () =>
+                  _sendVirtualKey(session, 'Enter', const <String, bool>{}),
+              onDismiss: () => setState(() => _showKeyboard = false),
             ),
           ),
         ],
@@ -1096,8 +1096,8 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
     }
   }
 
-  Size _remoteDesktopSize(WebRTCSession session) {
-    if (_monitors.isEmpty) return const Size(1920, 1080);
+  RemoteMonitor? _selectedMonitor(WebRTCSession session) {
+    if (_monitors.isEmpty) return null;
     final idx = session.selectedMonitorIndex;
     RemoteMonitor? selected;
     if (idx != null) {
@@ -1112,6 +1112,12 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
       (m) => m.isPrimary,
       orElse: () => _monitors.first,
     );
+    return selected;
+  }
+
+  Size _remoteDesktopSize(WebRTCSession session) {
+    final selected = _selectedMonitor(session);
+    if (selected == null) return const Size(1920, 1080);
     return Size(selected.width.toDouble(), selected.height.toDouble());
   }
 

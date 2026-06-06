@@ -146,14 +146,15 @@ steps remain inline as **[Physical iPhone]** notes.
 > The release video proof is now a **physical iPhone running the TestFlight build**
 > (or the free-provisioned equivalent) showing the live desktop.
 
-> **2026-06-05 status update:** TestFlight build `1.0.0 (14)` is the active
+> **2026-06-05 status update:** TestFlight build `1.0.0 (15)` is the active
 > physical-device proof build. It contains the decoded fallback renderer,
 > persistent saved-host reconnect by host ID, Mac-aware toolbar/app commands,
 > higher-resolution fallback frames, macOS app/window list + focus, selected-window
-> zoom, physical-iPhone-safe server endpoint defaults, and dashboard
-> `/api/latest-frame.jpg` plus live client render telemetry for host-side proof.
-> Do not mark Gate F complete until the physical iPhone shows live macOS desktop
-> video and input/app controls working.
+> zoom, physical-iPhone-safe server endpoint defaults, Retina-aware Mac input,
+> native iPhone keyboard typing, and dashboard `/api/latest-frame.jpg` plus live
+> client render telemetry for host-side proof. Do not mark Gate F complete until
+> the physical iPhone shows live macOS desktop video and input/app controls
+> working.
 
 ---
 
@@ -1085,6 +1086,25 @@ servers.** Bundle id `com.nexus.remote` is already set. Remote reach is handled 
       `internalBuildState=IN_BETA_TESTING`. H.6/H.7 remain open until the
       physical iPhone installs build 14 and proves pairing reaches the Mac Wi-Fi
       endpoint plus live desktop/input/app controls.
+      Progress note 2026-06-05 @ 12:20 AM CDT: after successful pairing, user
+      reported intermittent blur, trackpad taps missing app targets, selected
+      apps not filling/focusing precisely, and no native iPhone keyboard typing.
+      Root causes found: macOS host ignored `relative=true` mouse moves, so
+      trackpad deltas were treated as absolute points; macOS window bounds were
+      AX logical points while the video/touch mapper uses capture pixels; and
+      the mobile default stream profile stayed at Balanced (960p). Build
+      `1.0.0 (15)` fixes macOS relative trackpad motion, advertises monitor
+      Retina scale/origin, converts selected-window bounds into monitor-local
+      video pixels before Pixel zoom, raises default/migrated stream profile to
+      Ultra, and replaces the custom virtual keyboard overlay with a native
+      iPhone keyboard text bar that sends typed text, Backspace, and Return.
+      Verification passed: `cargo check`, `cargo test`, `flutter analyze`,
+      `flutter test`, host app rebuild/restart, Apple validation, Apple upload,
+      and App Store Connect processing. Build/upload id
+      `f948ca58-d70d-48cd-9de0-8e711393d7d3` is `VALID`,
+      `internalBuildState=IN_BETA_TESTING`. H.6/H.7 remain open until the
+      physical iPhone installs build 15 and proves clear live desktop, precise
+      app zoom/focus, trackpad click, and native keyboard input.
 
 ### ✅ VERIFICATION GATE H (the "both programs, $0" bar)
 
@@ -1108,17 +1128,23 @@ correct against the **macOS Retina** capture resolution from Phase B.
 
 ### Tasks
 
-- [ ] **I.1** Host advertises its true capture size. The mapper needs host pixel
+- [x] **I.1** Host advertises its true capture size. The mapper needs host pixel
       `width×height` (e.g. Retina 2880×1800). Source it from the macOS monitor list
       (`enumerate_monitors`, Phase B.2) / `session_control`; build the mobile
       `RemoteCoordinateMapper` with those, not a hardcoded 1920×1080.
+      Progress note 2026-06-05: macOS monitor enumeration now publishes capture
+      pixel width/height, pixel origin, and Retina `scale_factor`.
 - [ ] **I.2** `mapLocalToRemote` must invert the active `objectFit`/letterbox: under
       `fit` (aspect-fit, black bars) a tap in the bars clamps; a tap on content maps
       to the matching host pixel. Test four corners + center.
-- [ ] **I.3** Retina factor: scrap captures at **pixel** resolution while macOS input
+- [x] **I.3** Retina factor: scrap captures at **pixel** resolution while macOS input
       (Phase C `Coordinate::Abs`) may expect **points**. If the cursor lands at
       half/double offset, that's the 2× backing scale — reconcile once and document
       whether the mapper or the host owns the divide-by-`scale_factor`.
+      Progress note 2026-06-05: host owns the conversion. Mobile sends
+      monitor-local video pixels; macOS input converts absolute pixel coordinates
+      to display points using the selected monitor's scale/origin. Relative
+      trackpad movement is sent as true relative motion.
 - [x] **I.4** Expose the modes in session **Settings** (already persisted): `fit`
       (whole desktop), `fill` (fill width, pan vertically), `pixel` (1:1 + pan),
       `readable` (zoomed for legibility). Default `fit`.

@@ -514,15 +514,46 @@ impl InputHandler {
     }
 
     #[cfg(target_os = "macos")]
-    fn mouse_move(&mut self, x: i32, y: i32, _relative: bool) -> Result<()> {
+    fn mouse_move(&mut self, x: i32, y: i32, relative: bool) -> Result<()> {
         use enigo::{Coordinate, Mouse};
 
         let mut enigo = macos_enigo()?;
+        let (target_x, target_y, coordinate) = if relative {
+            (x, y, Coordinate::Rel)
+        } else {
+            let (point_x, point_y) = self.macos_remote_pixel_to_display_point(x, y);
+            (point_x, point_y, Coordinate::Abs)
+        };
         enigo
-            .move_mouse(x, y, Coordinate::Abs)
+            .move_mouse(target_x, target_y, coordinate)
             .map_err(|e| anyhow::anyhow!("macOS mouse move: {e}"))?;
-        debug!("Mouse move: ({}, {})", x, y);
+        debug!(
+            "Mouse move: ({}, {}) {:?} from ({}, {})",
+            target_x, target_y, coordinate, x, y
+        );
         Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn macos_remote_pixel_to_display_point(&self, x: i32, y: i32) -> (i32, i32) {
+        let Some(control) = &self.session_control else {
+            return (x, y);
+        };
+        let Ok(guard) = control.lock() else {
+            return (x, y);
+        };
+        let Some(monitor) = guard.selected_monitor() else {
+            return (x, y);
+        };
+        let scale = if monitor.scale_factor.is_finite() && monitor.scale_factor > 0.1 {
+            monitor.scale_factor as f64
+        } else {
+            1.0
+        };
+        (
+            ((monitor.x + x) as f64 / scale).round() as i32,
+            ((monitor.y + y) as f64 / scale).round() as i32,
+        )
     }
 
     #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
