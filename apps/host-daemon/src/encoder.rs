@@ -119,9 +119,14 @@ impl H264Encoder {
             fps.to_string(),
             "-i".to_string(),
             "-".to_string(),
-            "-vf".to_string(),
-            format!("scale={output_width}:-2:flags=fast_bilinear"),
         ];
+
+        if output_width != width {
+            args.extend([
+                "-vf".to_string(),
+                format!("scale={output_width}:-2:flags=fast_bilinear"),
+            ]);
+        }
 
         match chosen.as_str() {
             "h264_videotoolbox" => args.extend([
@@ -387,8 +392,6 @@ impl Vp8Encoder {
             fps.to_string(),
             "-i".to_string(),
             "-".to_string(),
-            "-vf".to_string(),
-            format!("scale={output_width}:-2:flags=fast_bilinear"),
             "-c:v".to_string(),
             "libvpx".to_string(),
             "-deadline".to_string(),
@@ -413,6 +416,19 @@ impl Vp8Encoder {
             "ivf".to_string(),
             "-".to_string(),
         ];
+        let args = if output_width == width {
+            args
+        } else {
+            let mut with_scale = args;
+            with_scale.splice(
+                13..13,
+                [
+                    "-vf".to_string(),
+                    format!("scale={output_width}:-2:flags=fast_bilinear"),
+                ],
+            );
+            with_scale
+        };
 
         info!("ffmpeg encoder: libvpx-vp8");
         let mut child = Command::new("ffmpeg")

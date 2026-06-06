@@ -1228,6 +1228,27 @@ servers.** Bundle id `com.nexus.remote` is already set. Remote reach is handled 
       iPhone installs build 22 and proves near-60fps native WebRTC video, exact
       tap-to-Mac-pixel clicks, visible cursor overlay, native keyboard typing,
       selected-app fill/crop/focus, and working controls.
+      Progress note 2026-06-06 @ 3:07 PM CDT: user-provided build 22 testing
+      showed FPS improved but still below 60, and selecting Codex/app focus did
+      not leave the selected app scaled alone. Live log diagnosis showed direct
+      ICE path, host-side sample rate below target, and the selected-app crop
+      being applied then cleared immediately: `crop=Some(...)` followed by
+      `crop=None`. Root cause: mobile resent the same `monitor_index` in session
+      prefs after setting `stream_crop`, and host `select_monitor()` cleared
+      crop even when the monitor was unchanged. Build `1.0.0 (23)` fixes that
+      crop reset, changes selected-app focus from cover-fill to contain-fit so
+      the entire selected app remains visible on iPhone, and removes redundant
+      ffmpeg `scale` filtering when Rust has already pre-scaled the encoder
+      frame. Verification passed: `flutter analyze`, full `flutter test`,
+      `cargo check --manifest-path apps/host-daemon/Cargo.toml`, full
+      `cargo test --manifest-path apps/host-daemon/Cargo.toml`, host app release
+      rebuild/sign/restart, Apple upload, and App Store Connect processing.
+      Delivery id `1320708c-760b-4bf9-82bb-392298515a8f` is `VALID`. Fresh Mac
+      host pairing code after restart was `FRF0LP`. H.6/H.7 remain open until
+      the physical iPhone installs build 23 and proves near-60fps native WebRTC
+      video, exact tap-to-Mac-pixel clicks, visible cursor overlay, native
+      keyboard typing, selected-app full-visible crop/focus, and working
+      controls.
 
 ### ✅ VERIFICATION GATE H (the "both programs, $0" bar)
 

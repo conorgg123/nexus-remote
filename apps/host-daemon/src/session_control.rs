@@ -150,6 +150,9 @@ impl SessionControl {
         if index >= self.monitors.len() {
             anyhow::bail!("Invalid monitor index: {}", index);
         }
+        if self.selected_monitor == index {
+            return Ok(());
+        }
         self.selected_monitor = index;
         self.crop_region = None;
         Ok(())
@@ -312,5 +315,35 @@ mod tests {
         assert_eq!(stream_resolution_preset("ultra"), (1280, 16_000));
         assert_eq!(bandwidth_to_bitrate_kbps(40), 12_000);
         assert_eq!(bandwidth_to_bitrate_kbps(100), 16_000);
+    }
+
+    #[test]
+    fn selecting_current_monitor_preserves_crop_region() {
+        let mut control = SessionControl {
+            monitors: vec![monitor()],
+            selected_monitor: 0,
+            target_fps: 60,
+            max_width: 1280,
+            bitrate_kbps: 12_000,
+            adjust_for_network: false,
+            crop_region: Some(StreamRegion {
+                x: 10,
+                y: 20,
+                width: 300,
+                height: 200,
+            }),
+        };
+
+        control.select_monitor(0).unwrap();
+
+        assert_eq!(
+            control.crop_region,
+            Some(StreamRegion {
+                x: 10,
+                y: 20,
+                width: 300,
+                height: 200,
+            })
+        );
     }
 }

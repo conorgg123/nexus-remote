@@ -351,10 +351,10 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
     }
 
     session.setStreamCrop(target);
-    // Fill the phone with the cropped app (cover), trimming overflow edges,
-    // rather than letterboxing it. mapLocalToRemote/mapRemoteToLocal both
-    // handle 'fill', so taps and the cursor overlay stay aligned.
-    unawaited(ref.read(settingsProvider.notifier).setScalingMode('fill'));
+    // The host now streams only this app/window region. Use contain-fit so the
+    // full app stays visible on tall iPhone screens instead of cover-cropping
+    // the app sides.
+    unawaited(ref.read(settingsProvider.notifier).setScalingMode('fit'));
     setState(() {
       _activeStreamCrop = target;
       _focusedWindowTitle = window.title;
