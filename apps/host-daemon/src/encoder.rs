@@ -129,28 +129,9 @@ impl H264Encoder {
         }
 
         match chosen.as_str() {
-            "h264_videotoolbox" => args.extend([
-                "-c:v".into(),
-                "h264_videotoolbox".into(),
-                "-profile:v".into(),
-                "constrained_baseline".into(),
-                "-level".into(),
-                "4.0".into(),
-                "-realtime".into(),
-                "1".into(),
-                "-b:v".into(),
-                format!("{bitrate_kbps}k"),
-                "-maxrate".into(),
-                format!("{bitrate_kbps}k"),
-                "-bufsize".into(),
-                format!("{bufsize}k"),
-                "-g".into(),
-                fps.to_string(),
-                "-bf".into(),
-                "0".into(),
-                "-allow_sw".into(),
-                "1".into(),
-            ]),
+            "h264_videotoolbox" => {
+                args.extend(videotoolbox_args(fps, bitrate_kbps, bufsize))
+            }
             "h264_nvenc" => args.extend([
                 "-c:v".into(),
                 "h264_nvenc".into(),
@@ -332,6 +313,64 @@ impl H264Encoder {
     /// Receive the next complete H.264 access unit (Annex-B).
     pub fn next_access_unit(&mut self) -> Option<Vec<u8>> {
         self.au_rx.try_recv().ok()
+    }
+}
+
+fn videotoolbox_args(fps: u32, bitrate_kbps: u32, bufsize: u32) -> Vec<String> {
+    let gpu_performance = env_bool("NEXUS_GPU_PERFORMANCE_MODE", true);
+    let allow_sw = env_bool("NEXUS_VIDEOTOOLBOX_ALLOW_SW", !gpu_performance);
+    videotoolbox_args_with_mode(fps, bitrate_kbps, bufsize, gpu_performance, allow_sw)
+}
+
+fn videotoolbox_args_with_mode(
+    fps: u32,
+    bitrate_kbps: u32,
+    bufsize: u32,
+    gpu_performance: bool,
+    allow_sw: bool,
+) -> Vec<String> {
+    let power_efficient = if gpu_performance { "0" } else { "1" };
+    let prio_speed = if gpu_performance { "1" } else { "0" };
+
+    vec![
+        "-c:v".into(),
+        "h264_videotoolbox".into(),
+        "-profile:v".into(),
+        "constrained_baseline".into(),
+        "-level".into(),
+        "4.0".into(),
+        "-realtime".into(),
+        "1".into(),
+        "-prio_speed".into(),
+        prio_speed.into(),
+        "-power_efficient".into(),
+        power_efficient.into(),
+        "-constant_bit_rate".into(),
+        "1".into(),
+        "-max_ref_frames".into(),
+        "1".into(),
+        "-b:v".into(),
+        format!("{bitrate_kbps}k"),
+        "-maxrate".into(),
+        format!("{bitrate_kbps}k"),
+        "-bufsize".into(),
+        format!("{bufsize}k"),
+        "-g".into(),
+        fps.to_string(),
+        "-bf".into(),
+        "0".into(),
+        "-allow_sw".into(),
+        if allow_sw { "1" } else { "0" }.into(),
+    ]
+}
+
+fn env_bool(name: &str, default: bool) -> bool {
+    match env::var(name) {
+        Ok(value) => matches!(
+            value.to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "y" | "on"
+        ),
+        Err(_) => default,
     }
 }
 
@@ -686,5 +725,29 @@ fn drain_ivf_frames(
         let frame = pending[12..12 + frame_len].to_vec();
         pending.drain(..12 + frame_len);
         let _ = sample_tx.try_send(frame);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn option_value<'a>(args: &'a [String], option: &str) -> Option<&'a str> {
+        args.windows(2)
+            .find(|pair| pair[0] == option)
+            .map(|pair| pair[1].as_str())
+    }
+
+    #[test]
+    fn videotoolbox_gpu_performance_mode_forces_hardware_speed() {
+        let args = videotoolbox_args_with_mode(60, 8_000, 4_000, true, false);
+
+        assert_eq!(option_value(&args, "-c:v"), Some("h264_videotoolbox"));
+        assert_eq!(option_value(&args, "-realtime"), Some("1"));
+        assert_eq!(option_value(&args, "-prio_speed"), Some("1"));
+        assert_eq!(option_value(&args, "-power_efficient"), Some("0"));
+        assert_eq!(option_value(&args, "-constant_bit_rate"), Some("1"));
+        assert_eq!(option_value(&args, "-max_ref_frames"), Some("1"));
+        assert_eq!(option_value(&args, "-allow_sw"), Some("0"));
     }
 }
