@@ -9,17 +9,20 @@ class RecentEntry {
   final String deviceId;
   final String deviceName;
   final DateTime connectedAt;
+  final DateTime? trustedAt;
 
   const RecentEntry({
     required this.deviceId,
     required this.deviceName,
     required this.connectedAt,
+    this.trustedAt,
   });
 
   Map<String, dynamic> toJson() => {
         'deviceId': deviceId,
         'deviceName': deviceName,
         'connectedAt': connectedAt.toIso8601String(),
+        'trustedAt': trustedAt?.toIso8601String(),
       };
 
   factory RecentEntry.fromJson(Map<String, dynamic> json) {
@@ -27,6 +30,9 @@ class RecentEntry {
       deviceId: json['deviceId'] as String,
       deviceName: json['deviceName'] as String,
       connectedAt: DateTime.parse(json['connectedAt'] as String),
+      trustedAt: json['trustedAt'] == null
+          ? null
+          : DateTime.parse(json['trustedAt'] as String),
     );
   }
 }
@@ -65,6 +71,7 @@ class RecentDevicesNotifier extends StateNotifier<List<RecentEntry>> {
       deviceId: device.id,
       deviceName: device.name,
       connectedAt: DateTime.now(),
+      trustedAt: DateTime.now(),
     );
     state = [entry, ...filtered].take(_maxEntries).toList();
     await _save();

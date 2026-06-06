@@ -10,6 +10,7 @@ class DeviceCardWidget extends StatelessWidget {
   final int? latencyMs;
   final VoidCallback onConnect;
   final VoidCallback? onMenu;
+  final bool trustedReconnect;
 
   const DeviceCardWidget({
     super.key,
@@ -17,6 +18,7 @@ class DeviceCardWidget extends StatelessWidget {
     this.latencyMs,
     required this.onConnect,
     this.onMenu,
+    this.trustedReconnect = false,
   });
 
   bool get _isOnline => device.status == DeviceStatus.online;
@@ -70,6 +72,9 @@ class DeviceCardWidget extends StatelessWidget {
                   children: [
                     _chip('P2P MESH', Icons.hub_outlined, NexusTheme.primary),
                     _chip('AES-256', Icons.lock_outline, NexusTheme.success),
+                    if (trustedReconnect)
+                      _chip('TRUSTED', Icons.verified_user_outlined,
+                          NexusTheme.success),
                     if (latencyMs != null && _isOnline)
                       _chip('${latencyMs}ms', Icons.speed,
                           NexusTheme.textSecondary),

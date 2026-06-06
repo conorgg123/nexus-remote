@@ -13,6 +13,10 @@ void main() {
         'seq': 42,
         'width': 960,
         'height': 540,
+        'crop_x': 120,
+        'crop_y': 80,
+        'crop_width': 960,
+        'crop_height': 540,
         'format': 'jpeg',
         'bytes': jpegBytes.length,
         'data': base64Encode(jpegBytes),
@@ -24,6 +28,10 @@ void main() {
       expect(frame!.sequence, 42);
       expect(frame.width, 960);
       expect(frame.height, 540);
+      expect(frame.cropX, 120);
+      expect(frame.cropY, 80);
+      expect(frame.cropWidth, 960);
+      expect(frame.cropHeight, 540);
       expect(frame.format, 'jpeg');
       expect(frame.bytes, jpegBytes);
     });

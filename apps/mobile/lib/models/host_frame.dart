@@ -5,6 +5,10 @@ class HostFrame {
   final int sequence;
   final int width;
   final int height;
+  final int cropX;
+  final int cropY;
+  final int cropWidth;
+  final int cropHeight;
   final String format;
   final Uint8List bytes;
 
@@ -12,6 +16,10 @@ class HostFrame {
     required this.sequence,
     required this.width,
     required this.height,
+    this.cropX = 0,
+    this.cropY = 0,
+    this.cropWidth = 0,
+    this.cropHeight = 0,
     required this.format,
     required this.bytes,
   });
@@ -40,6 +48,10 @@ class HostFrame {
         sequence: sequence,
         width: width,
         height: height,
+        cropX: _intValue(payload['crop_x']) ?? 0,
+        cropY: _intValue(payload['crop_y']) ?? 0,
+        cropWidth: _intValue(payload['crop_width']) ?? 0,
+        cropHeight: _intValue(payload['crop_height']) ?? 0,
         format: format,
         bytes: base64Decode(data),
       );

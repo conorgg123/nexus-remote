@@ -41,7 +41,7 @@ use crate::dashboard::DashboardState;
 use crate::encoder::{VideoCodec, VideoEncoder};
 use crate::input::InputHandler;
 use crate::security::SecurityContext;
-use crate::session_control::SessionControl;
+use crate::session_control::{SessionControl, StreamRegion};
 
 const SIGNALING_PATH: &str = "/api/v1/signaling";
 const FALLBACK_FRAME_DEFAULT_FPS: u32 = 10;
@@ -634,6 +634,7 @@ fn push_host_frame_to_input(
     sequence: u64,
     width: u32,
     height: u32,
+    crop_region: Option<StreamRegion>,
     jpeg: Vec<u8>,
 ) {
     let payload = serde_json::json!({
@@ -641,6 +642,10 @@ fn push_host_frame_to_input(
         "seq": sequence,
         "width": width,
         "height": height,
+        "crop_x": crop_region.map(|r| r.x).unwrap_or(0),
+        "crop_y": crop_region.map(|r| r.y).unwrap_or(0),
+        "crop_width": crop_region.map(|r| r.width).unwrap_or(0),
+        "crop_height": crop_region.map(|r| r.height).unwrap_or(0),
         "format": "jpeg",
         "bytes": jpeg.len(),
         "data": BASE64.encode(jpeg),
@@ -665,6 +670,7 @@ fn push_pipeline_state_to_input(
     source_height: u32,
     source_bytes: usize,
     source_mean: u8,
+    crop_region: Option<StreamRegion>,
     fallback_seq: u64,
     fallback_width: u32,
     fallback_height: u32,
@@ -682,6 +688,10 @@ fn push_pipeline_state_to_input(
         "source_height": source_height,
         "source_bytes": source_bytes,
         "source_mean": source_mean,
+        "crop_x": crop_region.map(|r| r.x).unwrap_or(0),
+        "crop_y": crop_region.map(|r| r.y).unwrap_or(0),
+        "crop_width": crop_region.map(|r| r.width).unwrap_or(0),
+        "crop_height": crop_region.map(|r| r.height).unwrap_or(0),
         "fallback_seq": fallback_seq,
         "fallback_width": fallback_width,
         "fallback_height": fallback_height,
@@ -800,6 +810,38 @@ fn downscale_bgra_to_rgb(
     Ok(rgb)
 }
 
+fn crop_bgra(
+    bgra: &[u8],
+    src_width: u32,
+    src_height: u32,
+    region: StreamRegion,
+) -> Result<Vec<u8>> {
+    anyhow::ensure!(src_width > 0 && src_height > 0, "source size is zero");
+    anyhow::ensure!(
+        bgra.len() >= src_width as usize * src_height as usize * 4,
+        "crop source too small: {} < {}",
+        bgra.len(),
+        src_width as usize * src_height as usize * 4
+    );
+    anyhow::ensure!(
+        region.x < src_width && region.y < src_height,
+        "crop origin outside source"
+    );
+    let right = region.x.saturating_add(region.width).min(src_width);
+    let bottom = region.y.saturating_add(region.height).min(src_height);
+    let width = right.saturating_sub(region.x);
+    let height = bottom.saturating_sub(region.y);
+    anyhow::ensure!(width > 0 && height > 0, "crop is empty");
+
+    let mut out = Vec::with_capacity(width as usize * height as usize * 4);
+    let row_len = width as usize * 4;
+    for y in region.y..bottom {
+        let start = (y as usize * src_width as usize + region.x as usize) * 4;
+        out.extend_from_slice(&bgra[start..start + row_len]);
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod fallback_frame_tests {
     use super::*;
@@ -823,6 +865,35 @@ mod fallback_frame_tests {
         let rgb = downscale_bgra_to_rgb(&bgra, 2, 2, 1, 1).unwrap();
 
         assert_eq!(rgb, vec![30, 20, 10]);
+    }
+
+    #[test]
+    fn crop_bgra_clips_region_and_preserves_bgra_rows() {
+        let bgra = vec![
+            1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255, //
+            10, 11, 12, 255, 13, 14, 15, 255, 16, 17, 18, 255, //
+            19, 20, 21, 255, 22, 23, 24, 255, 25, 26, 27, 255,
+        ];
+        let cropped = crop_bgra(
+            &bgra,
+            3,
+            3,
+            StreamRegion {
+                x: 1,
+                y: 1,
+                width: 4,
+                height: 2,
+            },
+        )
+        .unwrap();
+
+        assert_eq!(
+            cropped,
+            vec![
+                13, 14, 15, 255, 16, 17, 18, 255, //
+                22, 23, 24, 255, 25, 26, 27, 255,
+            ]
+        );
     }
 }
 
@@ -1021,7 +1092,7 @@ fn stream_video_loop(
             push_debug_to_input(&runtime, &input, &message);
         }
 
-        let (fps, bitrate_kbps, max_width, selected_monitor) = {
+        let (fps, bitrate_kbps, max_width, selected_monitor, crop_region) = {
             let guard = session_control.lock().unwrap();
             let settings = guard.stream_settings();
             (
@@ -1029,6 +1100,7 @@ fn stream_video_loop(
                 settings.bitrate_kbps,
                 settings.max_width,
                 settings.selected_monitor,
+                settings.crop_region,
             )
         };
         let frame_delay = std::time::Duration::from_millis(1000 / fps as u64);
@@ -1052,12 +1124,27 @@ fn stream_video_loop(
             Ok(Some(frame)) => {
                 consecutive_capture_errors = 0;
 
-                let shape = (frame.width, frame.height, fps, bitrate_kbps, max_width);
+                let full_bgra =
+                    contiguous_bgra(&frame.data, frame.width, frame.height, frame.stride);
+                let (bgra, source_width, source_height, active_crop) = match crop_region {
+                    Some(region) => {
+                        match crop_bgra(&full_bgra, frame.width, frame.height, region) {
+                            Ok(cropped) => (cropped, region.width, region.height, Some(region)),
+                            Err(e) => {
+                                warn!("stream crop ignored: {e:#}");
+                                (full_bgra, frame.width, frame.height, None)
+                            }
+                        }
+                    }
+                    None => (full_bgra, frame.width, frame.height, None),
+                };
+
+                let shape = (source_width, source_height, fps, bitrate_kbps, max_width);
                 if encoder_shape != Some(shape) {
                     encoder = Some(VideoEncoder::start(
                         video_codec,
-                        frame.width,
-                        frame.height,
+                        source_width,
+                        source_height,
                         fps,
                         bitrate_kbps,
                         max_width,
@@ -1066,8 +1153,8 @@ fn stream_video_loop(
                     info!(
                         "video encoder configured: {} {}x{} -> max {} wide @ {} fps, {} kbps",
                         video_codec.label(),
-                        frame.width,
-                        frame.height,
+                        source_width,
+                        source_height,
                         max_width,
                         fps,
                         bitrate_kbps
@@ -1078,8 +1165,8 @@ fn stream_video_loop(
                         &format!(
                             "video encoder configured: {} {}x{} -> max {} wide @ {} fps, {} kbps",
                             video_codec.label(),
-                            frame.width,
-                            frame.height,
+                            source_width,
+                            source_height,
                             max_width,
                             fps,
                             bitrate_kbps
@@ -1087,14 +1174,13 @@ fn stream_video_loop(
                     );
                 }
 
-                let bgra = contiguous_bgra(&frame.data, frame.width, frame.height, frame.stride);
                 let source_mean = mean_bgra_brightness(&bgra);
                 if !logged_first_source_frame {
                     logged_first_source_frame = true;
                     let message = format!(
                         "source frame: {}x{} stride={} bytes={} mean={source_mean}",
-                        frame.width,
-                        frame.height,
+                        source_width,
+                        source_height,
                         frame.stride,
                         bgra.len(),
                     );
@@ -1105,8 +1191,8 @@ fn stream_video_loop(
                     let fallback_max_width = fallback_settings.max_width.max(max_width).min(1920);
                     match encode_fallback_jpeg(
                         &bgra,
-                        frame.width,
-                        frame.height,
+                        source_width,
+                        source_height,
                         fallback_max_width,
                         fallback_settings.quality,
                     ) {
@@ -1148,6 +1234,7 @@ fn stream_video_loop(
                                 fallback_frame_sequence,
                                 fallback_width,
                                 fallback_height,
+                                active_crop,
                                 jpeg,
                             );
                         }
@@ -1191,10 +1278,11 @@ fn stream_video_loop(
                         &input,
                         &pc,
                         video_codec,
-                        frame.width,
-                        frame.height,
+                        source_width,
+                        source_height,
                         bgra.len(),
                         source_mean,
+                        active_crop,
                         fallback_frame_sequence,
                         last_fallback_frame_shape.0,
                         last_fallback_frame_shape.1,

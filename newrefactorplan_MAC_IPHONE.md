@@ -146,15 +146,16 @@ steps remain inline as **[Physical iPhone]** notes.
 > The release video proof is now a **physical iPhone running the TestFlight build**
 > (or the free-provisioned equivalent) showing the live desktop.
 
-> **2026-06-05 status update:** TestFlight build `1.0.0 (15)` is the active
+> **2026-06-06 status update:** TestFlight build `1.0.0 (17)` is the active
 > physical-device proof build. It contains the decoded fallback renderer,
 > persistent saved-host reconnect by host ID, Mac-aware toolbar/app commands,
 > higher-resolution fallback frames, macOS app/window list + focus, selected-window
-> zoom, physical-iPhone-safe server endpoint defaults, Retina-aware Mac input,
-> native iPhone keyboard typing, and dashboard `/api/latest-frame.jpg` plus live
-> client render telemetry for host-side proof. Do not mark Gate F complete until
-> the physical iPhone shows live macOS desktop video and input/app controls
-> working.
+> crop streaming, physical-iPhone-safe server endpoint defaults, Retina-aware Mac
+> input, native iPhone keyboard typing, adaptive quality, live stream health,
+> commanded cursor feedback, trusted reconnect marking, and dashboard
+> `/api/latest-frame.jpg` plus live client render telemetry for host-side proof.
+> Do not mark Gate F complete until the physical iPhone proves exact tap-to-click,
+> native keyboard typing, selected-app crop/focus, and input/app controls working.
 
 ---
 
@@ -1127,6 +1128,24 @@ servers.** Bundle id `com.nexus.remote` is already set. Remote reach is handled 
       `relay_active=true`. H.6/H.7 remain open until the physical iPhone
       installs build 16 and proves exact tap-to-Mac-pixel clicks, native
       keyboard typing into a focused remote field, and selected-app zoom/focus.
+      Progress note 2026-06-06 @ 8:24 AM CDT: runtime/QOL improvement list was
+      saved in `docs/2026-06-06-runtime-qol-improvements.md` and implemented.
+      Build `1.0.0 (17)` adds adaptive quality, richer health HUD, commanded
+      cursor overlay, explicit tap/drag labels, automatic native keyboard
+      affordance after remote taps, trusted reconnect marking, and selected-window
+      host-side crop streaming so selected apps encode as their own stream
+      region instead of a magnified full desktop. Verification passed:
+      `flutter test`, `flutter analyze`, `cargo check --manifest-path
+      apps/host-daemon/Cargo.toml`, `cargo test --manifest-path
+      apps/host-daemon/Cargo.toml`, host app rebuild/restart, Apple validation,
+      Apple upload, and App Store Connect processing. Build id
+      `ce44fdd4-89f3-4dcc-b375-c4735b3ae2c4` is `VALID`; internal group
+      `First Test Group` has `hasAccessToAllBuilds=true`. Fresh Mac host
+      pairing code after restart was `7IMZOH`; dashboard status reported
+      `capture_ready=true`, `input_ready=true`, `signaling_connected=true`, and
+      `relay_active=true`. H.6/H.7 remain open until the physical iPhone installs
+      build 17 and proves exact tap-to-Mac-pixel clicks, native keyboard typing
+      into a focused remote field, selected-app crop/focus, and working controls.
 
 ### ✅ VERIFICATION GATE H (the "both programs, $0" bar)
 

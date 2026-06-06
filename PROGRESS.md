@@ -2,7 +2,7 @@
 
 ## Current Phase: TestFlight Internal Beta + Public Nexus Endpoint Bring-Up
 
-**Last Updated:** 2026-06-05 @ 12:26 AM CDT
+**Last Updated:** 2026-06-06 @ 08:24 AM CDT
 
 ---
 
@@ -23,9 +23,9 @@
 | CI: Rust + Flutter + Go | Done | PR #2 run `26949367865` green: Rust Checks, Rust Build, Go Checks, Flutter Checks, Android/iOS builds |
 | E2E smoke script | Done | `scripts/e2e-local.ps1` |
 | Host web dashboard (localhost:9080) | Done | All sidebar pages + settings API |
-| Full LAN/session on real device | Blocked on physical proof | Real iPhone/TestFlight build 16 is the current acceptance build. Physical evidence from build 15 proved live Mac video is visible, but tapping/typing/window-focus still needed fixes. Build 16 makes every phone tap on the rendered Mac screen move/click the exact mapped Mac pixel, keeps trackpad-relative behavior only for drags, forces the native iPhone keyboard bar to focus/show text input, and tightens selected-window Pixel zoom. **Only remaining hard gate:** physical iPhone/TestFlight build 16 proves exact tap-to-click, native keyboard typing, selected-app zoom/focus, and working controls. |
-| TestFlight upload | Done | `Nexus Remote Beta` (`com.conorg.nexusrustdesk.beta`) build `1.0.0 (16)`, delivery/build id `b63ea670-0b67-4f08-a62d-3f1b5ed68e4f`, App Store Connect `processingState=VALID`, internal group `First Test Group` has `hasAccessToAllBuilds=true`. Build 16 defaults to `10.95.160.3:18080/18081`. |
-| Computer packages | In progress | macOS host app was rebuilt and restarted from `dist/Nexus Host.app`; dashboard status reports `capture_ready=true`, `input_ready=true`, `signaling_connected=true`, and `relay_active=true` with fresh pairing code `VKPLV9`. The host includes H.264 + fallback-frame support, launchd-safe env/logging, dashboard `/api/latest-frame.jpg`, macOS window list/focus/system-command support, and relative mouse input support. macOS host zip exists at `dist/NexusHost-macOS.zip`; Windows setup is script/doc based via `scripts/start-windows-for-ios.ps1` and `docs/WINDOWS-TESTFLIGHT-SETUP.md`. |
+| Full LAN/session on real device | Blocked on physical proof | Real iPhone/TestFlight build 17 is the current acceptance build. Build 17 adds adaptive quality, richer health HUD, commanded cursor overlay, explicit tap/drag labels, auto native keyboard after remote taps, trusted reconnect marking, and selected-window host-side crop streaming so selected apps encode as their own stream region instead of magnified desktop. **Only remaining hard gate:** physical iPhone/TestFlight build 17 proves exact tap-to-click, native keyboard typing, selected-app crop/focus, and working controls. |
+| TestFlight upload | Done | `Nexus Remote Beta` (`com.conorg.nexusrustdesk.beta`) build `1.0.0 (17)`, delivery/build id `ce44fdd4-89f3-4dcc-b375-c4735b3ae2c4`, App Store Connect `processingState=VALID`, internal group `First Test Group` has `hasAccessToAllBuilds=true`. Build 17 defaults to `10.95.160.3:18080/18081`. |
+| Computer packages | In progress | macOS host app was rebuilt and restarted from `dist/Nexus Host.app`; dashboard status reports `capture_ready=true`, `input_ready=true`, `signaling_connected=true`, and `relay_active=true` with fresh pairing code `7IMZOH`. The host includes H.264 + fallback-frame support, host-side crop streaming, launchd-safe env/logging, dashboard `/api/latest-frame.jpg`, macOS window list/focus/system-command support, and relative mouse input support. macOS host zip exists at `dist/NexusHost-macOS.zip`; Windows setup is script/doc based via `scripts/start-windows-for-ios.ps1` and `docs/WINDOWS-TESTFLIGHT-SETUP.md`. |
 
 ---
 

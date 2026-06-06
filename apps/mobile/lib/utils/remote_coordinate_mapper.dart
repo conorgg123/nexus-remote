@@ -54,6 +54,34 @@ class RemoteCoordinateMapper {
     );
   }
 
+  Offset? mapRemoteToLocal(Offset remote) {
+    if (remoteSize.width <= 0 || remoteSize.height <= 0) return null;
+    if (remote.dx < 0 ||
+        remote.dy < 0 ||
+        remote.dx > remoteSize.width ||
+        remote.dy > remoteSize.height) {
+      return null;
+    }
+
+    if (scalingMode == 'fill') {
+      final scale = math.max(
+        viewportSize.width / remoteSize.width,
+        viewportSize.height / remoteSize.height,
+      );
+      final displayedW = remoteSize.width * scale;
+      final displayedH = remoteSize.height * scale;
+      final cropX = (displayedW - viewportSize.width) / 2;
+      final cropY = (displayedH - viewportSize.height) / 2;
+      return Offset(remote.dx * scale - cropX, remote.dy * scale - cropY);
+    }
+
+    final rect = _contentRect();
+    return Offset(
+      rect.left + (remote.dx / remoteSize.width) * rect.width,
+      rect.top + (remote.dy / remoteSize.height) * rect.height,
+    );
+  }
+
   Rect _contentRect() {
     final rw = remoteSize.width;
     final rh = remoteSize.height;

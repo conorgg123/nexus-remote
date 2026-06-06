@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -72,6 +71,9 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
   VoidCallback? _rendererListener;
   DateTime? _lastRenderTelemetryAt;
   Size _lastStageSize = Size.zero;
+  Rect? _activeStreamCrop;
+  String? _focusedWindowTitle;
+  Offset? _remoteCursor;
 
   bool get _isMacHost => _device?.platform == DevicePlatform.macos;
 
@@ -332,7 +334,7 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
     }
 
     final selectedMonitor = _selectedMonitor(session);
-    final remoteSize = _remoteDesktopSize(session);
+    final remoteSize = _fullRemoteDesktopSize(session);
     if (remoteSize.width <= 0 || remoteSize.height <= 0) return;
 
     final fullRemote = Offset.zero & remoteSize;
@@ -349,47 +351,35 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
       return;
     }
 
-    final screen = MediaQuery.sizeOf(context);
-    final isLandscape = screen.width > screen.height;
-    final padding = MediaQuery.paddingOf(context);
-    final headerReserve =
-        _showToolbar && isLandscape ? padding.top + 76.0 : 0.0;
-    final toolbarReserve = _showToolbar && isLandscape ? 116.0 : 0.0;
-    final visibleHeight = math.max(
-      120.0,
-      viewport.height - headerReserve - toolbarReserve,
-    );
-    final visibleCenter = Offset(
-      viewport.width / 2,
-      headerReserve + visibleHeight / 2,
-    );
-    final baseScale = math.min(
-      viewport.width / remoteSize.width,
-      viewport.height / remoteSize.height,
-    );
-    const maxPixelScale = 12.0;
-    final desiredScale = math
-        .min(viewport.width * 0.98 / target.width,
-            visibleHeight * 0.98 / target.height)
-        .clamp(baseScale, baseScale * maxPixelScale)
-        .toDouble();
-    final pixelScale =
-        (desiredScale / baseScale).clamp(1.0, maxPixelScale).toDouble();
-    final actualScale = baseScale * pixelScale;
-    final remoteCenter = target.center;
-    final contentOrigin = Offset(
-      (viewport.width - remoteSize.width * actualScale) / 2,
-      (viewport.height - remoteSize.height * actualScale) / 2,
-    );
-    final pan = visibleCenter - (contentOrigin + remoteCenter * actualScale);
-
-    unawaited(ref.read(settingsProvider.notifier).setScalingMode('pixel'));
+    session.setStreamCrop(target);
+    unawaited(ref.read(settingsProvider.notifier).setScalingMode('fit'));
     setState(() {
-      _currentScale = pixelScale;
-      _scaleStart = pixelScale;
-      _panOffset = pan;
-      _panStart = pan;
+      _activeStreamCrop = target;
+      _focusedWindowTitle = window.title;
+      _showToolbar = false;
+      _showKeyboard = false;
+      _currentScale = 1.0;
+      _scaleStart = 1.0;
+      _panOffset = Offset.zero;
+      _panStart = Offset.zero;
       _scaleFocalStart = Offset.zero;
+      _remoteCursor = null;
+    });
+  }
+
+  void _exitWindowFocusMode() {
+    _session?.clearStreamCrop();
+    unawaited(ref.read(settingsProvider.notifier).setScalingMode('fit'));
+    setState(() {
+      _activeStreamCrop = null;
+      _focusedWindowTitle = null;
+      _showToolbar = true;
+      _currentScale = 1.0;
+      _scaleStart = 1.0;
+      _panOffset = Offset.zero;
+      _panStart = Offset.zero;
+      _scaleFocalStart = Offset.zero;
+      _remoteCursor = null;
     });
   }
 
@@ -546,6 +536,12 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
           Positioned.fill(child: _buildVideoRenderer(session, scalingMode)),
         if (session != null)
           Positioned.fill(child: _buildGestureLayer(session, settings)),
+        if (session != null)
+          Positioned.fill(
+            child: IgnorePointer(
+              child: _buildCursorOverlay(session, scalingMode),
+            ),
+          ),
         sessionState.when(
           data: (state) => state == SessionState.connected
               ? const SizedBox.shrink()
@@ -554,6 +550,18 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
           error: (e, _) => _buildErrorOverlay(e.toString()),
         ),
         if (waitingForVideo) _buildWaitingForVideoOverlay(),
+        Positioned(
+          top: MediaQuery.paddingOf(context).top + 8,
+          left: 12,
+          child: _buildInputModeHint(settings),
+        ),
+        if (_focusedWindowTitle != null)
+          Positioned(
+            top: MediaQuery.paddingOf(context).top + 56,
+            left: 12,
+            right: 12,
+            child: _buildWindowFocusChip(),
+          ),
         Positioned(
           top: MediaQuery.paddingOf(context).top + 8,
           right: 12,
@@ -655,6 +663,11 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
       children: [
         Positioned.fill(child: _buildVideoRenderer(session, scalingMode)),
         Positioned.fill(child: _buildGestureLayer(session, settings)),
+        Positioned.fill(
+          child: IgnorePointer(
+            child: _buildCursorOverlay(session, scalingMode),
+          ),
+        ),
         sessionState.when(
           data: (state) => state == SessionState.connected
               ? const SizedBox.shrink()
@@ -663,7 +676,119 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
           error: (e, _) => _buildErrorOverlay(e.toString()),
         ),
         if (waitingForVideo) _buildWaitingForVideoOverlay(),
+        Positioned(top: 10, left: 10, child: _buildInputModeHint(settings)),
+        if (_focusedWindowTitle != null)
+          Positioned(
+            top: 52,
+            left: 10,
+            right: 10,
+            child: _buildWindowFocusChip(),
+          ),
       ],
+    );
+  }
+
+  Widget _buildCursorOverlay(WebRTCSession session, String scalingMode) {
+    final cursor = _remoteCursor;
+    if (cursor == null) return const SizedBox.shrink();
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final mapper = _mapperForViewport(
+          session,
+          Size(constraints.maxWidth, constraints.maxHeight),
+          scalingMode,
+        );
+        final local = mapper.mapRemoteToLocal(cursor);
+        if (local == null) return const SizedBox.shrink();
+        return Stack(
+          children: [
+            Positioned(
+              left: local.dx - 2,
+              top: local.dy - 2,
+              child: Transform.rotate(
+                angle: -0.55,
+                child: const Icon(
+                  Icons.navigation,
+                  color: Colors.white,
+                  size: 22,
+                  shadows: [
+                    Shadow(color: Colors.black, blurRadius: 6),
+                    Shadow(color: NexusTheme.primary, blurRadius: 10),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildInputModeHint(AppSettings settings) {
+    final text = settings.trackpadMode
+        ? 'Tap clicks point · Drag moves cursor'
+        : 'Tap clicks point · Drag follows finger';
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: 0.62),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: NexusTheme.border.withValues(alpha: 0.72)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.ads_click, size: 14, color: NexusTheme.primary),
+            const SizedBox(width: 6),
+            Text(
+              text,
+              style: const TextStyle(
+                color: NexusTheme.textPrimary,
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildWindowFocusChip() {
+    return Material(
+      color: Colors.transparent,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(
+          color: NexusTheme.surface.withValues(alpha: 0.88),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: NexusTheme.primary.withValues(alpha: 0.35)),
+        ),
+        child: Row(
+          children: [
+            const Icon(Icons.filter_center_focus,
+                size: 18, color: NexusTheme.primary),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                _focusedWindowTitle ?? 'Focused window',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: NexusTheme.textPrimary,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ),
+            TextButton.icon(
+              onPressed: _exitWindowFocusMode,
+              icon: const Icon(Icons.fullscreen_exit, size: 16),
+              label: const Text('Exit'),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -1091,6 +1216,9 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
       'renderer':
           '${_diagnostics.rendererWidth}x${_diagnostics.rendererHeight}',
       'render_video': _diagnostics.renderVideo,
+      'stream_crop': _activeStreamCrop == null
+          ? ''
+          : '${_activeStreamCrop!.left.round()},${_activeStreamCrop!.top.round()},${_activeStreamCrop!.width.round()}x${_activeStreamCrop!.height.round()}',
       'stage': stageSize == null
           ? ''
           : '${stageSize.width.toStringAsFixed(0)}x${stageSize.height.toStringAsFixed(0)}',
@@ -1135,9 +1263,29 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
   }
 
   Size _remoteDesktopSize(WebRTCSession session) {
+    final crop = _activeStreamCrop;
+    if (crop != null) return crop.size;
+    return _fullRemoteDesktopSize(session);
+  }
+
+  Size _fullRemoteDesktopSize(WebRTCSession session) {
     final selected = _selectedMonitor(session);
     if (selected == null) return const Size(1920, 1080);
     return Size(selected.width.toDouble(), selected.height.toDouble());
+  }
+
+  Offset _streamPointToHostPoint(Offset point) {
+    final crop = _activeStreamCrop;
+    if (crop == null) return point;
+    return point + crop.topLeft;
+  }
+
+  Offset _clampStreamPoint(Offset point, WebRTCSession session) {
+    final size = _remoteDesktopSize(session);
+    return Offset(
+      point.dx.clamp(0.0, size.width),
+      point.dy.clamp(0.0, size.height),
+    );
   }
 
   RemoteCoordinateMapper _mapperForViewport(
@@ -1188,7 +1336,9 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
     for (final op in ops) {
       switch (op.type) {
         case 'move':
-          session.sendMouseMove(op.x, op.y);
+          final hostPoint = _streamPointToHostPoint(Offset(op.x, op.y));
+          session.sendMouseMove(hostPoint.dx, hostPoint.dy);
+          setState(() => _remoteCursor = Offset(op.x, op.y));
         case 'down':
           session.sendMouseClick(op.button, true);
         case 'up':
@@ -1246,11 +1396,19 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
               );
               if (move != Offset.zero) {
                 session.sendMouseMove(move.dx, move.dy, relative: true);
+                final cursor = _remoteCursor;
+                if (cursor != null) {
+                  setState(() {
+                    _remoteCursor = _clampStreamPoint(cursor + move, session);
+                  });
+                }
               }
             } else {
               final remote = mapper.mapLocalToRemote(event.localPosition);
               if (remote != null) {
-                session.sendMouseMove(remote.dx, remote.dy);
+                final hostPoint = _streamPointToHostPoint(remote);
+                session.sendMouseMove(hostPoint.dx, hostPoint.dy);
+                setState(() => _remoteCursor = remote);
               }
             }
             _tapDownPosition = event.localPosition;
@@ -1263,6 +1421,9 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
                 event.localPosition,
                 'left',
               );
+              if (!_showKeyboard) {
+                setState(() => _showKeyboard = true);
+              }
               if (settings.hapticFeedback) HapticFeedback.selectionClick();
             }
             _pointers.remove(event.pointer);

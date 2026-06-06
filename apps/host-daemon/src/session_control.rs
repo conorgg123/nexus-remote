@@ -6,11 +6,20 @@ use serde_json::json;
 use crate::capture::{CaptureConfig, MonitorInfo, ScreenCapturer};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamRegion {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StreamSettings {
     pub target_fps: u32,
     pub max_width: u32,
     pub bitrate_kbps: u32,
     pub selected_monitor: usize,
+    pub crop_region: Option<StreamRegion>,
 }
 
 pub struct SessionControl {
@@ -20,6 +29,7 @@ pub struct SessionControl {
     max_width: u32,
     bitrate_kbps: u32,
     adjust_for_network: bool,
+    crop_region: Option<StreamRegion>,
 }
 
 impl SessionControl {
@@ -40,6 +50,7 @@ impl SessionControl {
             max_width: selected_width.clamp(320, 1280),
             bitrate_kbps: bitrate_kbps.clamp(500, 50_000),
             adjust_for_network: true,
+            crop_region: None,
         })
     }
 
@@ -61,6 +72,7 @@ impl SessionControl {
             max_width: self.max_width(),
             bitrate_kbps: self.bitrate_kbps(),
             selected_monitor: self.selected_monitor,
+            crop_region: self.crop_region,
         }
     }
 
@@ -121,6 +133,16 @@ impl SessionControl {
                 .bitrate_kbps
                 .min(bandwidth_to_bitrate_kbps(mbps).max(1_000));
         }
+        if let Some(crop) = value.get("stream_crop") {
+            self.crop_region = parse_stream_region(crop, self.selected_monitor())?;
+        }
+        if value
+            .get("clear_stream_crop")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+        {
+            self.crop_region = None;
+        }
         Ok(())
     }
 
@@ -129,6 +151,7 @@ impl SessionControl {
             anyhow::bail!("Invalid monitor index: {}", index);
         }
         self.selected_monitor = index;
+        self.crop_region = None;
         Ok(())
     }
 
@@ -158,6 +181,46 @@ impl SessionControl {
     }
 }
 
+fn parse_stream_region(
+    value: &serde_json::Value,
+    monitor: Option<&MonitorInfo>,
+) -> Result<Option<StreamRegion>> {
+    let Some(monitor) = monitor else {
+        return Ok(None);
+    };
+    let x = value.get("x").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u32;
+    let y = value.get("y").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u32;
+    let width = value
+        .get("width")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0)
+        .max(0) as u32;
+    let height = value
+        .get("height")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0)
+        .max(0) as u32;
+    if width < 64 || height < 64 {
+        return Ok(None);
+    }
+    if x >= monitor.width || y >= monitor.height {
+        return Ok(None);
+    }
+    let right = x.saturating_add(width).min(monitor.width);
+    let bottom = y.saturating_add(height).min(monitor.height);
+    let clipped_width = right.saturating_sub(x);
+    let clipped_height = bottom.saturating_sub(y);
+    if clipped_width < 64 || clipped_height < 64 {
+        return Ok(None);
+    }
+    Ok(Some(StreamRegion {
+        x,
+        y,
+        width: clipped_width,
+        height: clipped_height,
+    }))
+}
+
 fn stream_resolution_preset(preset: &str) -> (u32, u32) {
     match preset {
         "low" => (640, 1_500),
@@ -185,5 +248,61 @@ fn bandwidth_to_bitrate_kbps(mbps: u32) -> u32 {
         6..=15 => 3_000,
         16..=40 => 6_000,
         _ => 10_000,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn monitor() -> MonitorInfo {
+        MonitorInfo {
+            index: 0,
+            name: "Test".to_string(),
+            width: 1920,
+            height: 1080,
+            x: 0,
+            y: 0,
+            is_primary: true,
+            scale_factor: 1.0,
+        }
+    }
+
+    #[test]
+    fn parse_stream_region_clips_to_monitor() {
+        let value = json!({
+            "x": 1800,
+            "y": 900,
+            "width": 400,
+            "height": 400,
+        });
+
+        let region = parse_stream_region(&value, Some(&monitor()))
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(
+            region,
+            StreamRegion {
+                x: 1800,
+                y: 900,
+                width: 120,
+                height: 180,
+            }
+        );
+    }
+
+    #[test]
+    fn parse_stream_region_rejects_tiny_crop() {
+        let value = json!({
+            "x": 0,
+            "y": 0,
+            "width": 20,
+            "height": 20,
+        });
+
+        assert!(parse_stream_region(&value, Some(&monitor()))
+            .unwrap()
+            .is_none());
     }
 }

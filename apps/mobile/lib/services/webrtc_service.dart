@@ -13,17 +13,28 @@ import '../providers/server_config_provider.dart';
 import '../providers/theme_provider.dart';
 import '../models/monitor.dart';
 import '../models/remote_window.dart';
+import '../utils/adaptive_quality.dart';
 
 class ConnectionQuality {
   final int latencyMs;
   final int packetLoss;
   final int bitrate;
+  final int decodedFps;
+  final String resolution;
+  final String renderMode;
+  final String adaptiveProfile;
+  final String reason;
   final String status;
 
   const ConnectionQuality({
     this.latencyMs = 0,
     this.packetLoss = 0,
     this.bitrate = 0,
+    this.decodedFps = 0,
+    this.resolution = '',
+    this.renderMode = 'unknown',
+    this.adaptiveProfile = 'ultra',
+    this.reason = '',
     this.status = 'unknown',
   });
 
@@ -214,6 +225,22 @@ class SessionConnectOptions {
       streamResolution: settings.streamResolution,
     );
   }
+
+  SessionConnectOptions copyWith({
+    int? targetFps,
+    int? bandwidthLimitMbps,
+    String? streamResolution,
+  }) {
+    return SessionConnectOptions(
+      preferredTransport: preferredTransport,
+      useNearestRelay: useNearestRelay,
+      targetFps: targetFps ?? this.targetFps,
+      colorDepth: colorDepth,
+      adjustForNetwork: adjustForNetwork,
+      bandwidthLimitMbps: bandwidthLimitMbps ?? this.bandwidthLimitMbps,
+      streamResolution: streamResolution ?? this.streamResolution,
+    );
+  }
 }
 
 class WebRTCSession {
@@ -250,6 +277,11 @@ class WebRTCSession {
   bool _frameProbeInFlight = false;
   int _reconnectAttempt = 0;
   int? _selectedMonitor;
+  int _lastStatsBytes = 0;
+  int _lastStatsFramesDecoded = 0;
+  DateTime? _lastStatsAt;
+  final AdaptiveQualityController _adaptiveQuality =
+      AdaptiveQualityController();
   static const _maxReconnectAttempts = 10;
   final List<Map<String, dynamic>> _pendingInputEvents = [];
   final List<RTCIceCandidate> _pendingRemoteCandidates = [];
@@ -849,6 +881,27 @@ class WebRTCSession {
     _sendInputEvent({'type': 'focus_window', 'hwnd': hwnd});
   }
 
+  void setStreamCrop(ui.Rect region) {
+    _sendInputEvent({
+      'type': 'session_config',
+      'stream_crop': {
+        'x': region.left.round(),
+        'y': region.top.round(),
+        'width': region.width.round(),
+        'height': region.height.round(),
+      },
+    });
+    _pushSessionPreferences();
+  }
+
+  void clearStreamCrop() {
+    _sendInputEvent({
+      'type': 'session_config',
+      'clear_stream_crop': true,
+    });
+    _pushSessionPreferences();
+  }
+
   void sendKeyChord(
     String key, {
     bool ctrl = false,
@@ -994,6 +1047,9 @@ class WebRTCSession {
     _remoteStream = null;
     _remoteVideoTrack = null;
     _latestHostFrame = null;
+    _lastStatsAt = null;
+    _lastStatsBytes = 0;
+    _lastStatsFramesDecoded = 0;
     _frameProbeInFlight = false;
     _ownsRemoteStream = false;
     _remoteDescriptionSet = false;
@@ -1030,6 +1086,8 @@ class WebRTCSession {
     final sourceHeight = _coerceInt(map['source_height']) ?? 0;
     final sourceBytes = _coerceInt(map['source_bytes']) ?? 0;
     final sourceMean = _coerceInt(map['source_mean']) ?? 0;
+    final cropWidth = _coerceInt(map['crop_width']) ?? 0;
+    final cropHeight = _coerceInt(map['crop_height']) ?? 0;
     final fallbackSeq = _coerceInt(map['fallback_seq']) ?? 0;
     final fallbackWidth = _coerceInt(map['fallback_width']) ?? 0;
     final fallbackHeight = _coerceInt(map['fallback_height']) ?? 0;
@@ -1037,8 +1095,11 @@ class WebRTCSession {
     final samples = _coerceInt(map['samples_sent']) ?? 0;
     final packets = _coerceInt(map['rtp_packets_sent']) ?? 0;
     final rtpBytes = _coerceInt(map['rtp_bytes_sent']) ?? 0;
+    final crop =
+        cropWidth > 0 && cropHeight > 0 ? ' crop=${cropWidth}x$cropHeight' : '';
     return 'codec=$codec pc=$pc ice=$ice '
         'src=${sourceWidth}x$sourceHeight ${sourceBytes}B mean=$sourceMean '
+        '$crop '
         'fb=#$fallbackSeq ${fallbackWidth}x$fallbackHeight ${fallbackBytes}B '
         'h264=$samples rtp=$packets/${rtpBytes}B';
   }
@@ -1053,6 +1114,7 @@ class WebRTCSession {
         var latency = 0;
         var packetLoss = 0;
         var bitrate = 0;
+        var decodedFps = 0;
 
         for (final report in stats) {
           if (report.type == 'candidate-pair' &&
@@ -1067,7 +1129,21 @@ class WebRTCSession {
             final framesDecoded = report.values['framesDecoded'] ?? 0;
             final framesReceived = report.values['framesReceived'] ?? 0;
             final keyFramesDecoded = report.values['keyFramesDecoded'] ?? 0;
-            bitrate = bytesReceived ~/ 1024;
+            final now = DateTime.now();
+            final previousAt = _lastStatsAt;
+            if (previousAt != null) {
+              final seconds =
+                  now.difference(previousAt).inMilliseconds / 1000.0;
+              if (seconds > 0) {
+                final byteDelta = bytesReceived - _lastStatsBytes;
+                final frameDelta = framesDecoded - _lastStatsFramesDecoded;
+                bitrate = ((byteDelta * 8) / 1000 / seconds).round();
+                decodedFps = (frameDelta / seconds).round();
+              }
+            }
+            _lastStatsAt = now;
+            _lastStatsBytes = bytesReceived;
+            _lastStatsFramesDecoded = framesDecoded;
             _updateRendererDiagnostics();
             _updateDiagnostics(
               inboundBytes: bytesReceived,
@@ -1075,6 +1151,15 @@ class WebRTCSession {
               framesReceived: framesReceived,
               keyFramesDecoded: keyFramesDecoded,
               packetsLost: packetLoss,
+            );
+            _maybeAdaptQuality(
+              AdaptiveQualitySample(
+                latencyMs: latency,
+                packetsLost: packetLoss,
+                decodedFps: decodedFps,
+                framesDecoded: framesDecoded,
+                framesReceived: framesReceived,
+              ),
             );
             _logDebug(
               'inbound video → bytes=$bytesReceived '
@@ -1090,11 +1175,39 @@ class WebRTCSession {
           latencyMs: latency,
           packetLoss: packetLoss,
           bitrate: bitrate,
+          decodedFps: decodedFps,
+          resolution:
+              '${_diagnostics.rendererWidth}x${_diagnostics.rendererHeight}',
+          renderMode: _diagnostics.videoRenderMode,
+          adaptiveProfile: _connectOptions.streamResolution,
+          reason: _adaptiveQuality.current.reason,
           status:
               latency < 50 ? 'excellent' : (latency < 100 ? 'good' : 'poor'),
         ));
       } catch (_) {}
     });
+  }
+
+  void _maybeAdaptQuality(AdaptiveQualitySample sample) {
+    if (!_connectOptions.adjustForNetwork) return;
+    final decision = _adaptiveQuality.observe(sample);
+    if (decision.streamResolution == _connectOptions.streamResolution &&
+        decision.targetFps == _connectOptions.targetFps &&
+        decision.bandwidthMbps == _connectOptions.bandwidthLimitMbps) {
+      return;
+    }
+
+    _connectOptions = _connectOptions.copyWith(
+      streamResolution: decision.streamResolution,
+      targetFps: decision.targetFps,
+      bandwidthLimitMbps: decision.bandwidthMbps,
+    );
+    _logDebug(
+      'adaptive quality → ${decision.streamResolution} '
+      '${decision.targetFps}fps ${decision.bandwidthMbps}Mbps '
+      '(${decision.reason})',
+    );
+    _pushSessionPreferences();
   }
 
   void _startFrameProbe() {

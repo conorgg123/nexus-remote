@@ -110,13 +110,17 @@ class RecentScreen extends ConsumerWidget {
                               ? DeviceCardWidget(
                                   device: device,
                                   latencyMs: online ? 24 : null,
+                                  trustedReconnect: entry.trustedAt != null,
                                   onConnect: () => context
                                       .push('/session/${entry.deviceId}'),
                                 )
                               : ListTile(
                                   title: Text(entry.deviceName),
                                   subtitle: Text(
-                                      'Last seen ${_formatRelative(entry.connectedAt)}'),
+                                    entry.trustedAt == null
+                                        ? 'Last seen ${_formatRelative(entry.connectedAt)}'
+                                        : 'Trusted reconnect · ${_formatRelative(entry.connectedAt)}',
+                                  ),
                                   trailing: IconButton(
                                     icon: const Icon(Icons.link),
                                     onPressed: () => context

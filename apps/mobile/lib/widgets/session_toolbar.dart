@@ -77,13 +77,13 @@ class SessionToolbar extends ConsumerWidget {
             children: [
               _ToolbarButton(
                 icon: Icons.keyboard_alt_outlined,
-                label: 'Keyboard',
+                label: keyboardVisible ? 'Typing' : 'Type',
                 isActive: keyboardVisible,
                 onPressed: onKeyboardToggle,
               ),
               _ToolbarButton(
                 icon: Icons.near_me_outlined,
-                label: 'Trackpad',
+                label: trackpadActive ? 'Drag' : 'Direct',
                 isActive: trackpadActive,
                 onPressed: onTrackpadToggle,
               ),
@@ -180,7 +180,8 @@ class SessionToolbar extends ConsumerWidget {
               const SizedBox(height: 16),
               SwitchListTile(
                 title: const Text('Trackpad mode'),
-                subtitle: const Text('Swipe to move cursor'),
+                subtitle:
+                    const Text('Tap clicks exact point; drag moves cursor'),
                 value: settings.trackpadMode,
                 onChanged: (v) =>
                     ref.read(settingsProvider.notifier).setTrackpadMode(v),
