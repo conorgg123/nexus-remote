@@ -85,7 +85,9 @@ pub struct ScreenCapturer {
     selected_monitor: usize,
     #[cfg(target_os = "windows")]
     capturer: Option<DxgiCapturer>,
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    capturer: Option<MacCapturer>,
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     capturer: Option<GenericCapturer>,
 }
 
@@ -208,7 +210,57 @@ impl ScreenCapturer {
         Ok(monitors)
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    pub fn enumerate_monitors() -> Result<Vec<MonitorInfo>> {
+        use core_graphics::display::CGDisplay;
+
+        let displays = scrap::Display::all().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let cg_displays = CGDisplay::active_displays().unwrap_or_default();
+        let main_display_id = CGDisplay::main().id;
+        let mut monitors = Vec::new();
+
+        for (index, display) in displays.iter().enumerate() {
+            let capture_width = display.width() as u32;
+            let capture_height = display.height() as u32;
+            let cg_display = cg_displays.get(index).map(|id| CGDisplay::new(*id));
+
+            let (x, y, scale_factor, is_primary) = if let Some(cg_display) = cg_display {
+                let bounds = cg_display.bounds();
+                let point_width = bounds.size.width.max(1.0);
+                let point_height = bounds.size.height.max(1.0);
+                let scale_x = capture_width as f64 / point_width;
+                let scale_y = capture_height as f64 / point_height;
+                let scale_factor = ((scale_x + scale_y) / 2.0).max(0.1);
+                (
+                    (bounds.origin.x * scale_x).round() as i32,
+                    (bounds.origin.y * scale_y).round() as i32,
+                    scale_factor as f32,
+                    cg_display.id == main_display_id,
+                )
+            } else {
+                (0, 0, 1.0, index == 0)
+            };
+
+            monitors.push(MonitorInfo {
+                index,
+                name: format!("Display {}", index + 1),
+                width: capture_width,
+                height: capture_height,
+                x,
+                y,
+                is_primary,
+                scale_factor,
+            });
+        }
+
+        if monitors.is_empty() {
+            anyhow::bail!("no displays");
+        }
+
+        Ok(monitors)
+    }
+
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     pub fn enumerate_monitors() -> Result<Vec<MonitorInfo>> {
         // Generic fallback
         Ok(vec![MonitorInfo {
@@ -261,7 +313,7 @@ impl ScreenCapturer {
     /// Drop any active DXGI duplication handle so another session can capture.
     pub fn release_capturer(&mut self) {
         if self.capturer.take().is_some() {
-            debug!("DXGI capturer released");
+            debug!("screen capturer released");
         }
     }
 
@@ -287,7 +339,25 @@ impl ScreenCapturer {
         Ok(())
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    pub fn initialize(&mut self) -> Result<()> {
+        let (monitor_index, width, height) = {
+            let monitor = &self.monitors[self.selected_monitor];
+            (self.selected_monitor, monitor.width, monitor.height)
+        };
+
+        self.release_capturer();
+        self.capturer = Some(MacCapturer::new(self.selected_monitor)?);
+
+        info!(
+            "macOS capturer initialized for monitor {} ({}x{})",
+            monitor_index, width, height
+        );
+
+        Ok(())
+    }
+
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     pub fn initialize(&mut self) -> Result<()> {
         self.capturer = Some(GenericCapturer::new(self.selected_monitor)?);
         Ok(())
@@ -379,6 +449,66 @@ impl ScreenCapturer {
         }
 
         Ok(())
+    }
+}
+
+/// macOS capturer backed by scrap / CGDisplayStream.
+#[cfg(target_os = "macos")]
+pub struct MacCapturer {
+    monitor_index: usize,
+    width: u32,
+    height: u32,
+    inner: scrap::Capturer,
+}
+
+#[cfg(target_os = "macos")]
+impl MacCapturer {
+    pub fn new(monitor_index: usize) -> Result<Self> {
+        let mut displays =
+            scrap::Display::all().map_err(|e| anyhow::anyhow!("enumerate displays: {e}"))?;
+        if monitor_index >= displays.len() {
+            anyhow::bail!("invalid monitor {monitor_index}");
+        }
+
+        let display = displays.remove(monitor_index);
+        let width = display.width() as u32;
+        let height = display.height() as u32;
+        let inner = scrap::Capturer::new(display).map_err(|e| {
+            if !crate::macos_permissions::screen_recording_granted() {
+                anyhow::anyhow!(
+                    "open macOS capturer: Screen Recording permission missing for Nexus Host. Enable it in System Settings > Privacy & Security > Screen & System Audio Recording, then restart Nexus Host."
+                )
+            } else {
+                anyhow::anyhow!("open macOS capturer: {e}")
+            }
+        })?;
+
+        Ok(Self {
+            monitor_index,
+            width,
+            height,
+            inner,
+        })
+    }
+
+    pub fn capture(&mut self) -> Result<Option<CapturedFrame>> {
+        match self.inner.frame() {
+            Ok(frame) => {
+                let stride = (frame.len() / self.height as usize) as u32;
+                Ok(Some(CapturedFrame {
+                    width: self.width,
+                    height: self.height,
+                    stride,
+                    data: frame.to_vec(),
+                    timestamp: std::time::Instant::now(),
+                    monitor_index: self.monitor_index,
+                    cursor_position: None,
+                    cursor_visible: true,
+                }))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(None),
+            Err(e) => Err(anyhow::anyhow!("capture frame: {e}")),
+        }
     }
 }
 
@@ -484,12 +614,12 @@ fn diagnose_dxgi_error(err: &std::io::Error, operation: &str) -> String {
 }
 
 /// Generic capturer for non-Windows platforms
-#[cfg(not(target_os = "windows"))]
+#[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
 pub struct GenericCapturer {
     monitor_index: usize,
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
 impl GenericCapturer {
     pub fn new(monitor_index: usize) -> Result<Self> {
         Ok(Self { monitor_index })

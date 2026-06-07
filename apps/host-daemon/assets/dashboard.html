@@ -59,6 +59,11 @@
     .log-line { padding: 4px 0; color: var(--muted); }
     .log-line .lvl-info { color: var(--blue); }
     .log-line .lvl-warn { color: var(--amber); }
+    .live-frame {
+      width: 100%; aspect-ratio: 16 / 9; object-fit: contain; background: #000;
+      border: 1px solid var(--border); border-radius: 10px; display: block;
+    }
+    .live-frame-meta { margin-top: 8px; font-family: 'JetBrains Mono', monospace; font-size: 11px; color: var(--muted); }
     .footer-bar { display: flex; justify-content: space-between; align-items: center; padding: 12px 28px; background: var(--surface); border-top: 1px solid var(--border); font-size: 13px; color: var(--muted); }
     .toggle-on { color: var(--green); font-weight: 600; }
     .toggle-off { color: var(--red); font-weight: 600; }
@@ -128,6 +133,15 @@
         <div class="grid-2">
           <div class="card"><div class="section-title">Network snapshot</div><div class="kv"><span>Local IP</span><span id="local-ip">—</span></div><div class="kv"><span>Signaling</span><span id="signaling-status">—</span></div><div class="kv"><span>Relay</span><span id="host-relay-label">—</span></div></div>
           <div class="card"><div class="section-title">Recent Sessions</div><div id="sessions-preview"></div></div>
+        </div>
+        <div class="card">
+          <div class="section-title">Live frame preview</div>
+          <img id="live-frame" class="live-frame" alt="Waiting for live desktop frame">
+          <div class="live-frame-meta" id="live-frame-meta">No mobile session frames yet</div>
+        </div>
+        <div class="card">
+          <div class="section-title">iPhone render state</div>
+          <div class="live-frame-meta" id="client-render-state">No iPhone render telemetry yet</div>
         </div>
         <div class="grid-2">
           <div class="card"><div class="section-title">Activity log</div><div class="log-list" id="log-preview" style="max-height:180px"></div></div>
@@ -376,6 +390,8 @@
       setChecked('set-autostart', d.auto_start);
       renderSessions(d.recent_sessions ? d.recent_sessions.slice(0, 3) : [], 'sessions-preview', 'No sessions yet');
       renderSessions(d.recent_sessions || [], 'sessions-full', 'No sessions yet');
+      renderLiveFrame(d);
+      renderClientRenderState(d);
       renderLogs(d);
       renderLogPreview(d);
       } catch (err) {
@@ -394,6 +410,43 @@
     function setChecked(id, value) {
       var el = document.getElementById(id);
       if (el) el.checked = !!value;
+    }
+
+    function renderLiveFrame(d) {
+      var img = document.getElementById('live-frame');
+      var meta = document.getElementById('live-frame-meta');
+      if (!img || !meta) return;
+      var seq = Number(d.latest_frame_sequence) || 0;
+      if (!seq) {
+        img.removeAttribute('src');
+        meta.textContent = 'No mobile session frames yet';
+        return;
+      }
+      img.src = '/api/latest-frame.jpg?seq=' + seq + '&t=' + Date.now();
+      meta.textContent = '#' + seq + ' · ' + d.latest_frame_width + 'x' + d.latest_frame_height +
+        ' · ' + d.latest_frame_bytes + 'B · age ' + d.latest_frame_age_ms + 'ms';
+    }
+
+    function renderClientRenderState(d) {
+      var el = document.getElementById('client-render-state');
+      if (!el) return;
+      var state = d.client_render_state;
+      if (!state) {
+        el.textContent = 'No iPhone render telemetry yet';
+        return;
+      }
+      el.textContent = [
+        'event=' + (state.event || '?'),
+        'view=' + (state.view || '?'),
+        'frame_rx=' + (state.frame_rx || 0),
+        'fallback=#' + (state.fallback_seq || 0),
+        (state.fallback_width || 0) + 'x' + (state.fallback_height || 0),
+        (state.fallback_bytes || 0) + 'B',
+        'view_seq=' + (state.fallback_view_seq || 0),
+        'stage=' + (state.stage || '?'),
+        'decode_error=' + (state.fallback_decode_error || 'none'),
+        'age=' + (d.client_render_state_age_ms || 0) + 'ms'
+      ].join(' · ');
     }
 
     function updatePairingExpiry() {

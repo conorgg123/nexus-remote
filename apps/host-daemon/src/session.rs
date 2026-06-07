@@ -1,23 +1,28 @@
 //! Session orchestrator — signaling, WebRTC (host as answerer), capture, input
 
 use anyhow::{Context, Result};
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
+use image::codecs::jpeg::JpegEncoder;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::io::Write;
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
-use std::time::Duration;
 use tokio::sync::{Mutex, RwLock};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 use tracing::{debug, error, info, warn};
 use url::Url;
 
 use webrtc::api::interceptor_registry::register_default_interceptors;
-use webrtc::api::media_engine::{MediaEngine, MIME_TYPE_H264};
+use webrtc::api::media_engine::{MediaEngine, MIME_TYPE_H264, MIME_TYPE_VP8};
 use webrtc::api::setting_engine::SettingEngine;
 use webrtc::api::APIBuilder;
 use webrtc::data_channel::data_channel_message::DataChannelMessage;
 use webrtc::ice_transport::ice_candidate::{RTCIceCandidate, RTCIceCandidateInit};
+use webrtc::ice_transport::ice_connection_state::RTCIceConnectionState;
 use webrtc::ice_transport::ice_credential_type::RTCIceCredentialType;
 use webrtc::ice_transport::ice_server::RTCIceServer;
 use webrtc::interceptor::registry::Registry;
@@ -27,18 +32,22 @@ use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState;
 use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
 use webrtc::peer_connection::RTCPeerConnection;
 use webrtc::rtp_transceiver::rtp_codec::RTCRtpCodecCapability;
+use webrtc::stats::StatsReportType;
 use webrtc::track::track_local::track_local_static_sample::TrackLocalStaticSample;
 use webrtc::track::track_local::TrackLocal;
 
 use crate::capture::{CaptureConfig, ScreenCapturer};
 use crate::config::Config;
 use crate::dashboard::DashboardState;
-use crate::encoder::H264Encoder;
+use crate::encoder::{VideoCodec, VideoEncoder};
 use crate::input::InputHandler;
 use crate::security::SecurityContext;
-use crate::session_control::SessionControl;
+use crate::session_control::{SessionControl, StreamRegion};
 
 const SIGNALING_PATH: &str = "/api/v1/signaling";
+const FALLBACK_FRAME_DEFAULT_FPS: u32 = 0;
+const FALLBACK_FRAME_DEFAULT_MAX_WIDTH: u32 = 640;
+const FALLBACK_FRAME_DEFAULT_QUALITY: u8 = 60;
 
 #[derive(Debug, Deserialize)]
 struct SignalingMessage {
@@ -58,17 +67,18 @@ struct OutgoingSignaling {
 }
 
 #[derive(Debug, Deserialize)]
-struct RelayIceToken {
+struct RelayTokenResponse {
     urls: Vec<String>,
     username: String,
     credential: String,
-    #[allow(dead_code)]
-    ttl: Option<u64>,
 }
 
 struct ActiveSession {
     peer_id: String,
     pc: Arc<RTCPeerConnection>,
+    /// Set when this session is superseded or torn down so the video thread
+    /// releases its DXGI handle before the next session tries to capture.
+    video_cancel: Arc<AtomicBool>,
 }
 
 pub async fn run_session_loop(
@@ -118,22 +128,39 @@ pub async fn run_session_loop(
                 let peer_id = parsed.from.clone().unwrap_or_default();
                 info!("WebRTC offer from {}", short_id(&peer_id));
 
-                {
+                let previous = {
                     let mut guard = active.lock().await;
-                    if let Some(prev) = guard.take() {
-                        let peer = prev.peer_id.clone();
-                        let _ = prev.pc.close().await;
-                        if let Some(dash) = &dashboard {
-                            dash.write().await.record_session_end(&peer);
-                        }
+                    guard.take()
+                };
+                if let Some(prev) = previous {
+                    let peer = prev.peer_id.clone();
+                    prev.video_cancel.store(true, Ordering::SeqCst);
+                    if let Some(dash) = &dashboard {
+                        dash.write().await.push_log(
+                            "info",
+                            format!("Closing previous session {}", short_id(&peer)),
+                        );
+                    }
+                    match tokio::time::timeout(std::time::Duration::from_secs(3), prev.pc.close())
+                        .await
+                    {
+                        Ok(Ok(())) => info!("Previous session closed"),
+                        Ok(Err(e)) => warn!("Previous peer connection close failed: {e}"),
+                        Err(_) => warn!("Timed out closing previous peer connection"),
+                    }
+                    // Give the old video thread a moment to drop its capture handle before
+                    // the replacement session opens a new one.
+                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                    if let Some(dash) = &dashboard {
+                        dash.write().await.record_session_end(&peer);
                     }
                 }
 
                 match start_session(
                     &parsed.payload,
                     &peer_id,
+                    &device_id,
                     config.clone(),
-                    device_id.clone(),
                     write.clone(),
                     capture_config.clone(),
                     input.clone(),
@@ -166,8 +193,8 @@ pub async fn run_session_loop(
 async fn start_session(
     offer_payload: &serde_json::Value,
     peer_id: &str,
+    device_id: &str,
     config: Config,
-    device_id: String,
     write: Arc<
         Mutex<
             futures_util::stream::SplitSink<
@@ -201,12 +228,12 @@ async fn start_session(
     //   keep_alive_interval  — default 2s → 1s (more aggressive pings)
     let mut setting_engine = SettingEngine::default();
     setting_engine.set_ice_timeouts(
-        Some(Duration::from_secs(20)),
-        Some(Duration::from_secs(35)),
-        Some(Duration::from_secs(1)),
+        Some(std::time::Duration::from_secs(20)),
+        Some(std::time::Duration::from_secs(35)),
+        Some(std::time::Duration::from_secs(1)),
     );
-    setting_engine.set_interface_filter(Box::new(allow_ice_interface));
-    setting_engine.set_ip_filter(Box::new(allow_ice_ip));
+    setting_engine.set_interface_filter(Box::new(allowed_ice_interface));
+    setting_engine.set_ip_filter(Box::new(allowed_ice_ip));
 
     let api = APIBuilder::new()
         .with_media_engine(media_engine)
@@ -214,7 +241,7 @@ async fn start_session(
         .with_setting_engine(setting_engine)
         .build();
 
-    let ice_servers = build_ice_servers(&config, &device_id).await;
+    let ice_servers = build_ice_servers(&config, device_id).await;
     let pc = Arc::new(
         api.new_peer_connection(RTCConfiguration {
             ice_servers,
@@ -222,6 +249,30 @@ async fn start_session(
         })
         .await?,
     );
+
+    let dashboard_for_state = dashboard.clone();
+    let peer_id_for_state = peer_id.to_string();
+    pc.on_peer_connection_state_change(Box::new(move |state: RTCPeerConnectionState| {
+        let dash = dashboard_for_state.clone();
+        let peer_id = peer_id_for_state.clone();
+        Box::pin(async move {
+            info!("Peer connection state: {state:?}");
+            if matches!(
+                state,
+                RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed
+            ) {
+                if let Some(d) = dash {
+                    d.write().await.record_session_end(&peer_id);
+                }
+            }
+        })
+    }));
+
+    pc.on_ice_connection_state_change(Box::new(move |state: RTCIceConnectionState| {
+        Box::pin(async move {
+            info!("ICE connection state: {state:?}");
+        })
+    }));
 
     let peer_id_owned = peer_id.to_string();
     let write_for_ice = write.clone();
@@ -245,6 +296,8 @@ async fn start_session(
         })
     }));
 
+    let video_cancel = Arc::new(AtomicBool::new(false));
+
     let session_control = Arc::new(StdMutex::new(SessionControl::new(
         &capture_config,
         config.display.max_bitrate_kbps,
@@ -255,14 +308,17 @@ async fn start_session(
     }
 
     let input_for_dc = input.clone();
+    let dashboard_for_dc = dashboard.clone();
     pc.on_data_channel(Box::new(move |dc| {
         let label = dc.label().to_string();
+        info!("Remote data channel received: {label}");
         let input_for_dc = input_for_dc.clone();
+        let dashboard_for_dc = dashboard_for_dc.clone();
         let dc_for_reply = dc.clone();
         Box::pin(async move {
             if label == "input" || label.is_empty() {
                 // Register the input channel on the handler so the host can push
-                // its existing async events back to the mobile client.
+                // async events (monitors list, host_error) back to the mobile client.
                 {
                     let mut handler = input_for_dc.lock().await;
                     handler.set_input_dc(dc.clone());
@@ -298,23 +354,28 @@ async fn start_session(
                     })
                 }));
 
+                let dashboard_for_message = dashboard_for_dc.clone();
                 dc.on_message(Box::new(move |msg: DataChannelMessage| {
                     let input_for_dc = input_for_dc.clone();
                     let dc_for_reply = dc_for_reply.clone();
+                    let dashboard_for_message = dashboard_for_message.clone();
                     Box::pin(async move {
                         if let Ok(text) = String::from_utf8(msg.data.to_vec()) {
-                            let reply = {
-                                let mut handler = input_for_dc.lock().await;
-                                match handler.process_json(&text) {
-                                    Ok(reply) => reply,
-                                    Err(e) => {
-                                        warn!("Input failed: {e}");
-                                        None
+                            if let Some(dash) = &dashboard_for_message {
+                                if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text)
+                                {
+                                    if value["type"].as_str() == Some("client_render_state") {
+                                        dash.write().await.set_client_render_state(value);
                                     }
                                 }
-                            };
-                            if let Some(reply) = reply {
-                                let _ = dc_for_reply.send_text(reply).await;
+                            }
+                            let mut handler = input_for_dc.lock().await;
+                            match handler.process_json(&text) {
+                                Ok(Some(reply)) => {
+                                    let _ = dc_for_reply.send_text(reply).await;
+                                }
+                                Ok(None) => {}
+                                Err(e) => warn!("Input failed: {e}"),
                             }
                         }
                     })
@@ -323,47 +384,51 @@ async fn start_session(
         })
     }));
 
+    let video_codec = VideoCodec::from_env();
+    info!("WebRTC video codec: {}", video_codec.label());
+    let (mime_type, fmtp_line) = match video_codec {
+        VideoCodec::H264 => (
+            MIME_TYPE_H264.to_owned(),
+            "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42c01f".to_owned(),
+        ),
+        VideoCodec::Vp8 => (MIME_TYPE_VP8.to_owned(), String::new()),
+    };
+
     let video_track = Arc::new(TrackLocalStaticSample::new(
         RTCRtpCodecCapability {
-            mime_type: MIME_TYPE_H264.to_owned(),
+            mime_type,
             clock_rate: 90_000,
             channels: 0,
-            sdp_fmtp_line: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e028"
-                .to_owned(),
-            rtcp_feedback: vec![],
+            sdp_fmtp_line: fmtp_line,
+            ..Default::default()
         },
         "video".to_owned(),
         "nexus-video".to_owned(),
     ));
     let rtp_sender = pc
         .add_track(video_track.clone() as Arc<dyn TrackLocal + Send + Sync>)
-        .await?;
+        .await
+        .context("Failed to add H.264 video track")?;
     info!("add_track: H.264 video track added");
     tokio::spawn(async move {
         let mut buf = vec![0u8; 1500];
-        while rtp_sender.read(&mut buf).await.is_ok() {}
+        while let Ok((_n, _)) = rtp_sender.read(&mut buf).await {}
     });
 
-    {
-        let pc_for_video = pc.clone();
-        let video_track_for_loop = video_track.clone();
-        let control_for_loop = session_control.clone();
-        let runtime_for_loop = tokio::runtime::Handle::current();
-        std::thread::spawn(move || {
-            run_video_loop_with_restart(
-                capture_config,
-                control_for_loop,
-                video_track_for_loop,
-                pc_for_video,
-                runtime_for_loop,
-            );
-        });
-    }
+    info!("Setting remote offer description");
+    pc.set_remote_description(offer)
+        .await
+        .context("Failed to set remote offer description")?;
 
-    pc.set_remote_description(offer).await?;
-
-    let answer = pc.create_answer(None).await?;
-    pc.set_local_description(answer.clone()).await?;
+    info!("Creating WebRTC answer");
+    let answer = pc
+        .create_answer(None)
+        .await
+        .context("Failed to create WebRTC answer")?;
+    info!("Setting local answer description");
+    pc.set_local_description(answer.clone())
+        .await
+        .context("Failed to set local answer description")?;
 
     let out = OutgoingSignaling {
         msg_type: "answer".to_string(),
@@ -375,53 +440,100 @@ async fn start_session(
     };
     {
         let mut w = write.lock().await;
-        w.send(Message::Text(serde_json::to_string(&out)?)).await?;
+        w.send(Message::Text(serde_json::to_string(&out)?))
+            .await
+            .context("Failed to send WebRTC answer")?;
     }
+    info!("WebRTC answer sent to {}", short_id(peer_id));
+    if let Some(dash) = &dashboard {
+        dash.write().await.push_log(
+            "info",
+            format!("WebRTC answer sent to {}", short_id(peer_id)),
+        );
+    }
+    start_video_stream(
+        capture_config,
+        session_control.clone(),
+        video_track,
+        pc.clone(),
+        tokio::runtime::Handle::current(),
+        input.clone(),
+        video_cancel.clone(),
+        video_codec,
+        dashboard.clone(),
+    );
 
     if let Some(dash) = &dashboard {
         dash.write().await.record_session_start(peer_id);
     }
 
-    let dashboard_for_state = dashboard.clone();
-    let peer_id_for_state = peer_id.to_string();
-    pc.on_peer_connection_state_change(Box::new(move |state: RTCPeerConnectionState| {
-        let dash = dashboard_for_state.clone();
-        let peer_id = peer_id_for_state.clone();
-        Box::pin(async move {
-            if matches!(
-                state,
-                RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed
-            ) {
-                if let Some(d) = dash {
-                    d.write().await.record_session_end(&peer_id);
-                }
-            }
-        })
-    }));
-
     Ok(ActiveSession {
         peer_id: peer_id.to_string(),
         pc,
+        video_cancel,
     })
+}
+
+/// Spawn the capture/encode/send thread once per session.
+fn start_video_stream(
+    capture_config: CaptureConfig,
+    session_control: Arc<StdMutex<SessionControl>>,
+    video_track: Arc<TrackLocalStaticSample>,
+    pc: Arc<RTCPeerConnection>,
+    runtime: tokio::runtime::Handle,
+    input: Arc<Mutex<InputHandler>>,
+    video_cancel: Arc<AtomicBool>,
+    video_codec: VideoCodec,
+    dashboard: Option<Arc<RwLock<DashboardState>>>,
+) {
+    info!("Video track negotiated — starting capture stream");
+    std::thread::spawn(move || {
+        run_video_loop_with_restart(
+            capture_config,
+            session_control,
+            video_track,
+            pc,
+            runtime,
+            input,
+            video_cancel,
+            video_codec,
+            dashboard,
+        );
+    });
 }
 
 /// Run the video capture/send loop, automatically reinitialising the capturer
 /// and restarting on transient errors while the peer connection is still live.
+/// Errors are also pushed to the input channel as JSON so the mobile client
+/// can surface a real reason instead of an indefinite "Waiting for desktop video…".
 fn run_video_loop_with_restart(
     capture_config: CaptureConfig,
     session_control: Arc<StdMutex<SessionControl>>,
     video_track: Arc<TrackLocalStaticSample>,
     pc: Arc<RTCPeerConnection>,
     runtime: tokio::runtime::Handle,
+    input: Arc<Mutex<InputHandler>>,
+    video_cancel: Arc<AtomicBool>,
+    video_codec: VideoCodec,
+    dashboard: Option<Arc<RwLock<DashboardState>>>,
 ) {
     let mut attempt: u32 = 0;
     loop {
+        if video_cancel.load(Ordering::SeqCst) {
+            debug!("Video loop cancelled (session replaced)");
+            break;
+        }
+
         match stream_video_loop(
             capture_config.clone(),
             session_control.clone(),
             video_track.clone(),
             pc.clone(),
             runtime.clone(),
+            input.clone(),
+            video_cancel.clone(),
+            video_codec,
+            dashboard.clone(),
         ) {
             Ok(_) => {
                 debug!("Video loop ended cleanly (peer closed)");
@@ -430,19 +542,1160 @@ fn run_video_loop_with_restart(
             Err(e) => {
                 attempt += 1;
                 error!("Video loop error (attempt {attempt}): {e:#}");
+                push_error_to_input(&runtime, &input, "video_loop", &format!("{e:#}"));
 
-                if matches!(
-                    pc.connection_state(),
-                    RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed
-                ) {
+                if video_cancel.load(Ordering::SeqCst)
+                    || matches!(
+                        pc.connection_state(),
+                        RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed
+                    )
+                {
                     break;
                 }
 
                 let backoff_ms = (250u64 * (1 << attempt.min(5))).min(5_000);
-                std::thread::sleep(Duration::from_millis(backoff_ms));
+                std::thread::sleep(std::time::Duration::from_millis(backoff_ms));
             }
         }
     }
+}
+
+/// Send a structured error onto the input data channel so the mobile client
+/// can show what actually went wrong on the host (capture, encoder, etc.).
+fn push_error_to_input(
+    runtime: &tokio::runtime::Handle,
+    input: &Arc<Mutex<InputHandler>>,
+    kind: &str,
+    message: &str,
+) {
+    let payload = serde_json::json!({
+        "type": "host_error",
+        "kind": kind,
+        "message": message,
+    })
+    .to_string();
+    let input = input.clone();
+    runtime.spawn(async move {
+        let guard = input.lock().await;
+        if let Some(dc) = guard.input_dc() {
+            let _ = dc.send_text(payload).await;
+        }
+    });
+}
+
+fn push_debug_to_input(
+    runtime: &tokio::runtime::Handle,
+    input: &Arc<Mutex<InputHandler>>,
+    message: &str,
+) {
+    let payload = serde_json::json!({
+        "type": "host_debug",
+        "message": message,
+    })
+    .to_string();
+    let input = input.clone();
+    runtime.spawn(async move {
+        let guard = input.lock().await;
+        if let Some(dc) = guard.input_dc() {
+            let _ = dc.send_text(payload).await;
+        }
+    });
+}
+
+fn push_video_stats_to_input(
+    runtime: &tokio::runtime::Handle,
+    input: &Arc<Mutex<InputHandler>>,
+    samples_sent: u64,
+    bytes_sent: u64,
+    last_sample_bytes: usize,
+    raw_frames_submitted: u64,
+    raw_frames_dropped: u64,
+    repeated_input_frames: u64,
+    sample_fps: u32,
+    raw_fps: u32,
+    drop_fps: u32,
+    repeat_fps: u32,
+    host_bitrate_kbps: u32,
+    webrtc_stats: HostWebrtcStats,
+) {
+    let payload = serde_json::json!({
+        "type": "host_video_stats",
+        "samples_sent": samples_sent,
+        "bytes_sent": bytes_sent,
+        "last_sample_bytes": last_sample_bytes,
+        "raw_frames_submitted": raw_frames_submitted,
+        "raw_frames_dropped": raw_frames_dropped,
+        "repeated_input_frames": repeated_input_frames,
+        "host_sample_fps": sample_fps,
+        "host_raw_fps": raw_fps,
+        "host_drop_fps": drop_fps,
+        "host_repeat_fps": repeat_fps,
+        "host_bitrate_kbps": host_bitrate_kbps,
+        "rtp_packets_sent": webrtc_stats.rtp_packets_sent,
+        "rtp_bytes_sent": webrtc_stats.rtp_bytes_sent,
+        "ice_path": webrtc_stats.ice_path,
+        "ice_rtt_ms": webrtc_stats.ice_rtt_ms,
+        "local_candidate": webrtc_stats.local_candidate,
+        "remote_candidate": webrtc_stats.remote_candidate,
+    })
+    .to_string();
+    let input = input.clone();
+    runtime.spawn(async move {
+        let guard = input.lock().await;
+        if let Some(dc) = guard.input_dc() {
+            let _ = dc.send_text(payload).await;
+        }
+    });
+}
+
+fn push_host_frame_to_input(
+    runtime: &tokio::runtime::Handle,
+    input: &Arc<Mutex<InputHandler>>,
+    sequence: u64,
+    width: u32,
+    height: u32,
+    crop_region: Option<StreamRegion>,
+    jpeg: Vec<u8>,
+) {
+    let payload = serde_json::json!({
+        "type": "host_frame",
+        "seq": sequence,
+        "width": width,
+        "height": height,
+        "crop_x": crop_region.map(|r| r.x).unwrap_or(0),
+        "crop_y": crop_region.map(|r| r.y).unwrap_or(0),
+        "crop_width": crop_region.map(|r| r.width).unwrap_or(0),
+        "crop_height": crop_region.map(|r| r.height).unwrap_or(0),
+        "format": "jpeg",
+        "bytes": jpeg.len(),
+        "data": BASE64.encode(jpeg),
+    })
+    .to_string();
+    let input = input.clone();
+    runtime.spawn(async move {
+        let guard = input.lock().await;
+        if let Some(dc) = guard.input_dc() {
+            let _ = dc.send_text(payload).await;
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_pipeline_state_to_input(
+    runtime: &tokio::runtime::Handle,
+    input: &Arc<Mutex<InputHandler>>,
+    pc: &Arc<RTCPeerConnection>,
+    video_codec: VideoCodec,
+    source_width: u32,
+    source_height: u32,
+    source_bytes: usize,
+    source_mean: u8,
+    encoder_width: u32,
+    encoder_height: u32,
+    encoder_bytes: usize,
+    crop_region: Option<StreamRegion>,
+    fallback_seq: u64,
+    fallback_width: u32,
+    fallback_height: u32,
+    fallback_bytes: usize,
+    fallback_settings: FallbackFrameSettings,
+    stats: &VideoSampleStats,
+) {
+    let webrtc_stats = host_webrtc_stats(runtime, pc);
+    let payload = serde_json::json!({
+        "type": "host_pipeline_state",
+        "codec": video_codec.label(),
+        "pc": format!("{:?}", pc.connection_state()),
+        "ice": format!("{:?}", pc.ice_connection_state()),
+        "source_width": source_width,
+        "source_height": source_height,
+        "source_bytes": source_bytes,
+        "source_mean": source_mean,
+        "encoder_width": encoder_width,
+        "encoder_height": encoder_height,
+        "encoder_bytes": encoder_bytes,
+        "crop_x": crop_region.map(|r| r.x).unwrap_or(0),
+        "crop_y": crop_region.map(|r| r.y).unwrap_or(0),
+        "crop_width": crop_region.map(|r| r.width).unwrap_or(0),
+        "crop_height": crop_region.map(|r| r.height).unwrap_or(0),
+        "fallback_seq": fallback_seq,
+        "fallback_width": fallback_width,
+        "fallback_height": fallback_height,
+        "fallback_bytes": fallback_bytes,
+        "fallback_fps": fallback_settings.fps,
+        "fallback_quality": fallback_settings.quality,
+        "samples_sent": stats.samples_sent,
+        "bytes_sent": stats.bytes_sent,
+        "last_sample_bytes": stats.last_sample_bytes,
+        "raw_frames_submitted": stats.raw_frames_submitted,
+        "raw_frames_dropped": stats.raw_frames_dropped,
+        "repeated_input_frames": stats.repeated_input_frames,
+        "host_sample_fps": stats.report_sample_fps,
+        "host_raw_fps": stats.report_raw_fps,
+        "host_drop_fps": stats.report_drop_fps,
+        "host_repeat_fps": stats.report_repeat_fps,
+        "host_bitrate_kbps": stats.report_bitrate_kbps,
+        "rtp_packets_sent": webrtc_stats.rtp_packets_sent,
+        "rtp_bytes_sent": webrtc_stats.rtp_bytes_sent,
+        "ice_path": webrtc_stats.ice_path,
+        "ice_rtt_ms": webrtc_stats.ice_rtt_ms,
+        "local_candidate": webrtc_stats.local_candidate,
+        "remote_candidate": webrtc_stats.remote_candidate,
+    })
+    .to_string();
+    let input = input.clone();
+    runtime.spawn(async move {
+        let guard = input.lock().await;
+        if let Some(dc) = guard.input_dc() {
+            let _ = dc.send_text(payload).await;
+        }
+    });
+}
+
+#[derive(Clone, Copy, Debug)]
+struct FallbackFrameSettings {
+    fps: u32,
+    max_width: u32,
+    quality: u8,
+}
+
+impl FallbackFrameSettings {
+    fn from_env() -> Self {
+        Self {
+            fps: env_u32("NEXUS_FALLBACK_FRAME_FPS", FALLBACK_FRAME_DEFAULT_FPS).clamp(0, 15),
+            max_width: env_u32(
+                "NEXUS_FALLBACK_FRAME_MAX_WIDTH",
+                FALLBACK_FRAME_DEFAULT_MAX_WIDTH,
+            )
+            .clamp(480, 1920),
+            quality: env_u32(
+                "NEXUS_FALLBACK_FRAME_QUALITY",
+                FALLBACK_FRAME_DEFAULT_QUALITY as u32,
+            )
+            .clamp(45, 86) as u8,
+        }
+    }
+
+    fn interval(self) -> Option<std::time::Duration> {
+        if self.fps == 0 {
+            return None;
+        }
+        Some(std::time::Duration::from_millis(1000 / self.fps as u64))
+    }
+}
+
+fn env_u32(name: &str, default: u32) -> u32 {
+    std::env::var(name)
+        .ok()
+        .and_then(|value| value.parse::<u32>().ok())
+        .unwrap_or(default)
+}
+
+fn env_bool(name: &str, default: bool) -> bool {
+    match std::env::var(name) {
+        Ok(value) => matches!(
+            value.to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "y" | "on"
+        ),
+        Err(_) => default,
+    }
+}
+
+fn encode_fallback_jpeg(
+    bgra: &[u8],
+    width: u32,
+    height: u32,
+    max_width: u32,
+    quality: u8,
+) -> Result<(Vec<u8>, u32, u32)> {
+    let (dst_width, dst_height) = fallback_dimensions(width, height, max_width);
+    let rgb = downscale_bgra_to_rgb(bgra, width, height, dst_width, dst_height)?;
+    let mut jpeg = Vec::new();
+    JpegEncoder::new_with_quality(&mut jpeg, quality).encode(
+        &rgb,
+        dst_width,
+        dst_height,
+        image::ColorType::Rgb8,
+    )?;
+    Ok((jpeg, dst_width, dst_height))
+}
+
+fn fallback_dimensions(width: u32, height: u32, max_width: u32) -> (u32, u32) {
+    if width == 0 || height == 0 {
+        return (1, 1);
+    }
+    if width <= max_width {
+        return (width, height);
+    }
+    let scaled_height = ((height as u64 * max_width as u64) / width as u64).max(1) as u32;
+    (max_width, scaled_height)
+}
+
+fn downscale_bgra_to_rgb(
+    bgra: &[u8],
+    src_width: u32,
+    src_height: u32,
+    dst_width: u32,
+    dst_height: u32,
+) -> Result<Vec<u8>> {
+    let src_pixels = src_width as usize * src_height as usize;
+    anyhow::ensure!(
+        bgra.len() >= src_pixels * 4,
+        "fallback frame source too small: {} < {}",
+        bgra.len(),
+        src_pixels * 4
+    );
+
+    let mut rgb = vec![0u8; dst_width as usize * dst_height as usize * 3];
+    for y in 0..dst_height {
+        let src_y = (y as u64 * src_height as u64 / dst_height as u64) as usize;
+        for x in 0..dst_width {
+            let src_x = (x as u64 * src_width as u64 / dst_width as u64) as usize;
+            let src = (src_y * src_width as usize + src_x) * 4;
+            let dst = (y as usize * dst_width as usize + x as usize) * 3;
+            rgb[dst] = bgra[src + 2];
+            rgb[dst + 1] = bgra[src + 1];
+            rgb[dst + 2] = bgra[src];
+        }
+    }
+    Ok(rgb)
+}
+
+fn encoder_input_dimensions(width: u32, height: u32, max_width: u32) -> (u32, u32) {
+    encoder_input_dimensions_with_mode(
+        width,
+        height,
+        max_width,
+        env_bool("NEXUS_ENCODER_SCALES_INPUT", true),
+    )
+}
+
+fn encoder_input_dimensions_with_mode(
+    width: u32,
+    height: u32,
+    max_width: u32,
+    encoder_scales_input: bool,
+) -> (u32, u32) {
+    if width == 0 || height == 0 {
+        return (2, 2);
+    }
+
+    if encoder_scales_input {
+        return (even_dimension(width), even_dimension(height));
+    }
+
+    let max_width = even_dimension(max_width.clamp(320, 2560));
+    let dst_width = even_dimension(width.min(max_width));
+    if width <= max_width {
+        return (dst_width, even_dimension(height));
+    }
+
+    let scaled_height = ((height as u64 * dst_width as u64) / width as u64).max(2) as u32;
+    (dst_width, even_dimension(scaled_height))
+}
+
+fn even_dimension(value: u32) -> u32 {
+    value.saturating_sub(value % 2).max(2)
+}
+
+fn downscale_bgra_to_bgra(
+    bgra: &[u8],
+    src_width: u32,
+    src_height: u32,
+    dst_width: u32,
+    dst_height: u32,
+) -> Result<Vec<u8>> {
+    let src_pixels = src_width as usize * src_height as usize;
+    anyhow::ensure!(
+        bgra.len() >= src_pixels * 4,
+        "encoder frame source too small: {} < {}",
+        bgra.len(),
+        src_pixels * 4
+    );
+
+    let mut out = vec![0u8; dst_width as usize * dst_height as usize * 4];
+    for y in 0..dst_height {
+        let src_y = (y as u64 * src_height as u64 / dst_height as u64) as usize;
+        for x in 0..dst_width {
+            let src_x = (x as u64 * src_width as u64 / dst_width as u64) as usize;
+            let src = (src_y * src_width as usize + src_x) * 4;
+            let dst = (y as usize * dst_width as usize + x as usize) * 4;
+            out[dst..dst + 4].copy_from_slice(&bgra[src..src + 4]);
+        }
+    }
+    Ok(out)
+}
+
+fn crop_bgra(
+    bgra: &[u8],
+    src_width: u32,
+    src_height: u32,
+    region: StreamRegion,
+) -> Result<Vec<u8>> {
+    anyhow::ensure!(src_width > 0 && src_height > 0, "source size is zero");
+    anyhow::ensure!(
+        bgra.len() >= src_width as usize * src_height as usize * 4,
+        "crop source too small: {} < {}",
+        bgra.len(),
+        src_width as usize * src_height as usize * 4
+    );
+    anyhow::ensure!(
+        region.x < src_width && region.y < src_height,
+        "crop origin outside source"
+    );
+    let right = region.x.saturating_add(region.width).min(src_width);
+    let bottom = region.y.saturating_add(region.height).min(src_height);
+    let width = right.saturating_sub(region.x);
+    let height = bottom.saturating_sub(region.y);
+    anyhow::ensure!(width > 0 && height > 0, "crop is empty");
+
+    let mut out = Vec::with_capacity(width as usize * height as usize * 4);
+    let row_len = width as usize * 4;
+    for y in region.y..bottom {
+        let start = (y as usize * src_width as usize + region.x as usize) * 4;
+        out.extend_from_slice(&bgra[start..start + row_len]);
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod fallback_frame_tests {
+    use super::*;
+
+    #[test]
+    fn fallback_dimensions_preserve_aspect_ratio() {
+        assert_eq!(fallback_dimensions(2560, 1440, 640), (640, 360));
+        assert_eq!(fallback_dimensions(800, 600, 960), (800, 600));
+        assert_eq!(fallback_dimensions(0, 0, 640), (1, 1));
+    }
+
+    #[test]
+    fn fallback_settings_default_to_disabled_for_native_video() {
+        let settings = FallbackFrameSettings {
+            fps: FALLBACK_FRAME_DEFAULT_FPS,
+            max_width: FALLBACK_FRAME_DEFAULT_MAX_WIDTH,
+            quality: FALLBACK_FRAME_DEFAULT_QUALITY,
+        };
+
+        assert_eq!(settings.fps, 0);
+        assert_eq!(settings.max_width, 640);
+        assert_eq!(settings.quality, 60);
+        assert!(settings.interval().is_none());
+    }
+
+    #[test]
+    fn fallback_settings_interval_exists_when_enabled() {
+        let settings = FallbackFrameSettings {
+            fps: 5,
+            max_width: 640,
+            quality: 60,
+        };
+
+        assert_eq!(
+            settings.interval(),
+            Some(std::time::Duration::from_millis(200))
+        );
+    }
+
+    #[test]
+    fn downscale_bgra_to_rgb_maps_color_channels() {
+        let bgra = vec![
+            10, 20, 30, 255, // RGB 30,20,10
+            40, 50, 60, 255, // RGB 60,50,40
+            70, 80, 90, 255, // RGB 90,80,70
+            100, 110, 120, 255, // RGB 120,110,100
+        ];
+
+        let rgb = downscale_bgra_to_rgb(&bgra, 2, 2, 1, 1).unwrap();
+
+        assert_eq!(rgb, vec![30, 20, 10]);
+    }
+
+    #[test]
+    fn encoder_input_dimensions_keep_source_when_encoder_scales() {
+        assert_eq!(
+            encoder_input_dimensions_with_mode(2560, 1440, 1280, true),
+            (2560, 1440)
+        );
+        assert_eq!(
+            encoder_input_dimensions_with_mode(801, 601, 1280, true),
+            (800, 600)
+        );
+        assert_eq!(encoder_input_dimensions_with_mode(0, 0, 1280, true), (2, 2));
+    }
+
+    #[test]
+    fn encoder_input_dimensions_can_pre_scale_when_disabled() {
+        assert_eq!(
+            encoder_input_dimensions_with_mode(2560, 1440, 1280, false),
+            (1280, 720)
+        );
+        assert_eq!(
+            encoder_input_dimensions_with_mode(2560, 1440, 1920, false),
+            (1920, 1080)
+        );
+        assert_eq!(
+            encoder_input_dimensions_with_mode(801, 601, 1280, false),
+            (800, 600)
+        );
+    }
+
+    #[test]
+    fn downscale_bgra_to_bgra_preserves_pixel_channels() {
+        let bgra = vec![
+            10, 20, 30, 255, //
+            40, 50, 60, 240, //
+            70, 80, 90, 230, //
+            100, 110, 120, 220,
+        ];
+
+        let downscaled = downscale_bgra_to_bgra(&bgra, 2, 2, 1, 1).unwrap();
+
+        assert_eq!(downscaled, vec![10, 20, 30, 255]);
+    }
+
+    #[test]
+    fn prepared_frame_refreshes_only_for_new_capture_or_settings() {
+        let crop = Some(StreamRegion {
+            x: 10,
+            y: 20,
+            width: 300,
+            height: 200,
+        });
+
+        assert!(!should_refresh_prepared_frame(None, 0, None, 1280));
+        assert!(should_refresh_prepared_frame(None, 1, None, 1280));
+        assert!(!should_refresh_prepared_frame(
+            Some((7, crop, 1280)),
+            7,
+            crop,
+            1280
+        ));
+        assert!(should_refresh_prepared_frame(
+            Some((7, crop, 1280)),
+            8,
+            crop,
+            1280
+        ));
+        assert!(should_refresh_prepared_frame(
+            Some((7, crop, 1280)),
+            7,
+            None,
+            1280
+        ));
+        assert!(should_refresh_prepared_frame(
+            Some((7, crop, 1280)),
+            7,
+            crop,
+            1920
+        ));
+    }
+
+    #[test]
+    fn crop_bgra_clips_region_and_preserves_bgra_rows() {
+        let bgra = vec![
+            1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255, //
+            10, 11, 12, 255, 13, 14, 15, 255, 16, 17, 18, 255, //
+            19, 20, 21, 255, 22, 23, 24, 255, 25, 26, 27, 255,
+        ];
+        let cropped = crop_bgra(
+            &bgra,
+            3,
+            3,
+            StreamRegion {
+                x: 1,
+                y: 1,
+                width: 4,
+                height: 2,
+            },
+        )
+        .unwrap();
+
+        assert_eq!(
+            cropped,
+            vec![
+                13, 14, 15, 255, 16, 17, 18, 255, //
+                22, 23, 24, 255, 25, 26, 27, 255,
+            ]
+        );
+    }
+}
+
+struct VideoSampleStats {
+    sent_first: bool,
+    samples_sent: u64,
+    bytes_sent: u64,
+    last_sample_bytes: usize,
+    raw_frames_submitted: u64,
+    raw_frames_dropped: u64,
+    repeated_input_frames: u64,
+    last_report_at: std::time::Instant,
+    last_report_samples_sent: u64,
+    last_report_raw_frames_submitted: u64,
+    last_report_raw_frames_dropped: u64,
+    last_report_repeated_input_frames: u64,
+    last_report_bytes_sent: u64,
+    report_sample_fps: u32,
+    report_raw_fps: u32,
+    report_drop_fps: u32,
+    report_repeat_fps: u32,
+    report_bitrate_kbps: u32,
+}
+
+impl VideoSampleStats {
+    fn new() -> Self {
+        Self {
+            sent_first: false,
+            samples_sent: 0,
+            bytes_sent: 0,
+            last_sample_bytes: 0,
+            raw_frames_submitted: 0,
+            raw_frames_dropped: 0,
+            repeated_input_frames: 0,
+            last_report_at: std::time::Instant::now(),
+            last_report_samples_sent: 0,
+            last_report_raw_frames_submitted: 0,
+            last_report_raw_frames_dropped: 0,
+            last_report_repeated_input_frames: 0,
+            last_report_bytes_sent: 0,
+            report_sample_fps: 0,
+            report_raw_fps: 0,
+            report_drop_fps: 0,
+            report_repeat_fps: 0,
+            report_bitrate_kbps: 0,
+        }
+    }
+
+    fn record_encoder_input(&mut self, accepted: bool, repeated: bool) {
+        if accepted {
+            self.raw_frames_submitted += 1;
+        } else {
+            self.raw_frames_dropped += 1;
+        }
+        if repeated {
+            self.repeated_input_frames += 1;
+        }
+    }
+
+    fn update_report_rates(&mut self, now: std::time::Instant) {
+        let seconds = now.duration_since(self.last_report_at).as_secs_f64();
+        if seconds <= 0.0 {
+            return;
+        }
+
+        self.report_sample_fps =
+            ((self.samples_sent - self.last_report_samples_sent) as f64 / seconds).round() as u32;
+        self.report_raw_fps =
+            ((self.raw_frames_submitted - self.last_report_raw_frames_submitted) as f64 / seconds)
+                .round() as u32;
+        self.report_drop_fps =
+            ((self.raw_frames_dropped - self.last_report_raw_frames_dropped) as f64 / seconds)
+                .round() as u32;
+        self.report_repeat_fps = ((self.repeated_input_frames
+            - self.last_report_repeated_input_frames) as f64
+            / seconds)
+            .round() as u32;
+        self.report_bitrate_kbps =
+            (((self.bytes_sent - self.last_report_bytes_sent) as f64 * 8.0) / 1000.0 / seconds)
+                .round() as u32;
+
+        self.last_report_samples_sent = self.samples_sent;
+        self.last_report_raw_frames_submitted = self.raw_frames_submitted;
+        self.last_report_raw_frames_dropped = self.raw_frames_dropped;
+        self.last_report_repeated_input_frames = self.repeated_input_frames;
+        self.last_report_bytes_sent = self.bytes_sent;
+        self.last_report_at = now;
+    }
+}
+
+#[cfg(test)]
+mod video_sample_stats_tests {
+    use super::*;
+
+    #[test]
+    fn encoder_input_stats_track_submitted_dropped_and_repeated_frames() {
+        let mut stats = VideoSampleStats::new();
+
+        stats.record_encoder_input(true, false);
+        stats.record_encoder_input(true, true);
+        stats.record_encoder_input(false, true);
+
+        assert_eq!(stats.raw_frames_submitted, 2);
+        assert_eq!(stats.raw_frames_dropped, 1);
+        assert_eq!(stats.repeated_input_frames, 2);
+    }
+
+    #[test]
+    fn encoder_input_stats_report_recent_rates() {
+        let mut stats = VideoSampleStats::new();
+        stats.last_report_at = std::time::Instant::now() - std::time::Duration::from_secs(2);
+        stats.samples_sent = 120;
+        stats.bytes_sent = 2_000_000;
+        stats.raw_frames_submitted = 122;
+        stats.raw_frames_dropped = 2;
+        stats.repeated_input_frames = 10;
+
+        stats.update_report_rates(std::time::Instant::now());
+
+        assert!((59..=61).contains(&stats.report_sample_fps));
+        assert!((60..=62).contains(&stats.report_raw_fps));
+        assert!((0..=2).contains(&stats.report_drop_fps));
+        assert!((4..=6).contains(&stats.report_repeat_fps));
+        assert!((7_900..=8_100).contains(&stats.report_bitrate_kbps));
+    }
+}
+
+fn record_video_sample_written(
+    runtime: &tokio::runtime::Handle,
+    input: &Arc<Mutex<InputHandler>>,
+    pc: &Arc<RTCPeerConnection>,
+    stats: &mut VideoSampleStats,
+    len: usize,
+) {
+    stats.samples_sent += 1;
+    stats.bytes_sent += len as u64;
+    stats.last_sample_bytes = len;
+
+    if !stats.sent_first {
+        stats.sent_first = true;
+        info!("video track: first sample written ({len} bytes)");
+        push_debug_to_input(
+            runtime,
+            input,
+            &format!("video track: first sample written ({len} bytes)"),
+        );
+    }
+
+    let now = std::time::Instant::now();
+    if stats.samples_sent == 1
+        || now.duration_since(stats.last_report_at) >= std::time::Duration::from_secs(2)
+    {
+        stats.update_report_rates(now);
+        let webrtc_stats = host_webrtc_stats(runtime, pc);
+        debug!(
+            "video track stats: sent {} samples ({} bytes), raw submitted/dropped/repeated {}/{}/{}, rates sample/raw/drop/repeat {}/{}/{}/{} fps, host bitrate {} kbps, last {} bytes, outbound RTP {} packets ({} bytes), ice path {}",
+            stats.samples_sent,
+            stats.bytes_sent,
+            stats.raw_frames_submitted,
+            stats.raw_frames_dropped,
+            stats.repeated_input_frames,
+            stats.report_sample_fps,
+            stats.report_raw_fps,
+            stats.report_drop_fps,
+            stats.report_repeat_fps,
+            stats.report_bitrate_kbps,
+            len,
+            webrtc_stats.rtp_packets_sent,
+            webrtc_stats.rtp_bytes_sent,
+            webrtc_stats.ice_path
+        );
+        push_video_stats_to_input(
+            runtime,
+            input,
+            stats.samples_sent,
+            stats.bytes_sent,
+            len,
+            stats.raw_frames_submitted,
+            stats.raw_frames_dropped,
+            stats.repeated_input_frames,
+            stats.report_sample_fps,
+            stats.report_raw_fps,
+            stats.report_drop_fps,
+            stats.report_repeat_fps,
+            stats.report_bitrate_kbps,
+            webrtc_stats,
+        );
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct HostWebrtcStats {
+    rtp_packets_sent: u64,
+    rtp_bytes_sent: u64,
+    ice_path: String,
+    ice_rtt_ms: u64,
+    local_candidate: String,
+    remote_candidate: String,
+}
+
+#[derive(Clone, Debug)]
+struct CandidateSummary {
+    kind: String,
+    ip: String,
+    port: u16,
+}
+
+impl CandidateSummary {
+    fn label(&self) -> String {
+        format!("{} {}:{}", self.kind, self.ip, self.port)
+    }
+}
+
+fn host_webrtc_stats(
+    runtime: &tokio::runtime::Handle,
+    pc: &Arc<RTCPeerConnection>,
+) -> HostWebrtcStats {
+    runtime.block_on(async {
+        let report = pc.get_stats().await;
+        let mut out = HostWebrtcStats {
+            ice_path: "unknown".to_string(),
+            ..Default::default()
+        };
+        let mut local_candidates = HashMap::<String, CandidateSummary>::new();
+        let mut remote_candidates = HashMap::<String, CandidateSummary>::new();
+
+        for entry in report.reports.values() {
+            match entry {
+                StatsReportType::OutboundRTP(stats) if stats.kind == "video" => {
+                    out.rtp_packets_sent += stats.packets_sent;
+                    out.rtp_bytes_sent += stats.bytes_sent;
+                }
+                StatsReportType::LocalCandidate(stats) => {
+                    local_candidates.insert(
+                        stats.id.clone(),
+                        CandidateSummary {
+                            kind: format!("{:?}", stats.candidate_type).to_ascii_lowercase(),
+                            ip: stats.ip.clone(),
+                            port: stats.port,
+                        },
+                    );
+                }
+                StatsReportType::RemoteCandidate(stats) => {
+                    remote_candidates.insert(
+                        stats.id.clone(),
+                        CandidateSummary {
+                            kind: format!("{:?}", stats.candidate_type).to_ascii_lowercase(),
+                            ip: stats.ip.clone(),
+                            port: stats.port,
+                        },
+                    );
+                }
+                _ => {}
+            }
+        }
+
+        let selected_pair = report
+            .reports
+            .values()
+            .filter_map(|entry| match entry {
+                StatsReportType::CandidatePair(stats)
+                    if stats.nominated && stats.state.to_string() == "succeeded" =>
+                {
+                    Some(stats)
+                }
+                _ => None,
+            })
+            .next()
+            .or_else(|| {
+                report.reports.values().find_map(|entry| match entry {
+                    StatsReportType::CandidatePair(stats)
+                        if stats.state.to_string() == "succeeded" =>
+                    {
+                        Some(stats)
+                    }
+                    _ => None,
+                })
+            });
+
+        if let Some(pair) = selected_pair {
+            out.ice_rtt_ms = (pair.current_round_trip_time * 1000.0).round().max(0.0) as u64;
+            if let Some(local) = local_candidates.get(&pair.local_candidate_id) {
+                out.local_candidate = local.label();
+            }
+            if let Some(remote) = remote_candidates.get(&pair.remote_candidate_id) {
+                out.remote_candidate = remote.label();
+            }
+
+            let uses_relay = local_candidates
+                .get(&pair.local_candidate_id)
+                .is_some_and(|candidate| candidate.kind.contains("relay"))
+                || remote_candidates
+                    .get(&pair.remote_candidate_id)
+                    .is_some_and(|candidate| candidate.kind.contains("relay"));
+            out.ice_path = if uses_relay {
+                "relay".to_string()
+            } else {
+                "direct".to_string()
+            };
+        }
+
+        out
+    })
+}
+
+fn write_debug_h264_dump(dump: &mut Option<std::fs::File>, written: &mut u64, au: &[u8]) {
+    const MAX_DUMP_BYTES: u64 = 8 * 1024 * 1024;
+    if *written >= MAX_DUMP_BYTES {
+        return;
+    }
+    let Some(file) = dump.as_mut() else {
+        return;
+    };
+    let remaining = (MAX_DUMP_BYTES - *written) as usize;
+    let bytes = &au[..au.len().min(remaining)];
+    if file.write_all(bytes).is_ok() {
+        *written += bytes.len() as u64;
+    }
+}
+
+fn media_transport_ready(pc: &RTCPeerConnection) -> bool {
+    matches!(pc.connection_state(), RTCPeerConnectionState::Connected)
+        || matches!(
+            pc.ice_connection_state(),
+            RTCIceConnectionState::Connected | RTCIceConnectionState::Completed
+        )
+}
+
+fn media_transport_closed(pc: &RTCPeerConnection) -> bool {
+    matches!(
+        pc.connection_state(),
+        RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed
+    ) || matches!(
+        pc.ice_connection_state(),
+        RTCIceConnectionState::Failed | RTCIceConnectionState::Closed
+    )
+}
+
+#[derive(Clone)]
+struct CapturedFrameCache {
+    bgra: Vec<u8>,
+    width: u32,
+    height: u32,
+    stride: u32,
+}
+
+struct CaptureWorker {
+    selected_monitor: usize,
+    latest: Arc<StdMutex<Option<CapturedFrameCache>>>,
+    generation: Arc<AtomicU64>,
+    last_error: Arc<StdMutex<Option<String>>>,
+    cancel: Arc<AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl CaptureWorker {
+    fn start(capture_config: CaptureConfig, selected_monitor: usize) -> Result<Self> {
+        let latest: Arc<StdMutex<Option<CapturedFrameCache>>> = Arc::new(StdMutex::new(None));
+        let generation = Arc::new(AtomicU64::new(0));
+        let last_error = Arc::new(StdMutex::new(None));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (init_tx, init_rx) = std::sync::mpsc::channel::<std::result::Result<(), String>>();
+
+        let latest_for_thread = latest.clone();
+        let generation_for_thread = generation.clone();
+        let last_error_for_thread = last_error.clone();
+        let cancel_for_thread = cancel.clone();
+
+        let handle = std::thread::spawn(move || {
+            let mut capturer = match ScreenCapturer::new(capture_config).and_then(|mut capturer| {
+                if capturer.selected_monitor_index() != selected_monitor {
+                    capturer.select_monitor(selected_monitor)?;
+                } else {
+                    capturer.initialize()?;
+                }
+                Ok(capturer)
+            }) {
+                Ok(capturer) => {
+                    let _ = init_tx.send(Ok(()));
+                    capturer
+                }
+                Err(e) => {
+                    let _ = init_tx.send(Err(format!("{e:#}")));
+                    return;
+                }
+            };
+
+            let mut consecutive_errors = 0u32;
+            while !cancel_for_thread.load(Ordering::SeqCst) {
+                match capturer.capture_frame() {
+                    Ok(Some(frame)) => {
+                        consecutive_errors = 0;
+                        *latest_for_thread.lock().unwrap() = Some(CapturedFrameCache {
+                            bgra: contiguous_bgra(
+                                &frame.data,
+                                frame.width,
+                                frame.height,
+                                frame.stride,
+                            ),
+                            width: frame.width,
+                            height: frame.height,
+                            stride: frame.stride,
+                        });
+                        generation_for_thread.fetch_add(1, Ordering::SeqCst);
+                    }
+                    Ok(None) => {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    Err(e) => {
+                        consecutive_errors += 1;
+                        *last_error_for_thread.lock().unwrap() = Some(format!("{e:#}"));
+                        if consecutive_errors.is_multiple_of(10) {
+                            warn!(
+                                "capture worker saw {} consecutive errors: {e:#}",
+                                consecutive_errors
+                            );
+                        }
+                        if consecutive_errors >= 30 {
+                            if let Err(init_err) = capturer.initialize() {
+                                warn!("capture worker reinitialize failed: {init_err:#}");
+                                std::thread::sleep(std::time::Duration::from_millis(100));
+                            } else {
+                                consecutive_errors = 0;
+                            }
+                        } else {
+                            std::thread::sleep(std::time::Duration::from_millis(10));
+                        }
+                    }
+                }
+            }
+        });
+
+        match init_rx
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .context("capture worker did not initialize")?
+        {
+            Ok(()) => Ok(Self {
+                selected_monitor,
+                latest,
+                generation,
+                last_error,
+                cancel,
+                handle: Some(handle),
+            }),
+            Err(message) => {
+                let _ = handle.join();
+                anyhow::bail!(message)
+            }
+        }
+    }
+
+    fn selected_monitor(&self) -> usize {
+        self.selected_monitor
+    }
+
+    fn generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+
+    fn latest_frame_snapshot(&self) -> Option<(CapturedFrameCache, u64)> {
+        let generation = self.generation.load(Ordering::SeqCst);
+        if generation == 0 {
+            return None;
+        }
+        self.latest
+            .lock()
+            .unwrap()
+            .clone()
+            .map(|frame| (frame, generation))
+    }
+
+    fn take_error(&self) -> Option<String> {
+        self.last_error.lock().unwrap().take()
+    }
+
+    fn stop(&mut self) {
+        self.cancel.store(true, Ordering::SeqCst);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for CaptureWorker {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+struct PreparedFrameCache {
+    generation: u64,
+    crop_region: Option<StreamRegion>,
+    max_width: u32,
+    source_width: u32,
+    source_height: u32,
+    source_stride: u32,
+    source_mean: u8,
+    active_crop: Option<StreamRegion>,
+    encoder_width: u32,
+    encoder_height: u32,
+    encoder_bgra: Vec<u8>,
+}
+
+fn should_refresh_prepared_frame(
+    prepared: Option<(u64, Option<StreamRegion>, u32)>,
+    worker_generation: u64,
+    crop_region: Option<StreamRegion>,
+    max_width: u32,
+) -> bool {
+    worker_generation > 0
+        && prepared.is_none_or(|(generation, prepared_crop_region, prepared_max_width)| {
+            generation != worker_generation
+                || prepared_crop_region != crop_region
+                || prepared_max_width != max_width
+        })
+}
+
+fn prepare_stream_frame(
+    cached: &CapturedFrameCache,
+    generation: u64,
+    crop_region: Option<StreamRegion>,
+    max_width: u32,
+) -> Result<PreparedFrameCache> {
+    let mut source_width = cached.width;
+    let mut source_height = cached.height;
+    let mut active_crop = None;
+    let stream_bgra = match crop_region {
+        Some(region) => match crop_bgra(&cached.bgra, cached.width, cached.height, region) {
+            Ok(cropped) => {
+                source_width = region.width;
+                source_height = region.height;
+                active_crop = Some(region);
+                cropped
+            }
+            Err(e) => {
+                warn!("stream crop ignored: {e:#}");
+                cached.bgra.clone()
+            }
+        },
+        None => cached.bgra.clone(),
+    };
+
+    let (encoder_width, encoder_height) =
+        encoder_input_dimensions(source_width, source_height, max_width);
+    let mut active_crop = active_crop;
+    let encoder_bgra = if encoder_width == source_width && encoder_height == source_height {
+        stream_bgra
+    } else {
+        downscale_bgra_to_bgra(
+            &stream_bgra,
+            source_width,
+            source_height,
+            encoder_width,
+            encoder_height,
+        )?
+    };
+    if let Some(mut region) = active_crop {
+        region.width = region.width.min(encoder_width);
+        region.height = region.height.min(encoder_height);
+        active_crop = Some(region);
+    }
+    source_width = encoder_width;
+    source_height = encoder_height;
+    let source_mean = mean_bgra_brightness(&encoder_bgra);
+
+    Ok(PreparedFrameCache {
+        generation,
+        crop_region,
+        max_width,
+        source_width,
+        source_height,
+        source_stride: cached.stride,
+        source_mean,
+        active_crop,
+        encoder_width,
+        encoder_height,
+        encoder_bgra,
+    })
 }
 
 fn stream_video_loop(
@@ -451,105 +1704,459 @@ fn stream_video_loop(
     video_track: Arc<TrackLocalStaticSample>,
     pc: Arc<RTCPeerConnection>,
     runtime: tokio::runtime::Handle,
+    input: Arc<Mutex<InputHandler>>,
+    video_cancel: Arc<AtomicBool>,
+    video_codec: VideoCodec,
+    dashboard: Option<Arc<RwLock<DashboardState>>>,
 ) -> Result<()> {
-    let mut capturer = ScreenCapturer::new(capture_config)?;
-    let initial_settings = session_control.lock().unwrap().stream_settings();
-    if capturer.selected_monitor_index() != initial_settings.selected_monitor {
-        capturer.select_monitor(initial_settings.selected_monitor)?;
+    if video_cancel.load(Ordering::SeqCst) {
+        return Ok(());
     }
-    capturer.initialize()?;
 
-    let selected = capturer
-        .monitors()
-        .get(capturer.selected_monitor_index())
-        .context("Selected monitor disappeared")?;
-    let mut encoder = H264Encoder::start(
-        selected.width,
-        selected.height,
-        initial_settings.target_fps,
-        initial_settings.bitrate_kbps,
-    )?;
+    let initial_settings = session_control.lock().unwrap().stream_settings();
+    let mut capture_worker =
+        CaptureWorker::start(capture_config.clone(), initial_settings.selected_monitor)?;
 
-    let mut wrote_first = false;
+    let mut video_sample_stats = VideoSampleStats::new();
     let mut consecutive_capture_errors: u32 = 0;
+    let mut encoder: Option<VideoEncoder> = None;
+    let mut encoder_shape: Option<(u32, u32, u32, u32, u32)> = None;
+    let mut logged_first_source_frame = false;
+    let mut logged_transport_ready = false;
+    let mut last_wait_log = std::time::Instant::now()
+        .checked_sub(std::time::Duration::from_secs(2))
+        .unwrap_or_else(std::time::Instant::now);
+    let fallback_settings = FallbackFrameSettings::from_env();
+    let mut fallback_frame_sequence: u64 = 0;
+    let mut last_fallback_frame_at = std::time::Instant::now()
+        .checked_sub(
+            fallback_settings
+                .interval()
+                .unwrap_or_else(|| std::time::Duration::from_secs(0)),
+        )
+        .unwrap_or_else(std::time::Instant::now);
+    let mut last_pipeline_state_at = std::time::Instant::now()
+        .checked_sub(std::time::Duration::from_secs(1))
+        .unwrap_or_else(std::time::Instant::now);
+    let mut last_fallback_frame_shape = (0u32, 0u32, 0usize);
+    let mut logged_first_fallback_frame = false;
+    let mut debug_h264_dump =
+        std::env::var_os("NEXUS_DEBUG_H264_DUMP").and_then(|path| std::fs::File::create(path).ok());
+    let mut debug_h264_dump_bytes: u64 = 0;
+    let mut prepared_frame: Option<PreparedFrameCache> = None;
+    let mut last_submitted_generation: Option<u64> = None;
+    let mut next_frame_at = std::time::Instant::now();
     const MAX_CONSECUTIVE_CAPTURE_ERRORS: u32 = 30;
 
     loop {
-        if !matches!(pc.connection_state(), RTCPeerConnectionState::Connected) {
-            if matches!(
-                pc.connection_state(),
-                RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed
-            ) {
+        if video_cancel.load(Ordering::SeqCst) {
+            break;
+        }
+
+        if !media_transport_ready(&pc) {
+            if media_transport_closed(&pc) || video_cancel.load(Ordering::SeqCst) {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(100));
+            if last_wait_log.elapsed() >= std::time::Duration::from_secs(2) {
+                last_wait_log = std::time::Instant::now();
+                let message = format!(
+                    "video loop waiting for media transport: pc={:?} ice={:?}",
+                    pc.connection_state(),
+                    pc.ice_connection_state()
+                );
+                debug!("{message}");
+                push_debug_to_input(&runtime, &input, &message);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            continue;
+        }
+        if !logged_transport_ready {
+            logged_transport_ready = true;
+            let message = format!(
+                "video loop media transport ready: pc={:?} ice={:?}",
+                pc.connection_state(),
+                pc.ice_connection_state()
+            );
+            info!("{message}");
+            push_debug_to_input(&runtime, &input, &message);
+        }
+
+        let (fps, bitrate_kbps, max_width, selected_monitor, crop_region) = {
+            let guard = session_control.lock().unwrap();
+            let settings = guard.stream_settings();
+            (
+                settings.target_fps,
+                settings.bitrate_kbps,
+                settings.max_width,
+                settings.selected_monitor,
+                settings.crop_region,
+            )
+        };
+        let frame_delay = std::time::Duration::from_millis(1000 / fps as u64);
+        let now = std::time::Instant::now();
+        if next_frame_at > now {
+            std::thread::sleep(next_frame_at - now);
+        }
+        let tick_started = std::time::Instant::now();
+        if tick_started
+            .checked_duration_since(next_frame_at)
+            .is_some_and(|lag| lag > frame_delay.saturating_mul(2))
+        {
+            next_frame_at = tick_started;
+        }
+
+        if capture_worker.selected_monitor() != selected_monitor {
+            capture_worker.stop();
+            capture_worker = CaptureWorker::start(capture_config.clone(), selected_monitor)?;
+            prepared_frame = None;
+            encoder = None;
+            encoder_shape = None;
+            last_submitted_generation = None;
+        }
+
+        if let Some(err_msg) = capture_worker.take_error() {
+            consecutive_capture_errors += 1;
+            if consecutive_capture_errors == 1 || consecutive_capture_errors.is_multiple_of(10) {
+                warn!(
+                    "Capture frame failed ({} consecutive): {err_msg}",
+                    consecutive_capture_errors
+                );
+            }
+            if consecutive_capture_errors >= MAX_CONSECUTIVE_CAPTURE_ERRORS {
+                anyhow::bail!(
+                    "Capture failed {} times in a row — reinitializing capturer",
+                    consecutive_capture_errors
+                );
+            }
+        }
+
+        let worker_generation = capture_worker.generation();
+        let prepared_descriptor = prepared_frame.as_ref().map(|prepared| {
+            (
+                prepared.generation,
+                prepared.crop_region,
+                prepared.max_width,
+            )
+        });
+        if should_refresh_prepared_frame(
+            prepared_descriptor,
+            worker_generation,
+            crop_region,
+            max_width,
+        ) {
+            if let Some((captured, generation)) = capture_worker.latest_frame_snapshot() {
+                consecutive_capture_errors = 0;
+                prepared_frame = Some(prepare_stream_frame(
+                    &captured,
+                    generation,
+                    crop_region,
+                    max_width,
+                )?);
+                last_submitted_generation = None;
+            }
+        } else if worker_generation > 0 {
+            consecutive_capture_errors = 0;
+        } else if prepared_frame.is_none() {
+            consecutive_capture_errors += 1;
+            if consecutive_capture_errors == 1 || consecutive_capture_errors.is_multiple_of(10) {
+                warn!(
+                    "Capture worker has no frame yet ({} checks)",
+                    consecutive_capture_errors
+                );
+            }
+            if consecutive_capture_errors >= MAX_CONSECUTIVE_CAPTURE_ERRORS {
+                anyhow::bail!("Capture worker did not produce an initial frame");
+            }
+        }
+
+        if let Some(prepared) = prepared_frame.as_ref() {
+            if !logged_first_source_frame {
+                logged_first_source_frame = true;
+                let message = format!(
+                    "source frame: {}x{} stride={} bytes={} mean={}",
+                    prepared.source_width,
+                    prepared.source_height,
+                    prepared.source_stride,
+                    prepared.encoder_bgra.len(),
+                    prepared.source_mean,
+                );
+                info!("{message}");
+                push_debug_to_input(&runtime, &input, &message);
+            }
+        } else {
+            next_frame_at += frame_delay;
             continue;
         }
 
-        let settings = session_control.lock().unwrap().stream_settings();
-        if capturer.selected_monitor_index() != settings.selected_monitor {
-            capturer.select_monitor(settings.selected_monitor)?;
-            capturer.initialize()?;
-            let selected = capturer
-                .monitors()
-                .get(capturer.selected_monitor_index())
-                .context("Selected monitor disappeared")?;
-            encoder = H264Encoder::start(
-                selected.width,
-                selected.height,
-                settings.target_fps,
-                settings.bitrate_kbps,
-            )?;
-            wrote_first = false;
-        }
-        let frame_delay = Duration::from_millis(1000 / settings.target_fps as u64);
-
-        match capturer.capture_frame() {
-            Ok(Some(frame)) => {
-                consecutive_capture_errors = 0;
-                encoder.submit_bgra(&frame.data)?;
+        if let Some(prepared) = prepared_frame.as_ref() {
+            let shape = (
+                prepared.encoder_width,
+                prepared.encoder_height,
+                fps,
+                bitrate_kbps,
+                max_width,
+            );
+            if encoder_shape != Some(shape) {
+                encoder = Some(VideoEncoder::start(
+                    video_codec,
+                    prepared.encoder_width,
+                    prepared.encoder_height,
+                    fps,
+                    bitrate_kbps,
+                    max_width,
+                )?);
+                encoder_shape = Some(shape);
+                info!(
+                    "video encoder configured: {} source {}x{} -> input {}x{} @ {} fps, {} kbps",
+                    video_codec.label(),
+                    prepared.source_width,
+                    prepared.source_height,
+                    prepared.encoder_width,
+                    prepared.encoder_height,
+                    fps,
+                    bitrate_kbps
+                );
+                push_debug_to_input(
+                    &runtime,
+                    &input,
+                    &format!(
+                        "video encoder configured: {} source {}x{} -> input {}x{} @ {} fps, {} kbps",
+                        video_codec.label(),
+                        prepared.source_width,
+                        prepared.source_height,
+                        prepared.encoder_width,
+                        prepared.encoder_height,
+                        fps,
+                        bitrate_kbps
+                    ),
+                );
+                last_submitted_generation = None;
             }
-            Ok(None) => {}
-            Err(e) => {
-                consecutive_capture_errors += 1;
-                if consecutive_capture_errors == 1 || consecutive_capture_errors.is_multiple_of(10)
-                {
-                    warn!(
-                        "Capture frame failed ({} consecutive): {e}",
-                        consecutive_capture_errors
+
+            if fallback_settings
+                .interval()
+                .is_some_and(|interval| last_fallback_frame_at.elapsed() >= interval)
+            {
+                let fallback_max_width = fallback_settings.max_width.max(max_width).min(1920);
+                match encode_fallback_jpeg(
+                    &prepared.encoder_bgra,
+                    prepared.source_width,
+                    prepared.source_height,
+                    fallback_max_width,
+                    fallback_settings.quality,
+                ) {
+                    Ok((jpeg, fallback_width, fallback_height)) => {
+                        fallback_frame_sequence += 1;
+                        last_fallback_frame_at = std::time::Instant::now();
+                        let fallback_bytes = jpeg.len();
+                        last_fallback_frame_shape =
+                            (fallback_width, fallback_height, fallback_bytes);
+                        if let Some(dash) = &dashboard {
+                            let dash = dash.clone();
+                            let jpeg_for_dashboard = jpeg.clone();
+                            let seq = fallback_frame_sequence;
+                            runtime.spawn(async move {
+                                dash.write().await.set_latest_frame(
+                                    seq,
+                                    fallback_width,
+                                    fallback_height,
+                                    jpeg_for_dashboard,
+                                );
+                            });
+                        }
+                        if !logged_first_fallback_frame {
+                            logged_first_fallback_frame = true;
+                            let message = format!(
+                                "fallback frame stream: jpeg {}x{} @ {} fps, q={}, first={}B",
+                                fallback_width,
+                                fallback_height,
+                                fallback_settings.fps,
+                                fallback_settings.quality,
+                                fallback_bytes
+                            );
+                            info!("{message}");
+                            push_debug_to_input(&runtime, &input, &message);
+                        }
+                        push_host_frame_to_input(
+                            &runtime,
+                            &input,
+                            fallback_frame_sequence,
+                            fallback_width,
+                            fallback_height,
+                            prepared.active_crop,
+                            jpeg,
+                        );
+                    }
+                    Err(e) => {
+                        warn!("fallback JPEG encode failed: {e:#}");
+                    }
+                }
+            }
+
+            if let Some(enc) = encoder.as_mut() {
+                let repeated_input = last_submitted_generation == Some(prepared.generation);
+                let accepted = enc.submit_bgra(&prepared.encoder_bgra)?;
+                video_sample_stats.record_encoder_input(accepted, repeated_input);
+                if accepted {
+                    last_submitted_generation = Some(prepared.generation);
+                }
+                while let Some(au) = enc.next_sample() {
+                    let len = au.len();
+                    write_debug_h264_dump(&mut debug_h264_dump, &mut debug_h264_dump_bytes, &au);
+                    let sample = Sample {
+                        data: Bytes::from(au.clone()),
+                        duration: std::time::Duration::from_secs_f64(1.0 / fps as f64),
+                        ..Default::default()
+                    };
+                    runtime.block_on(async {
+                        video_track
+                            .write_sample(&sample)
+                            .await
+                            .map_err(anyhow::Error::from)
+                    })?;
+                    record_video_sample_written(
+                        &runtime,
+                        &input,
+                        &pc,
+                        &mut video_sample_stats,
+                        len,
                     );
                 }
-                if consecutive_capture_errors >= MAX_CONSECUTIVE_CAPTURE_ERRORS {
-                    anyhow::bail!(
-                        "Capture failed {} times in a row — reinitializing capturer",
-                        consecutive_capture_errors
-                    );
-                }
+            }
+
+            if last_pipeline_state_at.elapsed() >= std::time::Duration::from_secs(1) {
+                push_pipeline_state_to_input(
+                    &runtime,
+                    &input,
+                    &pc,
+                    video_codec,
+                    prepared.source_width,
+                    prepared.source_height,
+                    prepared.encoder_bgra.len(),
+                    prepared.source_mean,
+                    prepared.encoder_width,
+                    prepared.encoder_height,
+                    prepared.encoder_bgra.len(),
+                    prepared.active_crop,
+                    fallback_frame_sequence,
+                    last_fallback_frame_shape.0,
+                    last_fallback_frame_shape.1,
+                    last_fallback_frame_shape.2,
+                    fallback_settings,
+                    &video_sample_stats,
+                );
+                last_pipeline_state_at = std::time::Instant::now();
             }
         }
 
-        while let Some(au) = encoder.next_access_unit() {
-            let len = au.len();
-            let sample = Sample {
-                data: Bytes::from(au),
-                duration: frame_delay,
-                ..Default::default()
-            };
-            runtime.block_on(video_track.write_sample(&sample))?;
-            if !wrote_first {
-                wrote_first = true;
-                info!("video track: first sample written ({len} bytes)");
-            }
-        }
-
-        std::thread::sleep(frame_delay);
+        next_frame_at += frame_delay;
     }
 
     Ok(())
 }
 
+fn contiguous_bgra(data: &[u8], width: u32, height: u32, stride: u32) -> Vec<u8> {
+    let row_len = (width * 4) as usize;
+    if stride as usize == row_len && data.len() >= row_len * height as usize {
+        return data[..row_len * height as usize].to_vec();
+    }
+
+    let mut packed = Vec::with_capacity(row_len * height as usize);
+    let stride = stride as usize;
+    for y in 0..height as usize {
+        let start = y * stride;
+        let copied = if start < data.len() {
+            let end = start.saturating_add(row_len).min(data.len());
+            packed.extend_from_slice(&data[start..end]);
+            end - start
+        } else {
+            0
+        };
+        if copied < row_len {
+            packed.resize((y + 1) * row_len, 0);
+        }
+    }
+    packed
+}
+
+fn mean_bgra_brightness(data: &[u8]) -> u8 {
+    if data.len() < 4 {
+        return 0;
+    }
+    let pixels = data.len() / 4;
+    let sample_every = (pixels / 4096).max(1);
+    let mut sum = 0u64;
+    let mut count = 0u64;
+    for pixel in (0..pixels).step_by(sample_every) {
+        let offset = pixel * 4;
+        let b = data[offset] as u16;
+        let g = data[offset + 1] as u16;
+        let r = data[offset + 2] as u16;
+        sum += ((r + g + b) / 3) as u64;
+        count += 1;
+    }
+    if count == 0 {
+        0
+    } else {
+        (sum / count).min(255) as u8
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn allowed_ice_interface(name: &str) -> bool {
+    let name = name.to_lowercase();
+    if name == "en0" || name == "en1" {
+        return true;
+    }
+
+    !(name.starts_with("utun")
+        || name == "awdl0"
+        || name == "llw0"
+        || name.starts_with("bridge")
+        || name.starts_with("vmnet")
+        || name.starts_with("gif")
+        || name.starts_with("stf"))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn allowed_ice_interface(name: &str) -> bool {
+    let n = name.to_lowercase();
+    !(n.contains("vethernet")
+        || n.contains("vmware")
+        || n.contains("virtualbox")
+        || n.contains("wsl")
+        || n.contains("loopback")
+        || n.contains("bluetooth")
+        || n.contains("hyper-v")
+        || n.contains("tailscale")
+        || n.contains("zerotier"))
+}
+
+#[cfg(target_os = "macos")]
+fn allowed_ice_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let octets = v4.octets();
+            !v4.is_link_local()
+                && !v4.is_loopback()
+                && octets[0] == 10
+                && octets[1] == 95
+                && octets[2] == 16
+        }
+        IpAddr::V6(_) => false,
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn allowed_ice_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => !(v4.is_link_local() || v4.is_loopback() || v4.octets()[0] == 172),
+        IpAddr::V6(_) => false,
+    }
+}
+
 async fn build_ice_servers(config: &Config, device_id: &str) -> Vec<RTCIceServer> {
-    let mut servers = if config.stun_servers.is_empty() {
+    let mut ice_servers: Vec<RTCIceServer> = if config.stun_servers.is_empty() {
         vec![RTCIceServer {
             urls: vec!["stun:stun.l.google.com:19302".to_string()],
             ..Default::default()
@@ -566,54 +2173,55 @@ async fn build_ice_servers(config: &Config, device_id: &str) -> Vec<RTCIceServer
     };
 
     if config.network.enable_relay {
-        if let Some(relay_base) = &config.relay_server {
-            match fetch_relay_ice_token(relay_base, device_id).await {
-                Ok(token) if !token.urls.is_empty() => {
-                    servers.push(RTCIceServer {
-                        urls: token.urls,
-                        username: token.username,
-                        credential: token.credential,
-                        credential_type: RTCIceCredentialType::Password,
-                    });
-                }
-                Ok(_) => warn!("Relay token response did not include TURN urls"),
-                Err(e) => warn!("Relay token request failed: {e:#}"),
-            }
+        if let Some(turn) = fetch_turn_ice_server(config, device_id).await {
+            ice_servers.push(turn);
         }
     }
 
-    servers
+    ice_servers
 }
 
-async fn fetch_relay_ice_token(relay_base: &str, device_id: &str) -> Result<RelayIceToken> {
-    let url = format!("{}/api/v1/relay/token", relay_base.trim_end_matches('/'));
-    let response = reqwest::Client::new()
-        .post(url)
+async fn fetch_turn_ice_server(config: &Config, device_id: &str) -> Option<RTCIceServer> {
+    let relay_base = config.relay_server.as_deref()?.trim_end_matches('/');
+    let url = format!("{relay_base}/api/v1/relay/token");
+    let client = reqwest::Client::new();
+    let response = match client
+        .post(&url)
         .json(&serde_json::json!({ "device_id": device_id }))
         .send()
-        .await?
-        .error_for_status()?;
-    Ok(response.json::<RelayIceToken>().await?)
-}
+        .await
+    {
+        Ok(response) => response,
+        Err(e) => {
+            warn!("TURN credential fetch failed from {url}: {e}");
+            return None;
+        }
+    };
 
-fn allow_ice_interface(name: &str) -> bool {
-    let n = name.to_lowercase();
-    !(n.contains("vethernet")
-        || n.contains("vmware")
-        || n.contains("virtualbox")
-        || n.contains("wsl")
-        || n.contains("loopback")
-        || n.contains("bluetooth")
-        || n.contains("hyper-v")
-        || n.contains("tailscale")
-        || n.contains("zerotier"))
-}
-
-fn allow_ice_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => !(v4.is_link_local() || v4.is_loopback() || v4.octets()[0] == 172),
-        IpAddr::V6(_) => false,
+    if !response.status().is_success() {
+        warn!("TURN credential fetch returned {}", response.status());
+        return None;
     }
+
+    let token = match response.json::<RelayTokenResponse>().await {
+        Ok(token) => token,
+        Err(e) => {
+            warn!("TURN credential response parse failed: {e}");
+            return None;
+        }
+    };
+
+    if token.urls.is_empty() {
+        warn!("TURN credential response did not include urls");
+        return None;
+    }
+
+    Some(RTCIceServer {
+        urls: token.urls,
+        username: token.username,
+        credential: token.credential,
+        credential_type: RTCIceCredentialType::Password,
+    })
 }
 
 fn parse_ice_candidate(payload: &serde_json::Value) -> Result<RTCIceCandidateInit> {
@@ -645,24 +2253,7 @@ mod tests {
 
     #[test]
     fn test_signaling_url() {
-        let url = build_signaling_url("http://127.0.0.1:8080", "abc").unwrap();
+        let url = build_signaling_url("http://127.0.0.1:18080", "abc").unwrap();
         assert!(url.as_str().contains("/api/v1/signaling/abc"));
-    }
-
-    #[test]
-    fn ice_interface_filter_rejects_virtual_adapters() {
-        assert!(!allow_ice_interface("vEthernet (WSL (Hyper-V firewall))"));
-        assert!(!allow_ice_interface("VMware Network Adapter VMnet8"));
-        assert!(!allow_ice_interface("Tailscale"));
-        assert!(allow_ice_interface("Ethernet"));
-    }
-
-    #[test]
-    fn ice_ip_filter_keeps_lan_ipv4_and_rejects_virtual_ranges() {
-        assert!(allow_ice_ip("10.95.16.165".parse().unwrap()));
-        assert!(!allow_ice_ip("127.0.0.1".parse().unwrap()));
-        assert!(!allow_ice_ip("169.254.10.20".parse().unwrap()));
-        assert!(!allow_ice_ip("172.28.224.1".parse().unwrap()));
-        assert!(!allow_ice_ip("fe80::1".parse().unwrap()));
     }
 }

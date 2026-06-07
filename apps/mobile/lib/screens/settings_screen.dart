@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../providers/server_config_provider.dart';
 import '../providers/theme_provider.dart';
 import '../theme/nexus_theme.dart';
 
@@ -13,6 +14,7 @@ class SettingsScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final settings = ref.watch(settingsProvider);
     final fingerprint = ref.watch(keyFingerprintProvider);
+    final endpoints = ref.watch(serverEndpointsProvider);
 
     return Scaffold(
       body: SafeArea(
@@ -118,6 +120,11 @@ class SettingsScreen extends ConsumerWidget {
                   label: 'Preferred transport',
                   value: _transportLabel(settings.preferredTransport),
                   onTap: () => _pickTransport(context, ref, settings),
+                ),
+                _navTile(
+                  label: 'Server endpoints',
+                  value: _endpointHostLabel(endpoints.rendezvousUrl),
+                  onTap: () => _editServerEndpoints(context, ref, endpoints),
                 ),
               ],
             ),
@@ -420,6 +427,12 @@ class SettingsScreen extends ConsumerWidget {
   String _timeoutLabel(int minutes) =>
       minutes == 0 ? 'Never' : 'After $minutes minutes of inactivity';
 
+  String _endpointHostLabel(String url) {
+    final uri = Uri.tryParse(url);
+    if (uri == null || uri.host.isEmpty) return 'Configure';
+    return uri.hasPort ? '${uri.host}:${uri.port}' : uri.host;
+  }
+
   void _pickColorDepth(BuildContext context, WidgetRef ref, AppSettings s) {
     _showPicker(
         context,
@@ -435,8 +448,8 @@ class SettingsScreen extends ConsumerWidget {
 
   String _streamResolutionLabel(String v) => switch (v) {
         'low' => 'Low (640p)',
-        'high' => 'High (1280p)',
-        'ultra' => 'Ultra (native)',
+        'high' => 'High (smooth 60)',
+        'ultra' => 'Ultra (1280p)',
         _ => 'Balanced (960p)',
       };
 
@@ -448,8 +461,8 @@ class SettingsScreen extends ConsumerWidget {
         [
           ('low', 'Low (640p) — less data'),
           ('balanced', 'Balanced (960p)'),
-          ('high', 'High (1280p)'),
-          ('ultra', 'Ultra (native width)'),
+          ('high', 'High (smooth 60)'),
+          ('ultra', 'Ultra (1280p sharp)'),
         ],
         s.streamResolution,
         (v) => ref.read(settingsProvider.notifier).setStreamResolution(v));
@@ -495,6 +508,137 @@ class SettingsScreen extends ConsumerWidget {
         (v) => ref
             .read(settingsProvider.notifier)
             .setSessionLockMinutes(int.parse(v)));
+  }
+
+  void _editServerEndpoints(
+    BuildContext context,
+    WidgetRef ref,
+    ServerEndpoints endpoints,
+  ) {
+    final rendezvousController =
+        TextEditingController(text: endpoints.rendezvousUrl);
+    final relayController = TextEditingController(text: endpoints.relayUrl);
+
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: NexusTheme.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (sheetContext) {
+        return Padding(
+          padding: EdgeInsets.only(
+            left: 16,
+            right: 16,
+            top: 16,
+            bottom: MediaQuery.of(sheetContext).viewInsets.bottom + 16,
+          ),
+          child: SafeArea(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Text(
+                  'Server endpoints',
+                  style: TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.bold,
+                    color: NexusTheme.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                TextField(
+                  controller: rendezvousController,
+                  keyboardType: TextInputType.url,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  style: const TextStyle(color: NexusTheme.textPrimary),
+                  decoration: const InputDecoration(
+                    labelText: 'Rendezvous URL',
+                    hintText: 'http://10.95.160.3:18080',
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: relayController,
+                  keyboardType: TextInputType.url,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  style: const TextStyle(color: NexusTheme.textPrimary),
+                  decoration: const InputDecoration(
+                    labelText: 'Relay URL',
+                    hintText: 'http://10.95.160.3:18081',
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Row(
+                  children: [
+                    TextButton.icon(
+                      onPressed: () {
+                        final defaults = ServerEndpoints.defaults();
+                        rendezvousController.text = defaults.rendezvousUrl;
+                        relayController.text = defaults.relayUrl;
+                      },
+                      icon: const Icon(Icons.restart_alt),
+                      label: const Text('Defaults'),
+                    ),
+                    const Spacer(),
+                    FilledButton.icon(
+                      icon: const Icon(Icons.save),
+                      label: const Text('Save'),
+                      onPressed: () async {
+                        final rendezvous = rendezvousController.text.trim();
+                        final relay = relayController.text.trim();
+                        if (!_validServerUrl(rendezvous) ||
+                            !_validServerUrl(relay)) {
+                          ScaffoldMessenger.of(sheetContext).showSnackBar(
+                            const SnackBar(
+                              content: Text(
+                                'Use full http:// or https:// URLs with ports.',
+                              ),
+                            ),
+                          );
+                          return;
+                        }
+                        await ref
+                            .read(serverEndpointsProvider.notifier)
+                            .updateEndpoints(
+                              rendezvousUrl: rendezvous,
+                              relayUrl: relay,
+                            );
+                        if (sheetContext.mounted) {
+                          Navigator.pop(sheetContext);
+                        }
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text('Server endpoints updated'),
+                            ),
+                          );
+                        }
+                      },
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    ).whenComplete(() {
+      rendezvousController.dispose();
+      relayController.dispose();
+    });
+  }
+
+  bool _validServerUrl(String value) {
+    final uri = Uri.tryParse(value);
+    return uri != null &&
+        uri.hasScheme &&
+        (uri.scheme == 'http' || uri.scheme == 'https') &&
+        uri.host.isNotEmpty &&
+        uri.hasPort;
   }
 
   void _showPicker(

@@ -114,34 +114,43 @@ class _PairingScreenState extends ConsumerState<PairingScreen> {
   Widget _tabPill(int index, IconData icon, String label) {
     final selected = _tabIndex == index;
     return Expanded(
-      child: GestureDetector(
+      child: Semantics(
+        button: true,
+        selected: selected,
+        label: label,
         onTap: () => setState(() => _tabIndex = index),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 200),
-          padding: const EdgeInsets.symmetric(vertical: 12),
-          decoration: BoxDecoration(
-            color: selected
-                ? NexusTheme.primary.withValues(alpha: 0.2)
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(10),
-          ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(icon,
-                  size: 18,
-                  color:
-                      selected ? NexusTheme.primary : NexusTheme.textSecondary),
-              const SizedBox(width: 8),
-              Text(
-                label,
-                style: TextStyle(
-                  fontWeight: FontWeight.w600,
-                  color:
-                      selected ? NexusTheme.primary : NexusTheme.textSecondary,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => setState(() => _tabIndex = index),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 200),
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            decoration: BoxDecoration(
+              color: selected
+                  ? NexusTheme.primary.withValues(alpha: 0.2)
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(icon,
+                    size: 18,
+                    color: selected
+                        ? NexusTheme.primary
+                        : NexusTheme.textSecondary),
+                const SizedBox(width: 8),
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontWeight: FontWeight.w600,
+                    color: selected
+                        ? NexusTheme.primary
+                        : NexusTheme.textSecondary,
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -188,7 +197,7 @@ class _PairingScreenState extends ConsumerState<PairingScreen> {
         ),
         const SizedBox(height: 16),
         const Text(
-          'Point your camera at the QR code on your PC',
+          'Point your camera at the QR code on your host',
           textAlign: TextAlign.center,
           style: TextStyle(color: NexusTheme.textSecondary),
         ),
@@ -433,7 +442,7 @@ class _PairingScreenState extends ConsumerState<PairingScreen> {
         setState(() {
           _phase = _PairingPhase.error;
           _errorMessage =
-              'No PC registered with that code. Get a fresh code from the Windows dashboard (http://127.0.0.1:9080) — codes expire after 10 minutes.';
+              'No host registered with that code. Get a fresh code from the Mac dashboard (http://127.0.0.1:9080) — codes expire after 10 minutes.';
         });
         return;
       }
@@ -453,7 +462,7 @@ class _PairingScreenState extends ConsumerState<PairingScreen> {
       if (!mounted) return;
       setState(() {
         _phase = _PairingPhase.error;
-        _errorMessage = 'Code expired — generate a new one on your PC';
+        _errorMessage = 'Code expired — generate a new one on your host';
       });
     } on DeviceConnectionException catch (e) {
       if (!mounted) return;

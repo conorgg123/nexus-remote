@@ -364,8 +364,8 @@ impl SecurityContext {
 
             if data.len() == 64 {
                 Ok(snow::Keypair {
-                    private: data[..32].try_into().unwrap(),
-                    public: data[32..].try_into().unwrap(),
+                    private: data[..32].into(),
+                    public: data[32..].into(),
                 })
             } else {
                 anyhow::bail!("Invalid keypair file");
@@ -388,6 +388,7 @@ impl SecurityContext {
                 std::fs::OpenOptions::new()
                     .write(true)
                     .create(true)
+                    .truncate(true)
                     .mode(0o600)
                     .open(&key_path)?
                     .write_all(&data)?;

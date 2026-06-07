@@ -1,8 +1,8 @@
 # Nexus Remote - Progress Tracker
 
-## Current Phase: H.264 Video Track + TURN Rewrite (Honest Status)
+## Current Phase: TestFlight Internal Beta + Public Nexus Endpoint Bring-Up
 
-**Last Updated:** 2026-05-28 @ 7:25 PM CDT
+**Last Updated:** 2026-06-06 @ 3:07 PM CDT
 
 ---
 
@@ -20,10 +20,12 @@
 | Session orchestrator | Done | Replaces heartbeat loop in `main.rs` |
 | Mobile WebRTC (offerer) + host (answerer) | Done | Role alignment in `webrtc_service.dart` |
 | Relay token fallback (mobile) | Done | `requestRelayToken` on connection failure |
-| CI: Rust + Flutter + Go | Done | `.github/workflows/ci.yml` |
+| CI: Rust + Flutter + Go | Done | PR #2 run `26949367865` green: Rust Checks, Rust Build, Go Checks, Flutter Checks, Android/iOS builds |
 | E2E smoke script | Done | `scripts/e2e-local.ps1` |
 | Host web dashboard (localhost:9080) | Done | All sidebar pages + settings API |
-| Full LAN session on real device | In progress | Replaced the JPEG-over-DataChannel design with TURN + H.264 WebRTC track code in the Mac workspace. Local relay TURN allocation, `flutter analyze`, `flutter test`, and iPhone 13 Pro Max simulator launch pass. **Pending:** Windows host `cargo build --release`, `cargo clippy`, firewall rules, Windows service startup, and full Gate 3 live desktop verification. |
+| Full LAN/session on real device | Blocked on physical proof | Real iPhone/TestFlight build 23 is the current acceptance build. Root cause for selected-app focus failure was the host clearing `stream_crop` whenever mobile resent the same `monitor_index`; logs proved crop `Some(...)` then `None` immediately. Build 23 preserves crop when monitor is unchanged, uses selected-app contain-fit so the whole app remains visible, and removes redundant ffmpeg scaling after Rust pre-scaling. **Only remaining hard gate:** physical iPhone/TestFlight build 23 proves stable near-60 decoded FPS, exact tap-to-click, visible cursor overlay, native keyboard typing, selected-app full-visible crop/focus, and working controls. |
+| TestFlight upload | Done | `Nexus Remote Beta` (`com.conorg.nexusrustdesk.beta`) build `1.0.0 (23)`, delivery id `1320708c-760b-4bf9-82bb-392298515a8f`, App Store Connect `processingState=VALID`, uploaded `2026-06-06T13:05:26-07:00`. Build 23 defaults to `10.95.160.3:18080/18081`, requests the smooth `high` stream profile, preserves selected-window crop, and uses full-visible app scaling. |
+| Computer packages | In progress | macOS host app was rebuilt/signed and restarted from `dist/Nexus Host.app`; dashboard status reports `signaling_connected=true`, `capture_ready=true`, and fresh pairing code `FRF0LP`. The host includes H.264 VideoToolbox, native-first streaming support, fallback JPEG opt-in only, fixed-cadence encoder input, pre-scaled H.264 encoder input without redundant ffmpeg scale filtering, guarded 1280-wide high/ultra phone stream profiles, host-side crop streaming with source/encoder-size telemetry, raw/drop/repeat/ICE-path diagnostics, launchd-safe env/logging, macOS window list/focus/system-command support, and relative mouse input support. macOS host zip exists at `dist/NexusHost-macOS.zip`; Windows setup is script/doc based via `scripts/start-windows-for-ios.ps1` and `docs/WINDOWS-TESTFLIGHT-SETUP.md`. |
 
 ---
 

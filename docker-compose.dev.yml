@@ -19,11 +19,12 @@ services:
       dockerfile: docker/Dockerfile.relay
     ports:
       - "18081:18081"
-      - "8082:8082"
+      - "3478:3478/tcp"
+      - "3478:3478/udp"
     environment:
       PORT: "18081"
-      RELAY_TCP_PORT: "8082"
-      RELAY_TOKEN_SECRET: "dev-secret-change-in-production"
+      NEXUS_PUBLIC_IP: "${NEXUS_PUBLIC_IP:-127.0.0.1}"
+      NEXUS_TURN_SECRET: "${NEXUS_TURN_SECRET:-dev-secret-change-me}"
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:18081/health"]
       interval: 10s

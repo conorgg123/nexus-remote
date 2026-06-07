@@ -342,6 +342,15 @@ impl InputHandler {
                 if let Some(control) = &self.session_control {
                     let mut guard = control.lock().unwrap();
                     guard.apply_session_config(&value)?;
+                    let settings = guard.stream_settings();
+                    debug!(
+                        "Session config applied: fps={} max_width={} bitrate={} monitor={} crop={:?}",
+                        settings.target_fps,
+                        settings.max_width,
+                        settings.bitrate_kbps,
+                        settings.selected_monitor,
+                        settings.crop_region
+                    );
                 }
                 Ok(None)
             }
@@ -360,6 +369,10 @@ impl InputHandler {
                 }
                 Ok(None)
             }
+            "system_command" => {
+                self.system_command(value["command"].as_str().unwrap_or(""))?;
+                Ok(None)
+            }
             "list_windows" => Ok(Some(crate::window_list::windows_json().to_string())),
             "focus_window" => {
                 let hwnd = value["hwnd"].as_i64().unwrap_or(0);
@@ -370,6 +383,85 @@ impl InputHandler {
             }
             _ => Ok(None),
         }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn system_command(&mut self, command: &str) -> Result<()> {
+        match command {
+            "spotlight" | "start" => {
+                self.process(InputEvent::KeyPress {
+                    key: KeyCode::LeftMeta,
+                    modifiers: Modifiers::default(),
+                })?;
+            }
+            "app_switcher" => {
+                self.process(InputEvent::KeyPress {
+                    key: KeyCode::Tab,
+                    modifiers: Modifiers {
+                        alt: true,
+                        ..Modifiers::default()
+                    },
+                })?;
+            }
+            "mission_control" | "task_view" => {
+                self.process(InputEvent::KeyPress {
+                    key: KeyCode::Tab,
+                    modifiers: Modifiers {
+                        meta: true,
+                        ..Modifiers::default()
+                    },
+                })?;
+            }
+            "finder" | "explorer" => {
+                self.process(InputEvent::KeyPress {
+                    key: KeyCode::E,
+                    modifiers: Modifiers {
+                        meta: true,
+                        ..Modifiers::default()
+                    },
+                })?;
+            }
+            "show_desktop" => {
+                self.process(InputEvent::KeyPress {
+                    key: KeyCode::D,
+                    modifiers: Modifiers {
+                        meta: true,
+                        ..Modifiers::default()
+                    },
+                })?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn system_command(&mut self, command: &str) -> Result<()> {
+        match command {
+            "spotlight" | "start" => macos_key_code(49, true)?,
+            "app_switcher" => macos_key_code(48, true)?,
+            "mission_control" | "task_view" => macos_key_code(99, false)?,
+            "show_desktop" => macos_key_code(103, true)?,
+            "finder" | "explorer" => {
+                std::process::Command::new("open")
+                    .args(["-a", "Finder"])
+                    .status()
+                    .map_err(|e| anyhow::anyhow!("open Finder: {e}"))?;
+            }
+            "launchpad" => {
+                std::process::Command::new("open")
+                    .args(["-a", "Launchpad"])
+                    .status()
+                    .map_err(|e| anyhow::anyhow!("open Launchpad: {e}"))?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    fn system_command(&mut self, _command: &str) -> Result<()> {
+        Ok(())
     }
 
     /// Move mouse cursor (Task 048)
@@ -440,7 +532,50 @@ impl InputHandler {
             .unwrap_or((0, 0))
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    fn mouse_move(&mut self, x: i32, y: i32, relative: bool) -> Result<()> {
+        use enigo::{Coordinate, Mouse};
+
+        let mut enigo = macos_enigo()?;
+        let (target_x, target_y, coordinate) = if relative {
+            (x, y, Coordinate::Rel)
+        } else {
+            let (point_x, point_y) = self.macos_remote_pixel_to_display_point(x, y);
+            (point_x, point_y, Coordinate::Abs)
+        };
+        enigo
+            .move_mouse(target_x, target_y, coordinate)
+            .map_err(|e| anyhow::anyhow!("macOS mouse move: {e}"))?;
+        debug!(
+            "Mouse move: ({}, {}) {:?} from ({}, {})",
+            target_x, target_y, coordinate, x, y
+        );
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn macos_remote_pixel_to_display_point(&self, x: i32, y: i32) -> (i32, i32) {
+        let Some(control) = &self.session_control else {
+            return (x, y);
+        };
+        let Ok(guard) = control.lock() else {
+            return (x, y);
+        };
+        let Some(monitor) = guard.selected_monitor() else {
+            return (x, y);
+        };
+        let scale = if monitor.scale_factor.is_finite() && monitor.scale_factor > 0.1 {
+            monitor.scale_factor as f64
+        } else {
+            1.0
+        };
+        (
+            ((monitor.x + x) as f64 / scale).round() as i32,
+            ((monitor.y + y) as f64 / scale).round() as i32,
+        )
+    }
+
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     fn mouse_move(&mut self, x: i32, y: i32, _relative: bool) -> Result<()> {
         debug!("Mouse move: ({}, {}) [stub]", x, y);
         Ok(())
@@ -484,7 +619,22 @@ impl InputHandler {
         Ok(())
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    fn mouse_down(&mut self, button: MouseButton) -> Result<()> {
+        use enigo::{Direction, Mouse};
+
+        if let Some(button) = map_macos_button(button) {
+            let mut enigo = macos_enigo()?;
+            enigo
+                .button(button, Direction::Press)
+                .map_err(|e| anyhow::anyhow!("macOS mouse down: {e}"))?;
+        } else {
+            debug!("Mouse down unsupported on macOS: {:?}", button);
+        }
+        Ok(())
+    }
+
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     fn mouse_down(&mut self, button: MouseButton) -> Result<()> {
         debug!("Mouse down: {:?} [stub]", button);
         Ok(())
@@ -528,7 +678,22 @@ impl InputHandler {
         Ok(())
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    fn mouse_up(&mut self, button: MouseButton) -> Result<()> {
+        use enigo::{Direction, Mouse};
+
+        if let Some(button) = map_macos_button(button) {
+            let mut enigo = macos_enigo()?;
+            enigo
+                .button(button, Direction::Release)
+                .map_err(|e| anyhow::anyhow!("macOS mouse up: {e}"))?;
+        } else {
+            debug!("Mouse up unsupported on macOS: {:?}", button);
+        }
+        Ok(())
+    }
+
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     fn mouse_up(&mut self, button: MouseButton) -> Result<()> {
         debug!("Mouse up: {:?} [stub]", button);
         Ok(())
@@ -588,7 +753,26 @@ impl InputHandler {
         Ok(())
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    fn mouse_scroll(&mut self, delta_x: i32, delta_y: i32) -> Result<()> {
+        use enigo::{Axis, Mouse};
+
+        let mut enigo = macos_enigo()?;
+        if delta_y != 0 {
+            enigo
+                .scroll(delta_y, Axis::Vertical)
+                .map_err(|e| anyhow::anyhow!("macOS vertical scroll: {e}"))?;
+        }
+        if delta_x != 0 {
+            enigo
+                .scroll(delta_x, Axis::Horizontal)
+                .map_err(|e| anyhow::anyhow!("macOS horizontal scroll: {e}"))?;
+        }
+        debug!("Mouse scroll: ({}, {})", delta_x, delta_y);
+        Ok(())
+    }
+
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     fn mouse_scroll(&mut self, delta_x: i32, delta_y: i32) -> Result<()> {
         debug!("Mouse scroll: ({}, {}) [stub]", delta_x, delta_y);
         Ok(())
@@ -626,7 +810,24 @@ impl InputHandler {
         Ok(())
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    fn key_down(&mut self, key: KeyCode, modifiers: Modifiers) -> Result<()> {
+        use enigo::{Direction, Keyboard};
+
+        self.apply_macos_modifiers(modifiers, Direction::Press)?;
+        if let Some(key) = map_macos_key(key) {
+            let mut enigo = macos_enigo()?;
+            enigo
+                .key(key, Direction::Press)
+                .map_err(|e| anyhow::anyhow!("macOS key down: {e}"))?;
+        } else {
+            debug!("Key down unsupported on macOS: {:?}", key);
+        }
+        debug!("Key down: {:?} {:?}", key, modifiers);
+        Ok(())
+    }
+
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     fn key_down(&mut self, key: KeyCode, modifiers: Modifiers) -> Result<()> {
         debug!("Key down: {:?} {:?} [stub]", key, modifiers);
         Ok(())
@@ -664,13 +865,84 @@ impl InputHandler {
         Ok(())
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    fn key_up(&mut self, key: KeyCode, modifiers: Modifiers) -> Result<()> {
+        use enigo::{Direction, Keyboard};
+
+        if let Some(key) = map_macos_key(key) {
+            let mut enigo = macos_enigo()?;
+            enigo
+                .key(key, Direction::Release)
+                .map_err(|e| anyhow::anyhow!("macOS key up: {e}"))?;
+        } else {
+            debug!("Key up unsupported on macOS: {:?}", key);
+        }
+        self.apply_macos_modifiers(modifiers, Direction::Release)?;
+        debug!("Key up: {:?} {:?}", key, modifiers);
+        Ok(())
+    }
+
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     fn key_up(&mut self, key: KeyCode, modifiers: Modifiers) -> Result<()> {
         debug!("Key up: {:?} {:?} [stub]", key, modifiers);
         Ok(())
     }
 
+    #[cfg(target_os = "macos")]
+    fn apply_macos_modifiers(
+        &mut self,
+        modifiers: Modifiers,
+        direction: enigo::Direction,
+    ) -> Result<()> {
+        use enigo::{Key, Keyboard};
+
+        let mut enigo = macos_enigo()?;
+        if modifiers.ctrl {
+            enigo
+                .key(Key::Control, direction)
+                .map_err(|e| anyhow::anyhow!("macOS control modifier: {e}"))?;
+        }
+        if modifiers.alt {
+            enigo
+                .key(Key::Option, direction)
+                .map_err(|e| anyhow::anyhow!("macOS option modifier: {e}"))?;
+        }
+        if modifiers.shift {
+            enigo
+                .key(Key::Shift, direction)
+                .map_err(|e| anyhow::anyhow!("macOS shift modifier: {e}"))?;
+        }
+        if modifiers.meta {
+            enigo
+                .key(Key::Meta, direction)
+                .map_err(|e| anyhow::anyhow!("macOS meta modifier: {e}"))?;
+        }
+
+        Ok(())
+    }
+
     /// Type text (simulates typing)
+    #[cfg(target_os = "macos")]
+    fn type_text(&mut self, text: &str) -> Result<()> {
+        if text.is_empty() {
+            return Ok(());
+        }
+
+        let previous_clipboard = self.clipboard_get().ok();
+        self.clipboard_set(text)?;
+        std::thread::sleep(std::time::Duration::from_millis(20));
+
+        let paste_result = macos_send_paste_shortcut();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+
+        if let Some(previous_clipboard) = previous_clipboard {
+            let _ = self.clipboard_set(&previous_clipboard);
+        }
+
+        paste_result
+    }
+
+    #[cfg(not(target_os = "macos"))]
     fn type_text(&mut self, text: &str) -> Result<()> {
         for c in text.chars() {
             self.type_char(c)?;
@@ -719,7 +991,7 @@ impl InputHandler {
         Ok(())
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     fn type_char(&mut self, c: char) -> Result<()> {
         debug!("Type char: {} [stub]", c);
         Ok(())
@@ -756,7 +1028,31 @@ impl InputHandler {
         Ok(())
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    fn clipboard_set(&self, text: &str) -> Result<()> {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        let mut child = Command::new("pbcopy")
+            .stdin(Stdio::piped())
+            .spawn()
+            .context("start pbcopy")?;
+        child
+            .stdin
+            .as_mut()
+            .context("open pbcopy stdin")?
+            .write_all(text.as_bytes())
+            .context("write pbcopy stdin")?;
+        let status = child.wait().context("wait for pbcopy")?;
+        if !status.success() {
+            anyhow::bail!("pbcopy exited with {status}");
+        }
+
+        debug!("Clipboard set: {} chars", text.len());
+        Ok(())
+    }
+
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     fn clipboard_set(&self, text: &str) -> Result<()> {
         debug!("Clipboard set: {} chars [stub]", text.len());
         Ok(())
@@ -798,7 +1094,20 @@ impl InputHandler {
         }
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    fn clipboard_get(&self) -> Result<String> {
+        let output = std::process::Command::new("pbpaste")
+            .output()
+            .context("run pbpaste")?;
+        if !output.status.success() {
+            anyhow::bail!("pbpaste exited with {}", output.status);
+        }
+        let text = String::from_utf8(output.stdout).context("decode pbpaste output as UTF-8")?;
+        debug!("Clipboard get: {} chars", text.len());
+        Ok(text)
+    }
+
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     fn clipboard_get(&self) -> Result<String> {
         debug!("Clipboard get [stub]");
         Ok(String::new())
@@ -918,6 +1227,173 @@ impl InputHandler {
             _ => 0x00,
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_enigo() -> Result<enigo::Enigo> {
+    enigo::Enigo::new(&enigo::Settings::default())
+        .map_err(|e| anyhow::anyhow!("initialize macOS input: {e}"))
+}
+
+#[cfg(target_os = "macos")]
+fn macos_send_paste_shortcut() -> Result<()> {
+    use core_graphics::event::{CGEvent, CGEventFlags, CGEventTapLocation};
+    use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
+
+    const KEYCODE_V: u16 = 9;
+
+    let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
+        .map_err(|_| anyhow::anyhow!("create macOS event source"))?;
+    for key_down in [true, false] {
+        let event = CGEvent::new_keyboard_event(source.clone(), KEYCODE_V, key_down)
+            .map_err(|_| anyhow::anyhow!("create macOS paste event"))?;
+        event.set_flags(CGEventFlags::CGEventFlagCommand);
+        event.post(CGEventTapLocation::HID);
+    }
+
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn macos_key_code(key_code: u16, command: bool) -> Result<()> {
+    use core_graphics::event::{CGEvent, CGEventFlags, CGEventTapLocation};
+    use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
+
+    let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
+        .map_err(|_| anyhow::anyhow!("create macOS event source"))?;
+    for key_down in [true, false] {
+        let event = CGEvent::new_keyboard_event(source.clone(), key_code, key_down)
+            .map_err(|_| anyhow::anyhow!("create macOS key event"))?;
+        if command {
+            event.set_flags(CGEventFlags::CGEventFlagCommand);
+        }
+        event.post(CGEventTapLocation::HID);
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn map_macos_button(button: MouseButton) -> Option<enigo::Button> {
+    match button {
+        MouseButton::Left => Some(enigo::Button::Left),
+        MouseButton::Right => Some(enigo::Button::Right),
+        MouseButton::Middle => Some(enigo::Button::Middle),
+        MouseButton::X1 | MouseButton::X2 => None,
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn map_macos_key(key: KeyCode) -> Option<enigo::Key> {
+    use enigo::Key;
+
+    let key = match key {
+        KeyCode::A => Key::Unicode('a'),
+        KeyCode::B => Key::Unicode('b'),
+        KeyCode::C => Key::Unicode('c'),
+        KeyCode::D => Key::Unicode('d'),
+        KeyCode::E => Key::Unicode('e'),
+        KeyCode::F => Key::Unicode('f'),
+        KeyCode::G => Key::Unicode('g'),
+        KeyCode::H => Key::Unicode('h'),
+        KeyCode::I => Key::Unicode('i'),
+        KeyCode::J => Key::Unicode('j'),
+        KeyCode::K => Key::Unicode('k'),
+        KeyCode::L => Key::Unicode('l'),
+        KeyCode::M => Key::Unicode('m'),
+        KeyCode::N => Key::Unicode('n'),
+        KeyCode::O => Key::Unicode('o'),
+        KeyCode::P => Key::Unicode('p'),
+        KeyCode::Q => Key::Unicode('q'),
+        KeyCode::R => Key::Unicode('r'),
+        KeyCode::S => Key::Unicode('s'),
+        KeyCode::T => Key::Unicode('t'),
+        KeyCode::U => Key::Unicode('u'),
+        KeyCode::V => Key::Unicode('v'),
+        KeyCode::W => Key::Unicode('w'),
+        KeyCode::X => Key::Unicode('x'),
+        KeyCode::Y => Key::Unicode('y'),
+        KeyCode::Z => Key::Unicode('z'),
+
+        KeyCode::Num0 | KeyCode::Numpad0 => Key::Unicode('0'),
+        KeyCode::Num1 | KeyCode::Numpad1 => Key::Unicode('1'),
+        KeyCode::Num2 | KeyCode::Numpad2 => Key::Unicode('2'),
+        KeyCode::Num3 | KeyCode::Numpad3 => Key::Unicode('3'),
+        KeyCode::Num4 | KeyCode::Numpad4 => Key::Unicode('4'),
+        KeyCode::Num5 | KeyCode::Numpad5 => Key::Unicode('5'),
+        KeyCode::Num6 | KeyCode::Numpad6 => Key::Unicode('6'),
+        KeyCode::Num7 | KeyCode::Numpad7 => Key::Unicode('7'),
+        KeyCode::Num8 | KeyCode::Numpad8 => Key::Unicode('8'),
+        KeyCode::Num9 | KeyCode::Numpad9 => Key::Unicode('9'),
+
+        KeyCode::F1 => Key::F1,
+        KeyCode::F2 => Key::F2,
+        KeyCode::F3 => Key::F3,
+        KeyCode::F4 => Key::F4,
+        KeyCode::F5 => Key::F5,
+        KeyCode::F6 => Key::F6,
+        KeyCode::F7 => Key::F7,
+        KeyCode::F8 => Key::F8,
+        KeyCode::F9 => Key::F9,
+        KeyCode::F10 => Key::F10,
+        KeyCode::F11 => Key::F11,
+        KeyCode::F12 => Key::F12,
+
+        KeyCode::Escape => Key::Escape,
+        KeyCode::Tab => Key::Tab,
+        KeyCode::CapsLock => Key::CapsLock,
+        KeyCode::Space => Key::Space,
+        KeyCode::Backspace => Key::Backspace,
+        KeyCode::Enter | KeyCode::NumpadEnter => Key::Return,
+        KeyCode::Delete => Key::Delete,
+        KeyCode::Home => Key::Home,
+        KeyCode::End => Key::End,
+        KeyCode::PageUp => Key::PageUp,
+        KeyCode::PageDown => Key::PageDown,
+
+        KeyCode::Up => Key::UpArrow,
+        KeyCode::Down => Key::DownArrow,
+        KeyCode::Left => Key::LeftArrow,
+        KeyCode::Right => Key::RightArrow,
+
+        KeyCode::LeftShift => Key::LShift,
+        KeyCode::RightShift => Key::RShift,
+        KeyCode::LeftCtrl => Key::LControl,
+        KeyCode::RightCtrl => Key::RControl,
+        KeyCode::LeftAlt => Key::Option,
+        KeyCode::RightAlt => Key::ROption,
+        KeyCode::LeftMeta => Key::Meta,
+        KeyCode::RightMeta => Key::RCommand,
+
+        KeyCode::Minus | KeyCode::NumpadSubtract => Key::Unicode('-'),
+        KeyCode::Equals => Key::Unicode('='),
+        KeyCode::LeftBracket => Key::Unicode('['),
+        KeyCode::RightBracket => Key::Unicode(']'),
+        KeyCode::Backslash => Key::Unicode('\\'),
+        KeyCode::Semicolon => Key::Unicode(';'),
+        KeyCode::Quote => Key::Unicode('\''),
+        KeyCode::Grave => Key::Unicode('`'),
+        KeyCode::Comma => Key::Unicode(','),
+        KeyCode::Period | KeyCode::NumpadDecimal => Key::Unicode('.'),
+        KeyCode::Slash | KeyCode::NumpadDivide => Key::Unicode('/'),
+        KeyCode::NumpadAdd => Key::Unicode('+'),
+        KeyCode::NumpadMultiply => Key::Unicode('*'),
+
+        KeyCode::VolumeUp => Key::VolumeUp,
+        KeyCode::VolumeDown => Key::VolumeDown,
+        KeyCode::VolumeMute => Key::VolumeMute,
+        KeyCode::MediaPlayPause => Key::MediaPlayPause,
+        KeyCode::MediaNext => Key::MediaNextTrack,
+        KeyCode::MediaPrev => Key::MediaPrevTrack,
+
+        KeyCode::Insert
+        | KeyCode::NumLock
+        | KeyCode::MediaStop
+        | KeyCode::PrintScreen
+        | KeyCode::ScrollLock
+        | KeyCode::Pause => return None,
+    };
+
+    Some(key)
 }
 
 fn parse_mouse_button(value: &str) -> MouseButton {

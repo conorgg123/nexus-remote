@@ -7,37 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 import '../models/device.dart';
-
-/// Configuration for server endpoints (override via --dart-define)
-class ServerConfig {
-  static String get rendezvousBaseUrl {
-    const fromEnv = String.fromEnvironment('RENDEZVOUS_URL');
-    if (fromEnv.isNotEmpty) {
-      return fromEnv.endsWith('/api/v1') ? fromEnv : '$fromEnv/api/v1';
-    }
-    return 'http://127.0.0.1:18080/api/v1';
-  }
-
-  static String get relayBaseUrl {
-    const fromEnv = String.fromEnvironment('RELAY_URL');
-    if (fromEnv.isNotEmpty) {
-      return fromEnv.endsWith('/api/v1') ? fromEnv : '$fromEnv/api/v1';
-    }
-    return 'http://127.0.0.1:18081/api/v1';
-  }
-
-  static String get signalingBaseUrl {
-    const fromEnv = String.fromEnvironment('SIGNALING_URL');
-    if (fromEnv.isNotEmpty) return fromEnv;
-    final base = rendezvousBaseUrl.replaceFirst('/api/v1', '');
-    final wsBase = base
-        .replaceFirst('https://', 'wss://')
-        .replaceFirst('http://', 'ws://');
-    return '$wsBase/api/v1/signaling';
-  }
-
-  static const Duration requestTimeout = Duration(seconds: 10);
-}
+import '../providers/server_config_provider.dart';
 
 const _devicesStorageKey = 'nexus_paired_devices';
 const _clientIdKey = 'nexus_mobile_client_id';
@@ -90,7 +60,10 @@ class DeviceService {
     } on DioException catch (e) {
       if (e.response?.statusCode == 404) return null;
       if (e.response?.statusCode == 410) throw PairingCodeExpiredException();
-      throw DeviceConnectionException('Failed to lookup device: ${e.message}');
+      final server = ServerConfig.rendezvousBaseUrl.replaceFirst('/api/v1', '');
+      throw DeviceConnectionException(
+        'Cannot reach Nexus server at $server. Open Settings > Network > Server endpoints and use the Mac Wi-Fi endpoint. Also enable iPhone Settings > Apps > Nexus Remote > Local Network, then retry.',
+      );
     }
   }
 
@@ -182,11 +155,15 @@ class PairingCodeExpiredException implements Exception {
   String toString() => 'Pairing code has expired';
 }
 
-final deviceServiceProvider = Provider((ref) => DeviceService());
+final deviceServiceProvider = Provider((ref) {
+  final endpoints = ref.watch(serverEndpointsProvider);
+  ServerConfig.bind(endpoints);
+  return DeviceService();
+});
 
 final devicesProvider =
     StateNotifierProvider<DevicesNotifier, AsyncValue<List<Device>>>((ref) {
-  return DevicesNotifier(ref.read(deviceServiceProvider));
+  return DevicesNotifier(ref.watch(deviceServiceProvider));
 });
 
 class DevicesNotifier extends StateNotifier<AsyncValue<List<Device>>> {
@@ -217,8 +194,13 @@ class DevicesNotifier extends StateNotifier<AsyncValue<List<Device>>> {
 
   Future<void> addDevice(Device device) async {
     final current = state.value ?? [];
-    if (current.any((d) => d.id == device.id)) return;
-    final updated = [...current, device];
+    final index = current.indexWhere((d) => d.id == device.id);
+    final updated = [...current];
+    if (index >= 0) {
+      updated[index] = device;
+    } else {
+      updated.add(device);
+    }
     state = AsyncValue.data(updated);
     await _service.saveDevices(updated);
   }
@@ -245,10 +227,10 @@ class DevicesNotifier extends StateNotifier<AsyncValue<List<Device>>> {
 }
 
 final infraStatusProvider = FutureProvider.autoDispose((ref) async {
-  final service = ref.read(deviceServiceProvider);
+  final service = ref.watch(deviceServiceProvider);
   return service.getInfraStatus();
 });
 
 final mobileClientIdProvider = FutureProvider<String>((ref) async {
-  return ref.read(deviceServiceProvider).getOrCreateClientId();
+  return ref.watch(deviceServiceProvider).getOrCreateClientId();
 });

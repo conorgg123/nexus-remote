@@ -21,7 +21,7 @@ class Device {
   factory Device.fromJson(Map<String, dynamic> json) {
     return Device(
       id: json['id'] as String,
-      name: (json['name'] as String?) ?? 'Remote PC',
+      name: (json['name'] as String?) ?? 'Remote Host',
       platform:
           DevicePlatform.fromString(json['platform'] as String? ?? 'windows'),
       status: DeviceStatus.fromString(json['status'] as String? ?? 'online'),

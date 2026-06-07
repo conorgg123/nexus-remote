@@ -58,6 +58,9 @@ uuid = { version = "1.6", features = ["v4"] }
 # Base64 encoding
 base64 = "0.21"
 
+# Fallback still-frame stream for iOS when native WebRTC renderer is black.
+image = { version = "0.24", default-features = false, features = ["jpeg"] }
+
 # Secure random
 getrandom = "0.2"
 
@@ -77,6 +80,11 @@ windows = { version = "0.52", features = [
     "Win32_UI_HiDpi",
 ]}
 winreg = "0.52"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-graphics = { version = "0.23", features = ["highsierra"] }
+core-foundation = "0.9"
+enigo = "0.2"
 
 [dev-dependencies]
 # Testing

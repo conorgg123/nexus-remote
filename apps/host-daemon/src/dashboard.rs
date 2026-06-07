@@ -79,8 +79,25 @@ pub struct DashboardSnapshot {
     pub max_bitrate_kbps: u32,
     pub enable_relay: bool,
     pub require_pairing: bool,
+    pub latest_frame_sequence: u64,
+    pub latest_frame_width: u32,
+    pub latest_frame_height: u32,
+    pub latest_frame_bytes: usize,
+    pub latest_frame_age_ms: u64,
+    pub client_render_state: Option<serde_json::Value>,
+    pub client_render_state_age_ms: u64,
     pub recent_sessions: Vec<RecentSession>,
     pub logs: Vec<LogEntry>,
+}
+
+#[derive(Debug, Clone)]
+pub struct LatestFrame {
+    pub sequence: u64,
+    pub width: u32,
+    pub height: u32,
+    pub bytes: usize,
+    pub updated_at: Instant,
+    pub jpeg: Vec<u8>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -131,6 +148,8 @@ pub struct DashboardState {
     pub require_pairing: bool,
     pub latest_version: String,
     pub update_available: bool,
+    pub latest_frame: Option<LatestFrame>,
+    pub client_render_state: Option<(Instant, serde_json::Value)>,
     pub logs: Vec<LogEntry>,
     pub recent_sessions: Vec<RecentSession>,
 }
@@ -164,6 +183,8 @@ impl DashboardState {
             require_pairing: true,
             latest_version: version,
             update_available: false,
+            latest_frame: None,
+            client_render_state: None,
             logs: Vec::new(),
             recent_sessions: Vec::new(),
         }
@@ -240,6 +261,21 @@ impl DashboardState {
         self.pairing_expires_secs = ttl_secs;
     }
 
+    pub fn set_latest_frame(&mut self, sequence: u64, width: u32, height: u32, jpeg: Vec<u8>) {
+        self.latest_frame = Some(LatestFrame {
+            sequence,
+            width,
+            height,
+            bytes: jpeg.len(),
+            updated_at: Instant::now(),
+            jpeg,
+        });
+    }
+
+    pub fn set_client_render_state(&mut self, value: serde_json::Value) {
+        self.client_render_state = Some((Instant::now(), value));
+    }
+
     pub fn pairing_remaining_secs(&self) -> u64 {
         match self.pairing_registered_at {
             Some(at) => {
@@ -261,6 +297,8 @@ impl DashboardState {
         } else {
             "------".to_string()
         };
+        let latest_frame = self.latest_frame.as_ref();
+        let client_render_state = self.client_render_state.as_ref();
         DashboardSnapshot {
             daemon_running: true,
             version: version.clone(),
@@ -311,6 +349,17 @@ impl DashboardState {
             max_bitrate_kbps: self.max_bitrate_kbps,
             enable_relay: self.enable_relay,
             require_pairing: self.require_pairing,
+            latest_frame_sequence: latest_frame.map(|f| f.sequence).unwrap_or_default(),
+            latest_frame_width: latest_frame.map(|f| f.width).unwrap_or_default(),
+            latest_frame_height: latest_frame.map(|f| f.height).unwrap_or_default(),
+            latest_frame_bytes: latest_frame.map(|f| f.bytes).unwrap_or_default(),
+            latest_frame_age_ms: latest_frame
+                .map(|f| f.updated_at.elapsed().as_millis() as u64)
+                .unwrap_or_default(),
+            client_render_state: client_render_state.map(|(_, value)| value.clone()),
+            client_render_state_age_ms: client_render_state
+                .map(|(at, _)| at.elapsed().as_millis() as u64)
+                .unwrap_or_default(),
             recent_sessions: self.recent_sessions.clone(),
             logs: self.logs.clone(),
         }
@@ -333,6 +382,7 @@ pub fn spawn_dashboard(ctx: Arc<DashboardContext>) {
         let app = Router::new()
             .route("/", get(serve_dashboard))
             .route("/api/status", get(api_status))
+            .route("/api/latest-frame.jpg", get(api_latest_frame))
             .route("/api/settings", post(api_settings))
             .route("/api/infra", get(api_infra))
             .route("/api/updates/check", post(api_check_updates))
@@ -363,6 +413,21 @@ async fn serve_dashboard() -> impl IntoResponse {
 
 async fn api_status(State(ctx): State<Arc<DashboardContext>>) -> impl IntoResponse {
     Json(ctx.state.read().await.snapshot())
+}
+
+async fn api_latest_frame(State(ctx): State<Arc<DashboardContext>>) -> impl IntoResponse {
+    let frame = ctx.state.read().await.latest_frame.clone();
+    match frame {
+        Some(frame) => (
+            [
+                (header::CONTENT_TYPE, "image/jpeg"),
+                (header::CACHE_CONTROL, "no-cache, no-store, must-revalidate"),
+            ],
+            frame.jpeg,
+        )
+            .into_response(),
+        None => (StatusCode::NOT_FOUND, "No live frame yet").into_response(),
+    }
 }
 
 async fn api_infra(State(ctx): State<Arc<DashboardContext>>) -> impl IntoResponse {
@@ -625,6 +690,10 @@ pub fn fingerprint_public_key(public_key_b64: &str) -> String {
 }
 
 pub fn detect_local_ip() -> String {
+    if let Some(host) = env_url_host("NEXUS_RENDEZVOUS_URL") {
+        return host;
+    }
+
     UdpSocket::bind("0.0.0.0:0")
         .ok()
         .and_then(|socket| {
@@ -635,6 +704,20 @@ pub fn detect_local_ip() -> String {
         .unwrap_or_else(|| "127.0.0.1".to_string())
 }
 
+fn env_url_host(name: &str) -> Option<String> {
+    let value = std::env::var(name).ok()?;
+    let without_scheme = value
+        .strip_prefix("http://")
+        .or_else(|| value.strip_prefix("https://"))
+        .unwrap_or(&value);
+    without_scheme
+        .split('/')
+        .next()
+        .and_then(|authority| authority.split(':').next())
+        .filter(|host| !host.is_empty() && *host != "127.0.0.1" && *host != "localhost")
+        .map(ToString::to_string)
+}
+
 fn os_label() -> String {
     #[cfg(target_os = "windows")]
     {
@@ -642,7 +725,7 @@ fn os_label() -> String {
     }
     #[cfg(target_os = "macos")]
     {
-        return "macOS".to_string();
+        "macOS".to_string()
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {

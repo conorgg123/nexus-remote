@@ -1,15 +1,22 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../theme/nexus_theme.dart';
 
-/// Native iOS/Android keyboard bar — sends text to the Windows host on submit.
+/// Native iOS/Android keyboard bar — sends text to the host on submit.
 class SessionTextInputBar extends StatefulWidget {
-  final ValueChanged<String> onSubmit;
+  final ValueChanged<String> onText;
+  final VoidCallback onBackspace;
+  final VoidCallback onEnter;
   final VoidCallback? onDismiss;
 
   const SessionTextInputBar({
     super.key,
-    required this.onSubmit,
+    required this.onText,
+    required this.onBackspace,
+    required this.onEnter,
     this.onDismiss,
   });
 
@@ -20,6 +27,15 @@ class SessionTextInputBar extends StatefulWidget {
 class _SessionTextInputBarState extends State<SessionTextInputBar> {
   final _controller = TextEditingController();
   final _focusNode = FocusNode();
+  String _lastText = '';
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _showKeyboard();
+    });
+  }
 
   @override
   void dispose() {
@@ -28,11 +44,33 @@ class _SessionTextInputBarState extends State<SessionTextInputBar> {
     super.dispose();
   }
 
+  void _handleChanged(String value) {
+    if (value == _lastText) return;
+    if (value.startsWith(_lastText)) {
+      final inserted = value.substring(_lastText.length);
+      if (inserted.isNotEmpty) widget.onText(inserted);
+    } else if (_lastText.startsWith(value)) {
+      final deleted = _lastText.length - value.length;
+      for (var i = 0; i < deleted; i++) {
+        widget.onBackspace();
+      }
+    } else {
+      widget.onText(value);
+    }
+    _lastText = value;
+  }
+
   void _submit() {
-    final text = _controller.text;
-    if (text.isEmpty) return;
-    widget.onSubmit(text);
+    widget.onEnter();
     _controller.clear();
+    _lastText = '';
+    _showKeyboard();
+  }
+
+  void _showKeyboard() {
+    if (!mounted) return;
+    _focusNode.requestFocus();
+    unawaited(SystemChannels.textInput.invokeMethod<void>('TextInput.show'));
   }
 
   @override
@@ -51,10 +89,15 @@ class _SessionTextInputBarState extends State<SessionTextInputBar> {
                   focusNode: _focusNode,
                   autocorrect: false,
                   enableSuggestions: false,
+                  autofocus: true,
+                  keyboardAppearance: Brightness.dark,
                   textInputAction: TextInputAction.send,
+                  textCapitalization: TextCapitalization.none,
+                  onChanged: _handleChanged,
                   onSubmitted: (_) => _submit(),
+                  onTap: _showKeyboard,
                   decoration: InputDecoration(
-                    hintText: 'Type to send to PC…',
+                    hintText: 'Type to send to host…',
                     filled: true,
                     fillColor: NexusTheme.background,
                     border: OutlineInputBorder(
@@ -69,9 +112,10 @@ class _SessionTextInputBarState extends State<SessionTextInputBar> {
                 ),
               ),
               IconButton(
-                icon: const Icon(Icons.send, color: NexusTheme.primary),
+                icon: const Icon(Icons.keyboard_return,
+                    color: NexusTheme.primary),
                 onPressed: _submit,
-                tooltip: 'Send to PC',
+                tooltip: 'Send Return',
               ),
               if (widget.onDismiss != null)
                 IconButton(

@@ -6,8 +6,11 @@ param(
     [switch]$SkipFirewall,
     [switch]$SkipDocker,
     [string]$LanIp = "",
+    [string]$PublicIp = "",
     [int]$RendezvousPort = 18080,
-    [int]$RelayPort = 18081
+    [int]$RelayPort = 18081,
+    [int]$TurnPort = 3478,
+    [string]$TurnSecret = "dev-secret-change-me"
 )
 
 $ErrorActionPreference = "Stop"
@@ -37,17 +40,20 @@ function Get-LanIPv4 {
     return $addr
 }
 
+function Ensure-FirewallRule($Name, $Protocol, $Port) {
+    $existing = Get-NetFirewallRule -DisplayName $Name -ErrorAction SilentlyContinue
+    if (-not $existing) {
+        Write-Host "Adding firewall rule: $Name ($Protocol $Port)" -ForegroundColor Yellow
+        New-NetFirewallRule -DisplayName $Name -Direction Inbound -Action Allow -Protocol $Protocol -LocalPort $Port | Out-Null
+    }
+}
+
 function Ensure-FirewallRules {
     if ($SkipFirewall) { return }
-    $ports = @($RendezvousPort, $RelayPort, ($RelayPort + 1))
-    foreach ($port in $ports) {
-        $name = "Nexus Remote Dev $port"
-        $existing = Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue
-        if (-not $existing) {
-            Write-Host "Adding firewall rule: $name (TCP $port)" -ForegroundColor Yellow
-            New-NetFirewallRule -DisplayName $name -Direction Inbound -Action Allow -Protocol TCP -LocalPort $port | Out-Null
-        }
-    }
+    Ensure-FirewallRule "Nexus Remote Rendezvous $RendezvousPort" "TCP" $RendezvousPort
+    Ensure-FirewallRule "Nexus Remote Relay HTTP $RelayPort" "TCP" $RelayPort
+    Ensure-FirewallRule "Nexus Remote TURN TCP $TurnPort" "TCP" $TurnPort
+    Ensure-FirewallRule "Nexus Remote TURN UDP $TurnPort" "UDP" $TurnPort
 }
 
 function Wait-Health($Url, $Label, $Seconds = 60) {
@@ -71,11 +77,13 @@ function Test-PortFree($Port) {
 }
 
 $ip = Get-LanIPv4
+$turnPublicIp = if ($PublicIp) { $PublicIp } else { $ip }
 Write-Host ""
 Write-Host "Nexus Remote - Windows host for iOS testing" -ForegroundColor Cyan
 Write-Host "============================================" -ForegroundColor Cyan
 Write-Host "LAN IP (use on Mac): $ip" -ForegroundColor Green
-Write-Host "Ports: rendezvous $RendezvousPort, relay $RelayPort" -ForegroundColor Green
+Write-Host "Public/TURN IP: $turnPublicIp" -ForegroundColor Green
+Write-Host "Ports: rendezvous $RendezvousPort, relay HTTP $RelayPort, TURN $TurnPort TCP/UDP" -ForegroundColor Green
 Write-Host ""
 
 if (-not (Test-PortFree $RendezvousPort)) {
@@ -86,6 +94,9 @@ if (-not (Test-PortFree $RelayPort)) {
 }
 
 Ensure-FirewallRules
+
+$env:NEXUS_PUBLIC_IP = $turnPublicIp
+$env:NEXUS_TURN_SECRET = $TurnSecret
 
 $useDocker = (-not $SkipDocker) -and (Get-Command docker -ErrorAction SilentlyContinue)
 if ($useDocker) {
@@ -100,7 +111,7 @@ if ($useDocker) {
 if (-not $useDocker) {
     Write-Host "Starting rendezvous + relay (Go) in new PowerShell windows..." -ForegroundColor Yellow
     $rendezvousCmd = "Set-Location '$Root\servers\rendezvous'; `$env:PORT='$RendezvousPort'; Write-Host 'Rendezvous :$RendezvousPort'; go run ."
-    $relayCmd = "Set-Location '$Root\servers\relay'; `$env:PORT='$RelayPort'; Write-Host 'Relay :$RelayPort'; go run ."
+    $relayCmd = "Set-Location '$Root\servers\relay'; `$env:PORT='$RelayPort'; `$env:NEXUS_PUBLIC_IP='$turnPublicIp'; `$env:NEXUS_TURN_SECRET='$TurnSecret'; Write-Host 'Relay HTTP :$RelayPort / TURN $turnPublicIp`:$TurnPort'; go run ."
     Start-Process powershell -ArgumentList "-NoExit", "-Command", $rendezvousCmd
     Start-Process powershell -ArgumentList "-NoExit", "-Command", $relayCmd
     Start-Sleep -Seconds 3
@@ -131,6 +142,10 @@ try {
     Write-Host "Open http://127.0.0.1:9080 on this PC for the pairing code." -ForegroundColor Yellow
 }
 
+Write-Host ""
+Write-Host "TestFlight build endpoints:" -ForegroundColor Cyan
+Write-Host "  RENDEZVOUS_URL=http://$turnPublicIp`:$RendezvousPort" -ForegroundColor White
+Write-Host "  RELAY_URL=http://$turnPublicIp`:$RelayPort" -ForegroundColor White
 Write-Host ""
 Write-Host "On your Mac, run:" -ForegroundColor Cyan
 Write-Host "  ./scripts/run-ios-simulator.sh $ip" -ForegroundColor White
