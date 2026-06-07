@@ -547,3 +547,52 @@ part.
 
 **Still not complete:** physical iPhone must install TestFlight build 7 and prove
 visible live desktop plus working input.
+
+## 2026-06-06 @ 7:40 PM CDT — build 25 adds VideoToolbox scale path and FPS diagnostics
+
+**Real-device finding:** TestFlight sessions were direct/low-latency with no
+packet loss, but the iPhone still reported roughly 30-40 decoded FPS. The live
+debugger showed the path was not network-bound; the host was still doing
+expensive BGRA frame prep before ffmpeg/VideoToolbox.
+
+**Fix applied:**
+- macOS host now defaults to `NEXUS_ENCODER_SCALES_INPUT=1`, so frame prep keeps
+  the full even source/crop dimensions and lets the encoder pipeline scale.
+- H.264 VideoToolbox now defaults to `NEXUS_VIDEOTOOLBOX_SCALE=1` and uses
+  `format=nv12,hwupload,scale_vt=...` when the stream is downscaled.
+- Host launch script exports `NEXUS_GPU_PERFORMANCE_MODE=1`,
+  `NEXUS_VIDEOTOOLBOX_ALLOW_SW=0`, `NEXUS_ENCODER_SCALES_INPUT=1`, and
+  `NEXUS_VIDEOTOOLBOX_SCALE=1`.
+- Host frame prep no longer stores both stream and encoder BGRA buffers.
+- Live diagnostics now include per-second host rates:
+  `host_sample_fps`, `host_raw_fps`, `host_drop_fps`, `host_repeat_fps`, and
+  `host_bitrate_kbps`.
+
+**Build/upload:**
+- Rebuilt signed `/Users/conorg/Documents/nexus-remote-main/dist/Nexus Host.app`.
+- Restarted Mac stack successfully at `http://10.95.160.3:18080`; dashboard
+  reports `capture_ready=true`, `input_ready=true`, `signaling_connected=true`.
+- Built and uploaded `Nexus Remote Beta` build `1.0.0 (25)`.
+- Delivery/build id: `50cf6172-5573-4a1c-a7d7-7eef7c5c3489`.
+
+**App Store Connect proof:**
+- `verify-testflight-build.mjs --require-ready --wait` reports build
+  `1.0.0 (25)` present and `processingState=VALID`.
+- Internal group `First Test Group` already contains build 25.
+
+**Verification run:**
+- `cargo test --manifest-path apps/host-daemon/Cargo.toml`
+- `flutter analyze`
+- `flutter test`
+- `bash -n scripts/mac-up.sh scripts/mac-down.sh scripts/build-host-app.sh`
+- `git diff --check`
+- raw BGRA pipe smoke test through
+  `format=nv12,hwupload,scale_vt=w=960:h=540` + `h264_videotoolbox`
+- `scripts/build-host-app.sh`
+- `scripts/mac-down.sh && scripts/mac-up.sh`
+
+**Still not complete:** physical iPhone must install TestFlight build 25, connect
+to the current Mac host, and prove smooth live desktop plus working input. If it
+still cannot hold 60 FPS, the next required architecture step is replacing the
+`scrap` + ffmpeg process pipeline with a native ScreenCaptureKit/CVPixelBuffer
+to VideoToolbox/WebRTC path.

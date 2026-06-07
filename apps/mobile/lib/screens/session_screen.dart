@@ -864,6 +864,8 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
       'rtp=${d.inboundBytes}B ${d.inboundBitrateKbps}kbps fps=${d.decodedFps} frames=${d.framesDecoded}/${d.framesReceived} key=${d.keyFramesDecoded} lost=${d.packetsLost}',
       if (d.hostSamplesSent > 0)
         'host=${d.hostSamplesSent} samples ${d.hostBytesSent}B last=${d.hostLastSampleBytes}B',
+      if (d.hostSampleFps > 0 || d.hostRawFps > 0)
+        'host_fps sample=${d.hostSampleFps} raw=${d.hostRawFps} drop=${d.hostDropFps} repeat=${d.hostRepeatFps} kbps=${d.hostEncodeBitrateKbps}',
       if (d.hostRawFramesSubmitted > 0 || d.hostRawFramesDropped > 0)
         'host_raw=${d.hostRawFramesSubmitted} drop=${d.hostRawFramesDropped} repeat=${d.hostRepeatedInputFrames}',
       if (d.hostSamplesSent > 0)

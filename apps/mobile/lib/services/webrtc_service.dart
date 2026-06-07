@@ -71,6 +71,11 @@ class SessionDiagnostics {
   final int hostRawFramesSubmitted;
   final int hostRawFramesDropped;
   final int hostRepeatedInputFrames;
+  final int hostSampleFps;
+  final int hostRawFps;
+  final int hostDropFps;
+  final int hostRepeatFps;
+  final int hostEncodeBitrateKbps;
   final String hostIcePath;
   final int hostIceRttMs;
   final String hostLocalCandidate;
@@ -115,6 +120,11 @@ class SessionDiagnostics {
     this.hostRawFramesSubmitted = 0,
     this.hostRawFramesDropped = 0,
     this.hostRepeatedInputFrames = 0,
+    this.hostSampleFps = 0,
+    this.hostRawFps = 0,
+    this.hostDropFps = 0,
+    this.hostRepeatFps = 0,
+    this.hostEncodeBitrateKbps = 0,
     this.hostIcePath = '',
     this.hostIceRttMs = 0,
     this.hostLocalCandidate = '',
@@ -160,6 +170,11 @@ class SessionDiagnostics {
     int? hostRawFramesSubmitted,
     int? hostRawFramesDropped,
     int? hostRepeatedInputFrames,
+    int? hostSampleFps,
+    int? hostRawFps,
+    int? hostDropFps,
+    int? hostRepeatFps,
+    int? hostEncodeBitrateKbps,
     String? hostIcePath,
     int? hostIceRttMs,
     String? hostLocalCandidate,
@@ -206,6 +221,12 @@ class SessionDiagnostics {
       hostRawFramesDropped: hostRawFramesDropped ?? this.hostRawFramesDropped,
       hostRepeatedInputFrames:
           hostRepeatedInputFrames ?? this.hostRepeatedInputFrames,
+      hostSampleFps: hostSampleFps ?? this.hostSampleFps,
+      hostRawFps: hostRawFps ?? this.hostRawFps,
+      hostDropFps: hostDropFps ?? this.hostDropFps,
+      hostRepeatFps: hostRepeatFps ?? this.hostRepeatFps,
+      hostEncodeBitrateKbps:
+          hostEncodeBitrateKbps ?? this.hostEncodeBitrateKbps,
       hostIcePath: hostIcePath ?? this.hostIcePath,
       hostIceRttMs: hostIceRttMs ?? this.hostIceRttMs,
       hostLocalCandidate: hostLocalCandidate ?? this.hostLocalCandidate,
@@ -420,6 +441,11 @@ class WebRTCSession {
     int? hostRawFramesSubmitted,
     int? hostRawFramesDropped,
     int? hostRepeatedInputFrames,
+    int? hostSampleFps,
+    int? hostRawFps,
+    int? hostDropFps,
+    int? hostRepeatFps,
+    int? hostEncodeBitrateKbps,
     String? hostIcePath,
     int? hostIceRttMs,
     String? hostLocalCandidate,
@@ -464,6 +490,11 @@ class WebRTCSession {
       hostRawFramesSubmitted: hostRawFramesSubmitted,
       hostRawFramesDropped: hostRawFramesDropped,
       hostRepeatedInputFrames: hostRepeatedInputFrames,
+      hostSampleFps: hostSampleFps,
+      hostRawFps: hostRawFps,
+      hostDropFps: hostDropFps,
+      hostRepeatFps: hostRepeatFps,
+      hostEncodeBitrateKbps: hostEncodeBitrateKbps,
       hostIcePath: hostIcePath,
       hostIceRttMs: hostIceRttMs,
       hostLocalCandidate: hostLocalCandidate,
@@ -896,6 +927,11 @@ class WebRTCSession {
           final rawSubmitted = _coerceInt(map['raw_frames_submitted']);
           final rawDropped = _coerceInt(map['raw_frames_dropped']);
           final repeatedInput = _coerceInt(map['repeated_input_frames']);
+          final hostSampleFps = _coerceInt(map['host_sample_fps']);
+          final hostRawFps = _coerceInt(map['host_raw_fps']);
+          final hostDropFps = _coerceInt(map['host_drop_fps']);
+          final hostRepeatFps = _coerceInt(map['host_repeat_fps']);
+          final hostEncodeBitrate = _coerceInt(map['host_bitrate_kbps']);
           final rtpPackets = _coerceInt(map['rtp_packets_sent']);
           final rtpBytes = _coerceInt(map['rtp_bytes_sent']);
           final icePath = map['ice_path'] as String?;
@@ -909,6 +945,11 @@ class WebRTCSession {
             hostRawFramesSubmitted: rawSubmitted,
             hostRawFramesDropped: rawDropped,
             hostRepeatedInputFrames: repeatedInput,
+            hostSampleFps: hostSampleFps,
+            hostRawFps: hostRawFps,
+            hostDropFps: hostDropFps,
+            hostRepeatFps: hostRepeatFps,
+            hostEncodeBitrateKbps: hostEncodeBitrate,
             hostRtpPacketsSent: rtpPackets,
             hostRtpBytesSent: rtpBytes,
             hostIcePath: icePath,
@@ -921,6 +962,9 @@ class WebRTCSession {
             'bytes=${bytes ?? 0} last=${lastSample ?? 0} '
             'raw=${rawSubmitted ?? 0}/${rawDropped ?? 0} '
             'repeat=${repeatedInput ?? 0} '
+            'fps sample=${hostSampleFps ?? 0} raw=${hostRawFps ?? 0} '
+            'drop=${hostDropFps ?? 0} repeat=${hostRepeatFps ?? 0} '
+            'kbps=${hostEncodeBitrate ?? 0} '
             'rtp=${rtpPackets ?? 0}/${rtpBytes ?? 0}B '
             'path=${icePath ?? '?'} rtt=${iceRttMs ?? 0}ms',
           );
@@ -1189,6 +1233,11 @@ class WebRTCSession {
     final rawSubmitted = _coerceInt(map['raw_frames_submitted']) ?? 0;
     final rawDropped = _coerceInt(map['raw_frames_dropped']) ?? 0;
     final repeatedInput = _coerceInt(map['repeated_input_frames']) ?? 0;
+    final hostSampleFps = _coerceInt(map['host_sample_fps']) ?? 0;
+    final hostRawFps = _coerceInt(map['host_raw_fps']) ?? 0;
+    final hostDropFps = _coerceInt(map['host_drop_fps']) ?? 0;
+    final hostRepeatFps = _coerceInt(map['host_repeat_fps']) ?? 0;
+    final hostEncodeBitrate = _coerceInt(map['host_bitrate_kbps']) ?? 0;
     final packets = _coerceInt(map['rtp_packets_sent']) ?? 0;
     final rtpBytes = _coerceInt(map['rtp_bytes_sent']) ?? 0;
     final icePath = map['ice_path'] ?? '?';
@@ -1201,6 +1250,7 @@ class WebRTCSession {
         '$crop '
         'fb=#$fallbackSeq ${fallbackWidth}x$fallbackHeight ${fallbackBytes}B '
         'encoded=$samples raw=$rawSubmitted drop=$rawDropped repeat=$repeatedInput '
+        'rates sample=${hostSampleFps}fps raw=${hostRawFps}fps drop=${hostDropFps}fps repeat=${hostRepeatFps}fps host=${hostEncodeBitrate}kbps '
         'rtp=$packets/${rtpBytes}B';
   }
 

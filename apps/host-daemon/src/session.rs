@@ -611,6 +611,11 @@ fn push_video_stats_to_input(
     raw_frames_submitted: u64,
     raw_frames_dropped: u64,
     repeated_input_frames: u64,
+    sample_fps: u32,
+    raw_fps: u32,
+    drop_fps: u32,
+    repeat_fps: u32,
+    host_bitrate_kbps: u32,
     webrtc_stats: HostWebrtcStats,
 ) {
     let payload = serde_json::json!({
@@ -621,6 +626,11 @@ fn push_video_stats_to_input(
         "raw_frames_submitted": raw_frames_submitted,
         "raw_frames_dropped": raw_frames_dropped,
         "repeated_input_frames": repeated_input_frames,
+        "host_sample_fps": sample_fps,
+        "host_raw_fps": raw_fps,
+        "host_drop_fps": drop_fps,
+        "host_repeat_fps": repeat_fps,
+        "host_bitrate_kbps": host_bitrate_kbps,
         "rtp_packets_sent": webrtc_stats.rtp_packets_sent,
         "rtp_bytes_sent": webrtc_stats.rtp_bytes_sent,
         "ice_path": webrtc_stats.ice_path,
@@ -720,6 +730,11 @@ fn push_pipeline_state_to_input(
         "raw_frames_submitted": stats.raw_frames_submitted,
         "raw_frames_dropped": stats.raw_frames_dropped,
         "repeated_input_frames": stats.repeated_input_frames,
+        "host_sample_fps": stats.report_sample_fps,
+        "host_raw_fps": stats.report_raw_fps,
+        "host_drop_fps": stats.report_drop_fps,
+        "host_repeat_fps": stats.report_repeat_fps,
+        "host_bitrate_kbps": stats.report_bitrate_kbps,
         "rtp_packets_sent": webrtc_stats.rtp_packets_sent,
         "rtp_bytes_sent": webrtc_stats.rtp_bytes_sent,
         "ice_path": webrtc_stats.ice_path,
@@ -774,6 +789,16 @@ fn env_u32(name: &str, default: u32) -> u32 {
         .ok()
         .and_then(|value| value.parse::<u32>().ok())
         .unwrap_or(default)
+}
+
+fn env_bool(name: &str, default: bool) -> bool {
+    match std::env::var(name) {
+        Ok(value) => matches!(
+            value.to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "y" | "on"
+        ),
+        Err(_) => default,
+    }
 }
 
 fn encode_fallback_jpeg(
@@ -837,8 +862,26 @@ fn downscale_bgra_to_rgb(
 }
 
 fn encoder_input_dimensions(width: u32, height: u32, max_width: u32) -> (u32, u32) {
+    encoder_input_dimensions_with_mode(
+        width,
+        height,
+        max_width,
+        env_bool("NEXUS_ENCODER_SCALES_INPUT", true),
+    )
+}
+
+fn encoder_input_dimensions_with_mode(
+    width: u32,
+    height: u32,
+    max_width: u32,
+    encoder_scales_input: bool,
+) -> (u32, u32) {
     if width == 0 || height == 0 {
         return (2, 2);
+    }
+
+    if encoder_scales_input {
+        return (even_dimension(width), even_dimension(height));
     }
 
     let max_width = even_dimension(max_width.clamp(320, 2560));
@@ -969,11 +1012,32 @@ mod fallback_frame_tests {
     }
 
     #[test]
-    fn encoder_input_dimensions_downscale_to_even_target() {
-        assert_eq!(encoder_input_dimensions(2560, 1440, 1280), (1280, 720));
-        assert_eq!(encoder_input_dimensions(2560, 1440, 1920), (1920, 1080));
-        assert_eq!(encoder_input_dimensions(801, 601, 1280), (800, 600));
-        assert_eq!(encoder_input_dimensions(0, 0, 1280), (2, 2));
+    fn encoder_input_dimensions_keep_source_when_encoder_scales() {
+        assert_eq!(
+            encoder_input_dimensions_with_mode(2560, 1440, 1280, true),
+            (2560, 1440)
+        );
+        assert_eq!(
+            encoder_input_dimensions_with_mode(801, 601, 1280, true),
+            (800, 600)
+        );
+        assert_eq!(encoder_input_dimensions_with_mode(0, 0, 1280, true), (2, 2));
+    }
+
+    #[test]
+    fn encoder_input_dimensions_can_pre_scale_when_disabled() {
+        assert_eq!(
+            encoder_input_dimensions_with_mode(2560, 1440, 1280, false),
+            (1280, 720)
+        );
+        assert_eq!(
+            encoder_input_dimensions_with_mode(2560, 1440, 1920, false),
+            (1920, 1080)
+        );
+        assert_eq!(
+            encoder_input_dimensions_with_mode(801, 601, 1280, false),
+            (800, 600)
+        );
     }
 
     #[test]
@@ -1066,6 +1130,16 @@ struct VideoSampleStats {
     raw_frames_dropped: u64,
     repeated_input_frames: u64,
     last_report_at: std::time::Instant,
+    last_report_samples_sent: u64,
+    last_report_raw_frames_submitted: u64,
+    last_report_raw_frames_dropped: u64,
+    last_report_repeated_input_frames: u64,
+    last_report_bytes_sent: u64,
+    report_sample_fps: u32,
+    report_raw_fps: u32,
+    report_drop_fps: u32,
+    report_repeat_fps: u32,
+    report_bitrate_kbps: u32,
 }
 
 impl VideoSampleStats {
@@ -1079,6 +1153,16 @@ impl VideoSampleStats {
             raw_frames_dropped: 0,
             repeated_input_frames: 0,
             last_report_at: std::time::Instant::now(),
+            last_report_samples_sent: 0,
+            last_report_raw_frames_submitted: 0,
+            last_report_raw_frames_dropped: 0,
+            last_report_repeated_input_frames: 0,
+            last_report_bytes_sent: 0,
+            report_sample_fps: 0,
+            report_raw_fps: 0,
+            report_drop_fps: 0,
+            report_repeat_fps: 0,
+            report_bitrate_kbps: 0,
         }
     }
 
@@ -1091,6 +1175,36 @@ impl VideoSampleStats {
         if repeated {
             self.repeated_input_frames += 1;
         }
+    }
+
+    fn update_report_rates(&mut self, now: std::time::Instant) {
+        let seconds = now.duration_since(self.last_report_at).as_secs_f64();
+        if seconds <= 0.0 {
+            return;
+        }
+
+        self.report_sample_fps =
+            ((self.samples_sent - self.last_report_samples_sent) as f64 / seconds).round() as u32;
+        self.report_raw_fps =
+            ((self.raw_frames_submitted - self.last_report_raw_frames_submitted) as f64 / seconds)
+                .round() as u32;
+        self.report_drop_fps =
+            ((self.raw_frames_dropped - self.last_report_raw_frames_dropped) as f64 / seconds)
+                .round() as u32;
+        self.report_repeat_fps = ((self.repeated_input_frames
+            - self.last_report_repeated_input_frames) as f64
+            / seconds)
+            .round() as u32;
+        self.report_bitrate_kbps =
+            (((self.bytes_sent - self.last_report_bytes_sent) as f64 * 8.0) / 1000.0 / seconds)
+                .round() as u32;
+
+        self.last_report_samples_sent = self.samples_sent;
+        self.last_report_raw_frames_submitted = self.raw_frames_submitted;
+        self.last_report_raw_frames_dropped = self.raw_frames_dropped;
+        self.last_report_repeated_input_frames = self.repeated_input_frames;
+        self.last_report_bytes_sent = self.bytes_sent;
+        self.last_report_at = now;
     }
 }
 
@@ -1109,6 +1223,25 @@ mod video_sample_stats_tests {
         assert_eq!(stats.raw_frames_submitted, 2);
         assert_eq!(stats.raw_frames_dropped, 1);
         assert_eq!(stats.repeated_input_frames, 2);
+    }
+
+    #[test]
+    fn encoder_input_stats_report_recent_rates() {
+        let mut stats = VideoSampleStats::new();
+        stats.last_report_at = std::time::Instant::now() - std::time::Duration::from_secs(2);
+        stats.samples_sent = 120;
+        stats.bytes_sent = 2_000_000;
+        stats.raw_frames_submitted = 122;
+        stats.raw_frames_dropped = 2;
+        stats.repeated_input_frames = 10;
+
+        stats.update_report_rates(std::time::Instant::now());
+
+        assert!((59..=61).contains(&stats.report_sample_fps));
+        assert!((60..=62).contains(&stats.report_raw_fps));
+        assert!((0..=2).contains(&stats.report_drop_fps));
+        assert!((4..=6).contains(&stats.report_repeat_fps));
+        assert!((7_900..=8_100).contains(&stats.report_bitrate_kbps));
     }
 }
 
@@ -1133,17 +1266,24 @@ fn record_video_sample_written(
         );
     }
 
+    let now = std::time::Instant::now();
     if stats.samples_sent == 1
-        || stats.last_report_at.elapsed() >= std::time::Duration::from_secs(2)
+        || now.duration_since(stats.last_report_at) >= std::time::Duration::from_secs(2)
     {
+        stats.update_report_rates(now);
         let webrtc_stats = host_webrtc_stats(runtime, pc);
         debug!(
-            "video track stats: sent {} samples ({} bytes), raw submitted/dropped/repeated {}/{}/{}, last {} bytes, outbound RTP {} packets ({} bytes), ice path {}",
+            "video track stats: sent {} samples ({} bytes), raw submitted/dropped/repeated {}/{}/{}, rates sample/raw/drop/repeat {}/{}/{}/{} fps, host bitrate {} kbps, last {} bytes, outbound RTP {} packets ({} bytes), ice path {}",
             stats.samples_sent,
             stats.bytes_sent,
             stats.raw_frames_submitted,
             stats.raw_frames_dropped,
             stats.repeated_input_frames,
+            stats.report_sample_fps,
+            stats.report_raw_fps,
+            stats.report_drop_fps,
+            stats.report_repeat_fps,
+            stats.report_bitrate_kbps,
             len,
             webrtc_stats.rtp_packets_sent,
             webrtc_stats.rtp_bytes_sent,
@@ -1158,9 +1298,13 @@ fn record_video_sample_written(
             stats.raw_frames_submitted,
             stats.raw_frames_dropped,
             stats.repeated_input_frames,
+            stats.report_sample_fps,
+            stats.report_raw_fps,
+            stats.report_drop_fps,
+            stats.report_repeat_fps,
+            stats.report_bitrate_kbps,
             webrtc_stats,
         );
-        stats.last_report_at = std::time::Instant::now();
     }
 }
 
@@ -1470,7 +1614,6 @@ struct PreparedFrameCache {
     source_width: u32,
     source_height: u32,
     source_stride: u32,
-    stream_bgra: Vec<u8>,
     source_mean: u8,
     active_crop: Option<StreamRegion>,
     encoder_width: u32,
@@ -1519,8 +1662,9 @@ fn prepare_stream_frame(
 
     let (encoder_width, encoder_height) =
         encoder_input_dimensions(source_width, source_height, max_width);
+    let mut active_crop = active_crop;
     let encoder_bgra = if encoder_width == source_width && encoder_height == source_height {
-        stream_bgra.clone()
+        stream_bgra
     } else {
         downscale_bgra_to_bgra(
             &stream_bgra,
@@ -1530,7 +1674,14 @@ fn prepare_stream_frame(
             encoder_height,
         )?
     };
-    let source_mean = mean_bgra_brightness(&stream_bgra);
+    if let Some(mut region) = active_crop {
+        region.width = region.width.min(encoder_width);
+        region.height = region.height.min(encoder_height);
+        active_crop = Some(region);
+    }
+    source_width = encoder_width;
+    source_height = encoder_height;
+    let source_mean = mean_bgra_brightness(&encoder_bgra);
 
     Ok(PreparedFrameCache {
         generation,
@@ -1539,7 +1690,6 @@ fn prepare_stream_frame(
         source_width,
         source_height,
         source_stride: cached.stride,
-        stream_bgra,
         source_mean,
         active_crop,
         encoder_width,
@@ -1727,7 +1877,7 @@ fn stream_video_loop(
                     prepared.source_width,
                     prepared.source_height,
                     prepared.source_stride,
-                    prepared.stream_bgra.len(),
+                    prepared.encoder_bgra.len(),
                     prepared.source_mean,
                 );
                 info!("{message}");
@@ -1789,7 +1939,7 @@ fn stream_video_loop(
             {
                 let fallback_max_width = fallback_settings.max_width.max(max_width).min(1920);
                 match encode_fallback_jpeg(
-                    &prepared.stream_bgra,
+                    &prepared.encoder_bgra,
                     prepared.source_width,
                     prepared.source_height,
                     fallback_max_width,
@@ -1882,7 +2032,7 @@ fn stream_video_loop(
                     video_codec,
                     prepared.source_width,
                     prepared.source_height,
-                    prepared.stream_bgra.len(),
+                    prepared.encoder_bgra.len(),
                     prepared.source_mean,
                     prepared.encoder_width,
                     prepared.encoder_height,

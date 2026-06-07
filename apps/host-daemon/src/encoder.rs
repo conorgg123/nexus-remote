@@ -103,12 +103,27 @@ impl H264Encoder {
         let fps = fps.clamp(1, 120);
         let bitrate_kbps = bitrate_kbps.max(500);
         let bufsize = (bitrate_kbps / 2).max(250);
-        let output_width = width.min(max_width.clamp(320, 2560)).max(2);
+        let (output_width, output_height) = encoder_output_dimensions(width, height, max_width);
+        let use_videotoolbox_scale = chosen == "h264_videotoolbox"
+            && output_width != width
+            && env_bool("NEXUS_VIDEOTOOLBOX_SCALE", true);
 
         let mut args = vec![
             "-hide_banner".to_string(),
             "-loglevel".to_string(),
             "warning".to_string(),
+        ];
+
+        if use_videotoolbox_scale {
+            args.extend([
+                "-init_hw_device".to_string(),
+                "videotoolbox=vt".to_string(),
+                "-filter_hw_device".to_string(),
+                "vt".to_string(),
+            ]);
+        }
+
+        args.extend([
             "-f".to_string(),
             "rawvideo".to_string(),
             "-pixel_format".to_string(),
@@ -119,19 +134,17 @@ impl H264Encoder {
             fps.to_string(),
             "-i".to_string(),
             "-".to_string(),
-        ];
+        ]);
 
         if output_width != width {
             args.extend([
                 "-vf".to_string(),
-                format!("scale={output_width}:-2:flags=fast_bilinear"),
+                encoder_scale_filter(output_width, output_height, use_videotoolbox_scale),
             ]);
         }
 
         match chosen.as_str() {
-            "h264_videotoolbox" => {
-                args.extend(videotoolbox_args(fps, bitrate_kbps, bufsize))
-            }
+            "h264_videotoolbox" => args.extend(videotoolbox_args(fps, bitrate_kbps, bufsize)),
             "h264_nvenc" => args.extend([
                 "-c:v".into(),
                 "h264_nvenc".into(),
@@ -322,6 +335,36 @@ fn videotoolbox_args(fps: u32, bitrate_kbps: u32, bufsize: u32) -> Vec<String> {
     videotoolbox_args_with_mode(fps, bitrate_kbps, bufsize, gpu_performance, allow_sw)
 }
 
+fn encoder_output_dimensions(width: u32, height: u32, max_width: u32) -> (u32, u32) {
+    if width == 0 || height == 0 {
+        return (2, 2);
+    }
+
+    let output_width = even_dimension(width.min(max_width.clamp(320, 2560)));
+    if width <= output_width {
+        return (even_dimension(width), even_dimension(height));
+    }
+
+    let scaled_height = ((height as u64 * output_width as u64) / width as u64).max(2) as u32;
+    (output_width, even_dimension(scaled_height))
+}
+
+fn encoder_scale_filter(
+    output_width: u32,
+    output_height: u32,
+    use_videotoolbox_scale: bool,
+) -> String {
+    if use_videotoolbox_scale {
+        format!("format=nv12,hwupload,scale_vt=w={output_width}:h={output_height}")
+    } else {
+        format!("scale={output_width}:{output_height}:flags=fast_bilinear")
+    }
+}
+
+fn even_dimension(value: u32) -> u32 {
+    value.saturating_sub(value % 2).max(2)
+}
+
 fn videotoolbox_args_with_mode(
     fps: u32,
     bitrate_kbps: u32,
@@ -415,7 +458,7 @@ impl Vp8Encoder {
         let fps = fps.clamp(1, 120);
         let bitrate_kbps = bitrate_kbps.max(500);
         let bufsize = (bitrate_kbps / 2).max(250);
-        let output_width = width.min(max_width.clamp(320, 2560)).max(2);
+        let (output_width, output_height) = encoder_output_dimensions(width, height, max_width);
 
         let args = vec![
             "-hide_banner".to_string(),
@@ -463,7 +506,7 @@ impl Vp8Encoder {
                 13..13,
                 [
                     "-vf".to_string(),
-                    format!("scale={output_width}:-2:flags=fast_bilinear"),
+                    encoder_scale_filter(output_width, output_height, false),
                 ],
             );
             with_scale
@@ -749,5 +792,25 @@ mod tests {
         assert_eq!(option_value(&args, "-constant_bit_rate"), Some("1"));
         assert_eq!(option_value(&args, "-max_ref_frames"), Some("1"));
         assert_eq!(option_value(&args, "-allow_sw"), Some("0"));
+    }
+
+    #[test]
+    fn encoder_output_dimensions_preserve_even_aspect_ratio() {
+        assert_eq!(encoder_output_dimensions(2560, 1440, 960), (960, 540));
+        assert_eq!(encoder_output_dimensions(1920, 1080, 1280), (1280, 720));
+        assert_eq!(encoder_output_dimensions(801, 601, 1280), (800, 600));
+        assert_eq!(encoder_output_dimensions(0, 0, 960), (2, 2));
+    }
+
+    #[test]
+    fn videotoolbox_scale_filter_uses_hardware_upload_chain() {
+        assert_eq!(
+            encoder_scale_filter(960, 540, true),
+            "format=nv12,hwupload,scale_vt=w=960:h=540"
+        );
+        assert_eq!(
+            encoder_scale_filter(960, 540, false),
+            "scale=960:540:flags=fast_bilinear"
+        );
     }
 }
