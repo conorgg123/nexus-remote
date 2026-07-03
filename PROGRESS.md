@@ -2,7 +2,7 @@
 
 ## Current Phase: TestFlight Internal Beta + Public Nexus Endpoint Bring-Up
 
-**Last Updated:** 2026-06-06 @ 3:07 PM CDT
+**Last Updated:** 2026-07-03 @ 12:20 PM CDT
 
 ---
 
@@ -20,8 +20,8 @@
 | Session orchestrator | Done | Replaces heartbeat loop in `main.rs` |
 | Mobile WebRTC (offerer) + host (answerer) | Done | Role alignment in `webrtc_service.dart` |
 | Relay token fallback (mobile) | Done | `requestRelayToken` on connection failure |
-| CI: Rust + Flutter + Go | Done | PR #2 run `26949367865` green: Rust Checks, Rust Build, Go Checks, Flutter Checks, Android/iOS builds |
-| E2E smoke script | Done | `scripts/e2e-local.ps1` |
+| CI: Rust + Flutter + Go | Done locally; CI wired | PR #2 run `26949367865` was green previously. Current workflow now also runs `go test ./...` and the loopback E2E job on the next push/PR. |
+| E2E smoke script | Done locally; CI wired | `scripts/e2e-local.ps1` plus new `scripts/e2e-local.sh`; bash harness passed locally against Docker loopback rendezvous + relay/TURN. |
 | Host web dashboard (localhost:9080) | Done | All sidebar pages + settings API |
 | Full LAN/session on real device | Blocked on physical proof | Real iPhone/TestFlight build 23 is the current acceptance build. Root cause for selected-app focus failure was the host clearing `stream_crop` whenever mobile resent the same `monitor_index`; logs proved crop `Some(...)` then `None` immediately. Build 23 preserves crop when monitor is unchanged, uses selected-app contain-fit so the whole app remains visible, and removes redundant ffmpeg scaling after Rust pre-scaling. **Only remaining hard gate:** physical iPhone/TestFlight build 23 proves stable near-60 decoded FPS, exact tap-to-click, visible cursor overlay, native keyboard typing, selected-app full-visible crop/focus, and working controls. |
 | TestFlight upload | Done | `Nexus Remote Beta` (`com.conorg.nexusrustdesk.beta`) build `1.0.0 (23)`, delivery id `1320708c-760b-4bf9-82bb-392298515a8f`, App Store Connect `processingState=VALID`, uploaded `2026-06-06T13:05:26-07:00`. Build 23 defaults to `10.95.160.3:18080/18081`, requests the smooth `high` stream profile, preserves selected-window crop, and uses full-visible app scaling. |

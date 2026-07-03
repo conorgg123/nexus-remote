@@ -100,6 +100,19 @@ jobs:
       - name: Vet
         run: go vet ./...
 
+      - name: Test
+        run: go test ./...
+
+  e2e-loopback:
+    name: E2E Loopback
+    needs: go-check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run loopback smoke test
+        run: scripts/e2e-local.sh
+
   flutter-check:
     name: Flutter Checks
     runs-on: ubuntu-latest
