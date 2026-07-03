@@ -12,6 +12,7 @@ pub struct BenchmarkResult {
     pub avg_time: Duration,
     pub min_time: Duration,
     pub max_time: Duration,
+    samples: Vec<Duration>,
 }
 
 impl BenchmarkResult {
@@ -23,10 +24,12 @@ impl BenchmarkResult {
             avg_time: Duration::ZERO,
             min_time: Duration::MAX,
             max_time: Duration::ZERO,
+            samples: Vec::new(),
         }
     }
 
     pub fn record(&mut self, duration: Duration) {
+        self.samples.push(duration);
         self.iterations += 1;
         self.total_time += duration;
         self.min_time = self.min_time.min(duration);
@@ -34,11 +37,23 @@ impl BenchmarkResult {
         self.avg_time = self.total_time / self.iterations as u32;
     }
 
+    pub fn percentile_time(&self, percentile: usize) -> Duration {
+        if self.samples.is_empty() {
+            return Duration::ZERO;
+        }
+
+        let mut samples = self.samples.clone();
+        samples.sort_unstable();
+        let index = ((samples.len() - 1) * percentile) / 100;
+        samples[index]
+    }
+
     pub fn print_report(&self) {
         println!("\n=== {} ===", self.name);
         println!("Iterations: {}", self.iterations);
         println!("Total time: {:?}", self.total_time);
         println!("Average:    {:?}", self.avg_time);
+        println!("P95:        {:?}", self.percentile_time(95));
         println!("Min:        {:?}", self.min_time);
         println!("Max:        {:?}", self.max_time);
     }
@@ -171,14 +186,16 @@ mod benchmarks {
             result.print_report();
 
             // CI runners are noisy; keep this as a broad regression guard, not a
-            // micro-benchmark cutoff.
+            // micro-benchmark cutoff. P95 ignores rare scheduler stalls while
+            // still catching sustained throughput regressions.
             let kib = ((size as u64) / 1024).max(1);
             let expected_max = Duration::from_micros(kib * 1_000);
+            let p95 = result.percentile_time(95);
             assert!(
-                result.avg_time < expected_max,
-                "Encryption too slow for {}B: {:?}",
+                p95 < expected_max,
+                "Encryption p95 too slow for {}B: {:?}",
                 size,
-                result.avg_time
+                p95
             );
         }
     }

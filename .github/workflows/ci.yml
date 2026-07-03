@@ -2,9 +2,16 @@ name: CI
 
 on:
   push:
-    branches: [main, develop]
+    branches:
+      - main
+      - develop
+      - "codex/**"
+      - "feature/**"
   pull_request:
-    branches: [main, develop]
+    branches:
+      - main
+      - develop
+      - "codex/**"
 
 env:
   CARGO_TERM_COLOR: always
@@ -99,6 +106,19 @@ jobs:
 
       - name: Vet
         run: go vet ./...
+
+      - name: Test
+        run: go test ./...
+
+  e2e-loopback:
+    name: E2E Loopback
+    needs: go-check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run loopback smoke test
+        run: scripts/e2e-local.sh
 
   flutter-check:
     name: Flutter Checks
