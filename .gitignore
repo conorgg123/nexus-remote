@@ -38,7 +38,9 @@ apps/mobile/.packages
 apps/mobile/build/
 apps/mobile/.pub-cache/
 apps/mobile/.pub/
-apps/mobile/pubspec.lock
+
+# Flutter app lockfile is tracked so CI resolves the same plugin graph as Podfile.lock.
+!apps/mobile/pubspec.lock
 
 # Flutter-specific
 **/ios/Flutter/.last_build_id
