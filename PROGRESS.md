@@ -20,7 +20,7 @@
 | Session orchestrator | Done | Replaces heartbeat loop in `main.rs` |
 | Mobile WebRTC (offerer) + host (answerer) | Done | Role alignment in `webrtc_service.dart` |
 | Relay token fallback (mobile) | Done | `requestRelayToken` on connection failure |
-| CI: Rust + Flutter + Go | Done locally; CI wired | PR #2 run `26949367865` was green previously. Current workflow now also runs `go test ./...` and the loopback E2E job on the next push/PR. |
+| CI: Rust + Flutter + Go | Done locally; CI wired | PR #2 run `26949367865` was green previously. Current workflow now also runs `go test ./...` and the loopback E2E job on `main`, `develop`, `codex/**`, and `feature/**` pushes plus `main`, `develop`, and `codex/**` PRs. |
 | E2E smoke script | Done locally; CI wired | `scripts/e2e-local.ps1` plus new `scripts/e2e-local.sh`; bash harness passed locally against Docker loopback rendezvous + relay/TURN. |
 | Host web dashboard (localhost:9080) | Done | All sidebar pages + settings API |
 | Full LAN/session on real device | Blocked on physical proof | Real iPhone/TestFlight build 23 is the current acceptance build. Root cause for selected-app focus failure was the host clearing `stream_crop` whenever mobile resent the same `monitor_index`; logs proved crop `Some(...)` then `None` immediately. Build 23 preserves crop when monitor is unchanged, uses selected-app contain-fit so the whole app remains visible, and removes redundant ffmpeg scaling after Rust pre-scaling. **Only remaining hard gate:** physical iPhone/TestFlight build 23 proves stable near-60 decoded FPS, exact tap-to-click, visible cursor overlay, native keyboard typing, selected-app full-visible crop/focus, and working controls. |

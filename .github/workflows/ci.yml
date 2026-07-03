@@ -2,9 +2,16 @@ name: CI
 
 on:
   push:
-    branches: [main, develop]
+    branches:
+      - main
+      - develop
+      - "codex/**"
+      - "feature/**"
   pull_request:
-    branches: [main, develop]
+    branches:
+      - main
+      - develop
+      - "codex/**"
 
 env:
   CARGO_TERM_COLOR: always
