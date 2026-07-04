@@ -11,6 +11,36 @@ import 'package:nexus_mobile/services/webrtc_service.dart'
 
 void main() {
   group('Nexus secure frame contract', () {
+    test('mobile security mode defaults to enforced after P1.8', () {
+      expect(
+        MobileSecurityMode.fromValues(
+          mode: null,
+          legacyDemoMode: null,
+          releaseMode: false,
+        ),
+        MobileSecurityMode.enforced,
+      );
+    });
+
+    test('mobile demo mode is local dev only', () {
+      expect(
+        MobileSecurityMode.fromValues(
+          mode: 'demo',
+          legacyDemoMode: '1',
+          releaseMode: false,
+        ),
+        MobileSecurityMode.demo,
+      );
+      expect(
+        MobileSecurityMode.fromValues(
+          mode: 'demo',
+          legacyDemoMode: '1',
+          releaseMode: true,
+        ),
+        MobileSecurityMode.enforced,
+      );
+    });
+
     test('encodes and decodes secure frames with big-endian length', () {
       final frame = NoiseService.encodeSecureFrame(
         NexusSecureFrameType.handshake,

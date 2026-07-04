@@ -74,6 +74,7 @@ pub struct DashboardSnapshot {
     pub authentication: String,
     pub security_status: String,
     pub current_session_sas: String,
+    pub transport_label: String,
     pub public_key_fingerprint: String,
     pub public_key_preview: String,
     pub target_fps: u32,
@@ -339,7 +340,7 @@ impl DashboardState {
             capture_ready: self.capture_ready,
             input_ready: self.input_ready,
             relay_active: self.relay_active,
-            e2ee_secure: true,
+            e2ee_secure: !self.current_session_sas.is_empty(),
             demo_mode: crate::security::demo_mode_enabled(),
             uptime_secs: secs,
             uptime_label: format_uptime(secs),
@@ -351,15 +352,20 @@ impl DashboardState {
             encryption: "AES-256-GCM".to_string(),
             key_exchange: "X25519 (Noise XX)".to_string(),
             authentication: "Ed25519".to_string(),
-            security_status: if self.demo_mode_flag() {
-                "Secure (demo mode)".to_string()
+            security_status: if self.current_session_sas.is_empty() {
+                "E2EE pending".to_string()
             } else {
-                "Secure".to_string()
+                "E2EE active".to_string()
             },
             current_session_sas: if self.current_session_sas.is_empty() {
                 "—".to_string()
             } else {
                 self.current_session_sas.clone()
+            },
+            transport_label: if self.relay_active {
+                "Relay".to_string()
+            } else {
+                "P2P".to_string()
             },
             public_key_fingerprint: self.public_key_fingerprint.clone(),
             public_key_preview: self.public_key_preview.clone(),
@@ -381,10 +387,6 @@ impl DashboardState {
             recent_sessions: self.recent_sessions.clone(),
             logs: self.logs.clone(),
         }
-    }
-
-    fn demo_mode_flag(&self) -> bool {
-        crate::security::demo_mode_enabled()
     }
 }
 
@@ -668,6 +670,21 @@ mod tests {
 
         state.record_session_end("mobile-id");
         assert_eq!(state.snapshot().current_session_sas, "—");
+    }
+
+    #[test]
+    fn dashboard_security_status_tracks_e2ee_session_state() {
+        let mut state = DashboardState::new("host-id".to_string(), "Host".to_string());
+
+        let pending = state.snapshot();
+        assert_eq!(pending.security_status, "E2EE pending");
+        assert_eq!(pending.transport_label, "P2P");
+
+        state.relay_active = true;
+        state.set_session_sas("123456".to_string());
+        let active = state.snapshot();
+        assert_eq!(active.security_status, "E2EE active");
+        assert_eq!(active.transport_label, "Relay");
     }
 }
 

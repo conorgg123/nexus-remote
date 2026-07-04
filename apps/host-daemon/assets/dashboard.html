@@ -164,7 +164,7 @@
             <div class="kv"><span>Key exchange</span><span id="kx">—</span></div>
             <div class="kv"><span>Authentication</span><span id="auth">—</span></div>
             <div class="kv"><span>Status</span><span id="sec-status" class="state-ok">—</span></div>
-            <div class="kv"><span>Demo mode</span><span id="demo-mode">—</span></div>
+            <div class="kv"><span>Transport</span><span id="transport-label">—</span></div>
             <div class="kv"><span>Session SAS</span><span id="session-sas" class="sas-code">—</span></div>
           </div>
           <div class="card">
@@ -358,7 +358,7 @@
       setText('tile-capture', d.capture_ready ? 'Ready' : 'Unavailable');
       setText('tile-input', d.input_ready ? 'Ready' : 'Unavailable');
       setText('tile-relay', d.relay_active ? 'Active' : 'Standby');
-      setText('tile-e2ee', d.e2ee_secure ? 'Secure' : 'Pending');
+      setText('tile-e2ee', d.security_status || (d.e2ee_secure ? 'E2EE active' : 'E2EE pending'));
       setText('cpu', d.cpu_percent + '%');
       setText('ram', d.ram_percent + '%');
       var netMbps = Number(d.net_up_mbps) || 0;
@@ -378,7 +378,7 @@
       setText('host-sec-status', d.security_status);
       setText('host-session-sas', d.current_session_sas || '—');
       setText('session-sas', d.current_session_sas || '—');
-      setText('demo-mode', d.demo_mode ? 'On (WebRTC demo)' : 'Off');
+      setText('transport-label', d.transport_label || '—');
       setText('fingerprint', d.public_key_fingerprint);
       setText('pubkey-preview', d.public_key_preview);
       setText('rendezvous-url', d.rendezvous_url);

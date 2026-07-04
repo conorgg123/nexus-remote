@@ -12,17 +12,32 @@ enum MobileSecurityMode {
   enforced;
 
   static MobileSecurityMode fromEnvironment() {
-    const mode = String.fromEnvironment(
-      'NEXUS_SECURITY_MODE',
-      defaultValue: 'demo',
+    return fromValues(
+      mode: const String.fromEnvironment('NEXUS_SECURITY_MODE'),
+      legacyDemoMode: const String.fromEnvironment('NEXUS_DEMO_MODE'),
+      releaseMode: kReleaseMode,
     );
-    const legacyDemo = String.fromEnvironment('NEXUS_DEMO_MODE');
-    if (mode.toLowerCase() == 'enforced' ||
-        legacyDemo == '0' ||
-        legacyDemo.toLowerCase() == 'false') {
+  }
+
+  static MobileSecurityMode fromValues({
+    required String? mode,
+    required String? legacyDemoMode,
+    required bool releaseMode,
+  }) {
+    if (releaseMode) return MobileSecurityMode.enforced;
+    final normalizedMode = (mode ?? '').toLowerCase();
+    final normalizedLegacy = (legacyDemoMode ?? '').toLowerCase();
+    if (normalizedMode == 'demo' ||
+        normalizedLegacy == '1' ||
+        normalizedLegacy == 'true') {
+      return MobileSecurityMode.demo;
+    }
+    if (normalizedMode == 'enforced' ||
+        normalizedLegacy == '0' ||
+        normalizedLegacy == 'false') {
       return MobileSecurityMode.enforced;
     }
-    return MobileSecurityMode.demo;
+    return MobileSecurityMode.enforced;
   }
 }
 
