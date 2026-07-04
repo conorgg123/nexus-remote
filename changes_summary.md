@@ -1,5 +1,22 @@
 # Changes Summary
 
+## 2026-07-03 21:05 CDT - P1.9 Security regression suite / Phase 1 exit gate
+
+- Added host E2EE integration tests for encrypted input/video app-data frames, wrong and expired pairing-code rejection, swapped static-key detection, deterministic SAS vectors, and release-mode downgrade blocking.
+- Added mobile integration regression tests for enforced defaults, ciphertext app-data framing, host static-key mismatch handling, persisted-trust changed-key decisions, and shared SAS/proof vectors through the Rust FFI helpers.
+- Updated mobile native-library test lookup to work with macOS `.dylib`, Linux `.so`, and Windows `.dll` outputs.
+- Wired CI to run `cargo test --test e2ee_session --verbose` and `flutter test integration_test -d flutter-tester` so security downgrades break the build.
+- Phase 1 exit gate now holds in automated checks: fresh install defaults to encrypted + pairing-authenticated + SAS-verified + key-pinned behavior, with downgrade paths covered by CI.
+
+Verification:
+
+- `cd apps/host-daemon && cargo test --test e2ee_session` -> passed, 13 tests.
+- `cd apps/host-daemon && cargo fmt --check && cargo test` -> passed, 43 unit tests + 7 benchmark tests + 13 E2EE integration tests + 7 pairing integration tests.
+- `cd apps/mobile && flutter analyze --no-fatal-infos --no-fatal-warnings` -> passed, no issues.
+- `cd apps/mobile && flutter test` -> passed, 51 tests.
+- `cd apps/mobile && flutter test integration_test -d flutter-tester` -> passed, 4 tests.
+- `cd apps/mobile && flutter test integration_test` -> blocked locally by no supported device target; `flutter-tester` headless target above runs the same integration file.
+
 ## 2026-07-03 20:30 CDT - P1.8 Enforced default / release plaintext hard-disable
 
 - Flipped host `SecurityMode` default to `Enforced`; plaintext `Demo` is now local-debug only and coerced to `Enforced` in release builds.

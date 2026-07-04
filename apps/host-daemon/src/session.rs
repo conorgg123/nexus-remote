@@ -45,8 +45,8 @@ use crate::encoder::{VideoCodec, VideoEncoder};
 use crate::input::InputHandler;
 use crate::security::{
     decode_app_data_frame, decode_secure_frame, derive_sas, encode_app_data_frame,
-    encode_secure_frame, require_noise_remote_static, AppDataKind, NoiseHandshake, SecureFrameType,
-    SecureTransport, SecurityContext,
+    encode_secure_frame, require_matching_noise_remote_static, require_noise_remote_static,
+    AppDataKind, NoiseHandshake, SecureFrameType, SecureTransport, SecurityContext,
 };
 use crate::session_control::{SessionControl, StreamRegion};
 
@@ -787,13 +787,7 @@ async fn handle_secure_channel_message(
                 "pairing proof invalid"
             );
 
-            let claimed_static = BASE64
-                .decode(auth.mobile_static_public_key.as_bytes())
-                .context("mobile_static_public_key is not base64")?;
-            anyhow::ensure!(
-                claimed_static == peer_static_key,
-                "mobile static key does not match Noise remote static"
-            );
+            require_matching_noise_remote_static(&auth.mobile_static_public_key, &peer_static_key)?;
 
             state.pairing_verified = true;
             let ack = serde_json::json!({

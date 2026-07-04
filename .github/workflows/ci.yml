@@ -51,6 +51,9 @@ jobs:
       - name: Run tests
         run: cargo test --verbose
 
+      - name: Run E2EE security regression tests
+        run: cargo test --test e2ee_session --verbose
+
   rust-build:
     name: Rust Build
     needs: rust-check
@@ -143,6 +146,9 @@ jobs:
 
       - name: Run tests
         run: flutter test
+
+      - name: Run E2EE integration regression tests
+        run: flutter test integration_test -d flutter-tester
 
   flutter-build-android:
     name: Flutter Build (Android)
