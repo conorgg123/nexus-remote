@@ -2,7 +2,7 @@
 
 ## Current Phase: TestFlight Internal Beta + Public Nexus Endpoint Bring-Up
 
-**Last Updated:** 2026-07-03 @ 11:20 PM CDT
+**Last Updated:** 2026-07-03 @ 11:40 PM CDT
 
 ---
 
@@ -27,6 +27,7 @@
 | P4.1/P4.2/P4.3/P4.4 Platform host backends | Code-side done | Added plan-named macOS/Linux capture/input modules. macOS declares ScreenCaptureKit/CGEvent backend intent, permission diagnostics, and CGEvent key posting; Linux detects PipeWire portal vs X11 capture and uinput vs XTest input paths, parses XRandR monitor output, and uses wl-clipboard/xclip commands for clipboard. Host `cargo test` and `cargo clippy -- -D warnings -A dead_code -A clippy::all` passed. Live GNOME/KDE/X11 input/capture proof still requires Linux desktops. |
 | P4.6 Cross-platform CI matrix + installers | Code-side done | CI now runs host Rust checks/builds across Windows, macOS, and Ubuntu; package job emits macOS `.pkg`/`.dmg` and Linux `.deb`/AppDir/Flatpak manifest artifacts. Local macOS package proof built `/tmp/nexus-host-package-test/NexusHost-macOS.pkg` and `.dmg`. |
 | P5.1 Input rate-limiting + clipboard caps | Done | Host input now uses a per-session token bucket (240 burst, 120/sec refill) and drops/logs input floods before injection; clipboard set payloads are capped at 1 MiB. Targeted limiter/cap tests, host `cargo test`, and host clippy passed. |
+| P5.2 View-only + require-confirmation + session TTL modes | Done | Host security config now includes view-only, require-control-confirmation, idle timeout, and absolute session timeout policy. Session loop applies the policy to input channels; InputHandler blocks control when view-only or not confirmed. Mobile Settings surfaces view-only and require-confirmation toggles. Host targeted policy tests, full host `cargo test`, host clippy, mobile analyze, and mobile `flutter test` passed. |
 
 ---
 

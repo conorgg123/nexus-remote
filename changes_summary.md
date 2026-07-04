@@ -1,5 +1,22 @@
 # Changes Summary
 
+## 2026-07-03 23:40 CDT - P5.2 Session policy modes
+
+- Added host policy fields for view-only mode, require-control-confirmation, idle timeout, and absolute session timeout.
+- Applied host policy to input-channel processing so control input is rejected when the host is view-only, awaiting confirmation, idle-expired, or absolute-timeout expired.
+- Added a `confirm_control` system command path for host approval flows.
+- Surfaced view-only and require-confirmation toggles in mobile Settings persistence/UI.
+
+Verification:
+
+- `cd apps/host-daemon && cargo test session_policy` -> passed.
+- `cd apps/host-daemon && cargo test view_only_policy` -> passed.
+- `cd apps/host-daemon && cargo test require_confirmation_blocks` -> passed.
+- `cd apps/host-daemon && cargo test` -> passed, 68 unit tests + 7 benchmark tests + 14 E2EE integration tests + 7 pairing integration tests.
+- `cd apps/host-daemon && cargo clippy -- -D warnings -A dead_code -A clippy::all` -> passed.
+- `cd apps/mobile && flutter analyze --no-fatal-infos --no-fatal-warnings` -> passed.
+- `cd apps/mobile && flutter test` -> passed, 58 tests.
+
 ## 2026-07-03 23:20 CDT - P5.1 Input rate-limiting + clipboard caps
 
 - Added a per-session token bucket to the host input handler: 240-event burst, 120-event/sec refill.

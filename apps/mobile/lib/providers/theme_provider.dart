@@ -21,6 +21,8 @@ class AppSettings {
   final int sessionLockMinutes;
   final bool clipboardSync;
   final bool auditLogging;
+  final bool hostViewOnly;
+  final bool hostRequireControlConfirmation;
 
   /// low | balanced | high | ultra — sent to host as stream_resolution
   final String streamResolution;
@@ -43,6 +45,8 @@ class AppSettings {
     this.sessionLockMinutes = 5,
     this.clipboardSync = true,
     this.auditLogging = false,
+    this.hostViewOnly = false,
+    this.hostRequireControlConfirmation = false,
     this.streamResolution = 'high',
   });
 
@@ -64,6 +68,8 @@ class AppSettings {
     int? sessionLockMinutes,
     bool? clipboardSync,
     bool? auditLogging,
+    bool? hostViewOnly,
+    bool? hostRequireControlConfirmation,
     String? streamResolution,
   }) {
     return AppSettings(
@@ -84,6 +90,9 @@ class AppSettings {
       sessionLockMinutes: sessionLockMinutes ?? this.sessionLockMinutes,
       clipboardSync: clipboardSync ?? this.clipboardSync,
       auditLogging: auditLogging ?? this.auditLogging,
+      hostViewOnly: hostViewOnly ?? this.hostViewOnly,
+      hostRequireControlConfirmation:
+          hostRequireControlConfirmation ?? this.hostRequireControlConfirmation,
       streamResolution: streamResolution ?? this.streamResolution,
     );
   }
@@ -107,30 +116,35 @@ class AppSettings {
       sessionLockMinutes: json['sessionLockMinutes'] as int? ?? 5,
       clipboardSync: json['clipboardSync'] as bool? ?? true,
       auditLogging: json['auditLogging'] as bool? ?? false,
+      hostViewOnly: json['hostViewOnly'] as bool? ?? false,
+      hostRequireControlConfirmation:
+          json['hostRequireControlConfirmation'] as bool? ?? false,
       streamResolution: json['streamResolution'] as String? ?? 'high',
     );
   }
 
   Map<String, dynamic> toJson() => {
-        'hapticFeedback': hapticFeedback,
-        'showLatency': showLatency,
-        'scalingMode': scalingMode,
-        'trackpadMode': trackpadMode,
-        'targetFps': targetFps,
-        'autoConnect': autoConnect,
-        'colorDepth': colorDepth,
-        'adjustForNetwork': adjustForNetwork,
-        'trackpadSensitivity': trackpadSensitivity,
-        'mapCtrlAltDel': mapCtrlAltDel,
-        'bandwidthLimitMbps': bandwidthLimitMbps,
-        'useNearestRelay': useNearestRelay,
-        'preferredTransport': preferredTransport,
-        'biometricUnlock': biometricUnlock,
-        'sessionLockMinutes': sessionLockMinutes,
-        'clipboardSync': clipboardSync,
-        'auditLogging': auditLogging,
-        'streamResolution': streamResolution,
-      };
+    'hapticFeedback': hapticFeedback,
+    'showLatency': showLatency,
+    'scalingMode': scalingMode,
+    'trackpadMode': trackpadMode,
+    'targetFps': targetFps,
+    'autoConnect': autoConnect,
+    'colorDepth': colorDepth,
+    'adjustForNetwork': adjustForNetwork,
+    'trackpadSensitivity': trackpadSensitivity,
+    'mapCtrlAltDel': mapCtrlAltDel,
+    'bandwidthLimitMbps': bandwidthLimitMbps,
+    'useNearestRelay': useNearestRelay,
+    'preferredTransport': preferredTransport,
+    'biometricUnlock': biometricUnlock,
+    'sessionLockMinutes': sessionLockMinutes,
+    'clipboardSync': clipboardSync,
+    'auditLogging': auditLogging,
+    'hostViewOnly': hostViewOnly,
+    'hostRequireControlConfirmation': hostRequireControlConfirmation,
+    'streamResolution': streamResolution,
+  };
 }
 
 class SettingsNotifier extends StateNotifier<AppSettings> {
@@ -168,19 +182,26 @@ class SettingsNotifier extends StateNotifier<AppSettings> {
             autoConnect: parts.length > 5 ? parts[5] == '1' : false,
             colorDepth: parts.length > 6 ? parts[6] : 'high',
             adjustForNetwork: parts.length > 7 ? parts[7] == '1' : false,
-            trackpadSensitivity:
-                parts.length > 8 ? int.tryParse(parts[8]) ?? 50 : 50,
+            trackpadSensitivity: parts.length > 8
+                ? int.tryParse(parts[8]) ?? 50
+                : 50,
             mapCtrlAltDel: parts.length > 9 ? parts[9] == '1' : false,
-            bandwidthLimitMbps:
-                parts.length > 10 ? int.tryParse(parts[10]) ?? 40 : 40,
+            bandwidthLimitMbps: parts.length > 10
+                ? int.tryParse(parts[10]) ?? 40
+                : 40,
             useNearestRelay: parts.length > 11 ? parts[11] == '1' : true,
             preferredTransport: parts.length > 12 ? parts[12] : 'auto',
             biometricUnlock: parts.length > 13 ? parts[13] == '1' : false,
-            sessionLockMinutes:
-                parts.length > 14 ? int.tryParse(parts[14]) ?? 5 : 5,
+            sessionLockMinutes: parts.length > 14
+                ? int.tryParse(parts[14]) ?? 5
+                : 5,
             clipboardSync: parts.length > 15 ? parts[15] == '1' : true,
             auditLogging: parts.length > 16 ? parts[16] == '1' : false,
             streamResolution: parts.length > 17 ? parts[17] : 'high',
+            hostViewOnly: parts.length > 18 ? parts[18] == '1' : false,
+            hostRequireControlConfirmation: parts.length > 19
+                ? parts[19] == '1'
+                : false,
           );
           if (state.streamResolution != 'high' ||
               state.adjustForNetwork ||
@@ -188,8 +209,9 @@ class SettingsNotifier extends StateNotifier<AppSettings> {
             state = state.copyWith(
               streamResolution: 'high',
               adjustForNetwork: false,
-              bandwidthLimitMbps:
-                  state.bandwidthLimitMbps < 40 ? 40 : state.bandwidthLimitMbps,
+              bandwidthLimitMbps: state.bandwidthLimitMbps < 40
+                  ? 40
+                  : state.bandwidthLimitMbps,
             );
             await _save();
           }
@@ -222,6 +244,8 @@ class SettingsNotifier extends StateNotifier<AppSettings> {
         s.clipboardSync ? '1' : '0',
         s.auditLogging ? '1' : '0',
         s.streamResolution,
+        s.hostViewOnly ? '1' : '0',
+        s.hostRequireControlConfirmation ? '1' : '0',
       ].join('|'),
     );
   }
@@ -282,12 +306,19 @@ class SettingsNotifier extends StateNotifier<AppSettings> {
   Future<void> setAuditLogging(bool v) async =>
       update(state.copyWith(auditLogging: v));
 
+  Future<void> setHostViewOnly(bool v) async =>
+      update(state.copyWith(hostViewOnly: v));
+
+  Future<void> setHostRequireControlConfirmation(bool v) async =>
+      update(state.copyWith(hostRequireControlConfirmation: v));
+
   Future<void> setStreamResolution(String v) async =>
       update(state.copyWith(streamResolution: v));
 }
 
-final settingsProvider =
-    StateNotifierProvider<SettingsNotifier, AppSettings>((ref) {
+final settingsProvider = StateNotifierProvider<SettingsNotifier, AppSettings>((
+  ref,
+) {
   return SettingsNotifier();
 });
 
@@ -310,8 +341,9 @@ class ThemeModeNotifier extends StateNotifier<ThemeMode> {
   }
 }
 
-final themeModeProvider =
-    StateNotifierProvider<ThemeModeNotifier, ThemeMode>((ref) {
+final themeModeProvider = StateNotifierProvider<ThemeModeNotifier, ThemeMode>((
+  ref,
+) {
   return ThemeModeNotifier();
 });
 
