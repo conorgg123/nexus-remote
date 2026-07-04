@@ -11,6 +11,7 @@ mod capture_macos;
 mod config;
 mod dashboard;
 mod encoder;
+mod file_transfer;
 mod input;
 mod input_linux;
 mod input_macos;

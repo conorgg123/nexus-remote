@@ -2,7 +2,7 @@
 
 ## Current Phase: TestFlight Internal Beta + Public Nexus Endpoint Bring-Up
 
-**Last Updated:** 2026-07-04 @ 12:10 AM CDT
+**Last Updated:** 2026-07-04 @ 12:25 AM CDT
 
 ---
 
@@ -30,6 +30,7 @@
 | P5.2 View-only + require-confirmation + session TTL modes | Done | Host security config now includes view-only, require-control-confirmation, idle timeout, and absolute session timeout policy. Session loop applies the policy to input channels; InputHandler blocks control when view-only or not confirmed. Mobile Settings surfaces view-only and require-confirmation toggles. Host targeted policy tests, full host `cargo test`, host clippy, mobile analyze, and mobile `flutter test` passed. |
 | P5.3 Code signing + notarization | Code-side done | Added `scripts/sign-host.sh`, CI hooks for Windows Authenticode and macOS Developer ID/pkg/dmg signing + notarization/stapling when secrets are present, and `docs/SIGNING-NOTARIZATION.md`. Script syntax, unsigned skip path, and CI YAML parse passed. Real SmartScreen/Gatekeeper acceptance requires production certs/secrets. |
 | P5.4 Signed + hashed auto-update | Code-side done | Added an update manifest verifier that rejects SHA-256 mismatches and bad signatures before an update candidate can be accepted. Targeted update tests cover happy path, tampered bytes, and bad signature; full host `cargo test` and clippy passed. Apply/rollback runner remains behind production update feed wiring. |
+| P5.5 File transfer channel | Code-side done | Added chunked file transfer manager and `file_chunk` input-channel route with safe file names, resumable offset writes, finalization, progress replies, and overflow rejection. Targeted file-transfer tests, full host `cargo test`, and host clippy passed. |
 
 ---
 
