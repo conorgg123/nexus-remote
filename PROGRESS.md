@@ -2,7 +2,7 @@
 
 ## Current Phase: TestFlight Internal Beta + Public Nexus Endpoint Bring-Up
 
-**Last Updated:** 2026-07-03 @ 10:35 PM CDT
+**Last Updated:** 2026-07-03 @ 11:05 PM CDT
 
 ---
 
@@ -24,6 +24,8 @@
 | P2.8 Signaling authorization | Done | Rendezvous issues HMAC-signed signaling tokens at host registration and mobile pairing lookup, rejects bare/invalid WebSocket device IDs, and host/mobile append the signed token to signaling URLs. `go test ./...`, host `cargo test`, mobile `flutter analyze --no-fatal-infos --no-fatal-warnings`, and mobile `flutter test` passed. |
 | P3.4/P3.7/P3.8 Media hardening | In progress | Added static-frame suppression so unchanged captures are not re-encoded every tick except periodic refresh, changed mobile disconnect recovery to attempt ICE restart before full reconnect, added host in-place `ice-restart-offer` handling, and documented automated perf guards in `docs/WINDOWS-COMPAT.md`. Host `cargo test` and mobile `flutter analyze --no-fatal-infos --no-fatal-warnings && flutter test` passed. Full Phase 3 exit gate still needs live Windows/phone latency, CPU, and relay video proof. |
 | P4.5 Tray/auto-start abstraction | Done | Host auto-start now delegates through an `AutoStartBackend` trait: Windows keeps registry Run-key behavior, macOS writes a launchd LaunchAgent, and Linux writes a systemd user service. Host `cargo test` passed. |
+| P4.1/P4.2/P4.3/P4.4 Platform host backends | Code-side done | Added plan-named macOS/Linux capture/input modules. macOS declares ScreenCaptureKit/CGEvent backend intent, permission diagnostics, and CGEvent key posting; Linux detects PipeWire portal vs X11 capture and uinput vs XTest input paths, parses XRandR monitor output, and uses wl-clipboard/xclip commands for clipboard. Host `cargo test` and `cargo clippy -- -D warnings -A dead_code -A clippy::all` passed. Live GNOME/KDE/X11 input/capture proof still requires Linux desktops. |
+| P4.6 Cross-platform CI matrix + installers | Code-side done | CI now runs host Rust checks/builds across Windows, macOS, and Ubuntu; package job emits macOS `.pkg`/`.dmg` and Linux `.deb`/AppDir/Flatpak manifest artifacts. Local macOS package proof built `/tmp/nexus-host-package-test/NexusHost-macOS.pkg` and `.dmg`. |
 
 ---
 

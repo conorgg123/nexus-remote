@@ -18,8 +18,12 @@ env:
 
 jobs:
   rust-check:
-    name: Rust Checks
-    runs-on: windows-latest
+    name: Rust Checks (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
     defaults:
       run:
         working-directory: apps/host-daemon
@@ -32,6 +36,12 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
+
+      - name: Install Linux host dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libx11-dev libxrandr-dev libxtst-dev libxcb1-dev libxcb-shm0-dev libxcb-randr0-dev libdbus-1-dev
 
       - name: Cache cargo registry
         uses: actions/cache@v3
@@ -55,9 +65,13 @@ jobs:
         run: cargo test --test e2ee_session --verbose
 
   rust-build:
-    name: Rust Build
+    name: Rust Build (${{ matrix.os }})
     needs: rust-check
-    runs-on: windows-latest
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
     defaults:
       run:
         working-directory: apps/host-daemon
@@ -68,6 +82,12 @@ jobs:
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Linux host dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libx11-dev libxrandr-dev libxtst-dev libxcb1-dev libxcb-shm0-dev libxcb-randr0-dev libdbus-1-dev
 
       - name: Cache cargo registry
         uses: actions/cache@v3
@@ -84,8 +104,43 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: nexus-host-daemon-windows
-          path: apps/host-daemon/target/release/nexus-host-daemon.exe
+          name: nexus-host-daemon-${{ runner.os }}
+          path: |
+            apps/host-daemon/target/release/nexus-host-daemon
+            apps/host-daemon/target/release/nexus-host-daemon.exe
+
+  host-packages:
+    name: Host Packages (${{ matrix.os }})
+    needs: rust-build
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            platform: macos
+          - os: ubuntu-latest
+            platform: linux
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Linux package dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dpkg-dev libx11-dev libxrandr-dev libxtst-dev libxcb1-dev libxcb-shm0-dev libxcb-randr0-dev libdbus-1-dev
+
+      - name: Build host packages
+        run: scripts/package-host.sh ${{ matrix.platform }} dist/host-${{ matrix.platform }}
+
+      - name: Upload host package artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexus-host-packages-${{ matrix.platform }}
+          path: dist/host-${{ matrix.platform }}
 
   go-check:
     name: Go Checks

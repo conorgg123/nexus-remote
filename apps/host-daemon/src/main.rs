@@ -6,10 +6,14 @@
 #![allow(dead_code)]
 
 mod capture;
+mod capture_linux;
+mod capture_macos;
 mod config;
 mod dashboard;
 mod encoder;
 mod input;
+mod input_linux;
+mod input_macos;
 #[cfg(target_os = "macos")]
 mod macos_permissions;
 mod network;
