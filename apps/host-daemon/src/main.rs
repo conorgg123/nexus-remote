@@ -23,6 +23,7 @@ mod network;
 mod security;
 mod session;
 mod session_control;
+mod telemetry;
 mod tray;
 mod update;
 mod window_list;

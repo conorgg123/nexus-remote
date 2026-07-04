@@ -1,5 +1,23 @@
 # Changes Summary
 
+## 2026-07-04 01:20 CDT - Phase 6 QA, observability, and docs truth
+
+- Added CI security-invariants checker for enforced defaults, mobile enforced default, release downgrade test presence, and integration regression wiring.
+- Added simulated connectivity matrix job for P2P/open and relay fallback NAT cases.
+- Added opt-in host telemetry module that is off by default and excludes session content.
+- Added docs-vs-code verifier for security claims.
+- Added external penetration test scope document.
+
+Verification:
+
+- `cd apps/host-daemon && cargo test telemetry` -> passed, 2 tests.
+- `cd apps/host-daemon && cargo test` -> passed, 80 unit tests + 7 benchmark tests + 14 E2EE integration tests + 7 pairing integration tests.
+- `cd apps/host-daemon && cargo clippy -- -D warnings -A dead_code -A clippy::all` -> passed.
+- `scripts/verify-security-invariants.sh` -> passed.
+- `scripts/connectivity-matrix.sh` -> passed.
+- `scripts/verify-claims.sh` -> passed.
+- CI YAML parsed successfully.
+
 ## 2026-07-04 00:55 CDT - P5.7 Persistent bi-directional clipboard
 
 - Added host clipboard sync state with monotonic versions, duplicate suppression, and 1 MiB payload guard.
