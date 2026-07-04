@@ -1,5 +1,18 @@
 # Changes Summary
 
+## 2026-07-04 02:05 CDT - Phase 8 Copilot foundation
+
+- Added host Copilot action model for focus, click, type, command, and read-screen-region actions.
+- Added preview plan structure with confirmation requirement.
+- Added read-only policy, command allowlist, destructive action classifier, and audit event authorization.
+- Added simple screen summary from visible window titles.
+
+Verification:
+
+- `cd apps/host-daemon && cargo test copilot` -> passed, 4 tests.
+- `cd apps/host-daemon && cargo test` -> passed, 86 unit tests + 7 benchmark tests + 14 E2EE integration tests + 7 pairing integration tests.
+- `cd apps/host-daemon && cargo clippy -- -D warnings -A dead_code -A clippy::all` -> passed.
+
 ## 2026-07-04 01:45 CDT - Phase 7 Fabric mesh foundation
 
 - Added `servers/fabric` self-hostable Go service for device enrollment, signed roster distribution, and revocation.
