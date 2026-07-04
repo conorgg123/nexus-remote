@@ -1,5 +1,17 @@
 # Changes Summary
 
+## 2026-07-04 02:25 CDT - Phase 9/10 UX polish and launch readiness
+
+- Added mobile Trust Center route/tab showing E2EE, SAS, transport, host identity, and permissions.
+- Added launch checklist.
+- Added release smoke script that runs security invariants, docs verifier, connectivity matrix, and packaging/signing script syntax checks.
+
+Verification:
+
+- `cd apps/mobile && flutter analyze --no-fatal-infos --no-fatal-warnings` -> passed.
+- `cd apps/mobile && flutter test` -> passed, 58 tests.
+- `scripts/release-smoke.sh` -> passed.
+
 ## 2026-07-04 02:05 CDT - Phase 8 Copilot foundation
 
 - Added host Copilot action model for focus, click, type, command, and read-screen-region actions.

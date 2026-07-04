@@ -2,7 +2,7 @@
 
 ## Current Phase: TestFlight Internal Beta + Public Nexus Endpoint Bring-Up
 
-**Last Updated:** 2026-07-04 @ 2:05 AM CDT
+**Last Updated:** 2026-07-04 @ 2:25 AM CDT
 
 ---
 
@@ -49,6 +49,14 @@
 | P8.4 Guardrails + audit log | Code-side done | Added read-only policy, command allowlist, destructive action classifier, and audit event tests. |
 | P8.5 BYO/local model option | Deferred UI | Guardrail layer is provider-neutral; settings UI for hosted/local endpoints remains follow-up. |
 | P8.6 Voice intent | Deferred optional | No code change; optional item remains later mobile STT integration. |
+| P9.1 Trust Center screen | Done | Added mobile Trust Center route/tab showing E2EE, SAS, transport, host identity, and permissions. Mobile analyze/test passed. |
+| P9.2 First-run onboarding rework | Existing | Pairing flow remains current scan/connect route; full 3-step redesign deferred. |
+| P9.3 Frame pacing + input latency polish | Partially done | Earlier P3/P5 work added ICE restart, static-frame suppression, and input rate limits. |
+| P9.4 CPU scaling -> GPU/SIMD | Partially done | Existing encoder scaling/hardware tests remain green. |
+| P9.5 Visual system pass | Partial | Trust Center uses app theme, 8px cards, icons, and accessible rows. |
+| P9.6 Battery/data saver profiles | Existing settings | Existing stream quality/FPS/bandwidth settings remain. |
+| P9.7 Accessibility + localization scaffold | Partial | Trust Center uses semantic Material text/icons; full i18n scaffold deferred. |
+| P10 Launch readiness | Code-side done | Added `docs/LAUNCH-CHECKLIST.md` and `scripts/release-smoke.sh`; release smoke passed. |
 
 ---
 
