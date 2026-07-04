@@ -1,5 +1,17 @@
 # Changes Summary
 
+## 2026-07-04 00:40 CDT - P5.6 Audio streaming scaffolding
+
+- Added host audio module with platform backend selection for WASAPI/CoreAudio/PipeWire.
+- Added Opus-ready stream configuration validation and encoded audio frame packaging.
+- Added tests for default audio config, invalid config rejection, and non-empty Opus frame packaging.
+
+Verification:
+
+- `cd apps/host-daemon && cargo test audio` -> passed, 3 tests.
+- `cd apps/host-daemon && cargo test` -> passed, 76 unit tests + 7 benchmark tests + 14 E2EE integration tests + 7 pairing integration tests.
+- `cd apps/host-daemon && cargo clippy -- -D warnings -A dead_code -A clippy::all` -> passed.
+
 ## 2026-07-04 00:25 CDT - P5.5 File transfer channel
 
 - Added host chunked file-transfer manager with safe file names, offset writes, finalization, and progress responses.
