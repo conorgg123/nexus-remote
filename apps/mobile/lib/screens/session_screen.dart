@@ -150,9 +150,7 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
       renderer.addListener(_rendererListener!);
     }
     await session.connect(
-      options: SessionConnectOptions.fromSettings(
-        ref.read(settingsProvider),
-      ),
+      options: SessionConnectOptions.fromSettings(ref.read(settingsProvider)),
     );
 
     if (_device != null) {
@@ -251,9 +249,9 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
     final text = data?.text;
     if (text == null || text.isEmpty) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Clipboard is empty')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Clipboard is empty')));
       return;
     }
 
@@ -526,7 +524,8 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
     final connected = sessionState.valueOrNull == SessionState.connected;
     final renderer = session?.remoteRenderer;
     final hasFallbackFrame = _fallbackFrame != null;
-    final waitingForVideo = session != null &&
+    final waitingForVideo =
+        session != null &&
         connected &&
         !hasFallbackFrame &&
         (renderer == null || !renderer.renderVideo);
@@ -587,7 +586,8 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
                   backgroundColor: NexusTheme.surface.withValues(alpha: 0.85),
                 ),
                 icon: Icon(
-                    _showToolbar ? Icons.visibility_off : Icons.visibility),
+                  _showToolbar ? Icons.visibility_off : Icons.visibility,
+                ),
                 color: NexusTheme.textPrimary,
                 onPressed: () => setState(() => _showToolbar = !_showToolbar),
               ),
@@ -656,7 +656,8 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
   ) {
     final connected = sessionState.valueOrNull == SessionState.connected;
     final renderer = session.remoteRenderer;
-    final waitingForVideo = connected &&
+    final waitingForVideo =
+        connected &&
         _fallbackFrame == null &&
         (renderer == null || !renderer.renderVideo);
 
@@ -769,8 +770,11 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
         ),
         child: Row(
           children: [
-            const Icon(Icons.filter_center_focus,
-                size: 18, color: NexusTheme.primary),
+            const Icon(
+              Icons.filter_center_focus,
+              size: 18,
+              color: NexusTheme.primary,
+            ),
             const SizedBox(width: 8),
             Expanded(
               child: Text(
@@ -858,6 +862,7 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
   Widget _buildDiagnosticsSummary() {
     final d = _diagnostics;
     final rows = [
+      'e2ee=${d.e2eeActive ? 'active' : d.e2eeState} sas=${d.e2eeSas.isEmpty ? '--' : d.e2eeSas}',
       'view=${d.videoRenderMode} last_msg=${d.lastDataMessageType} dc_rx=${d.dataMessagesReceived} frame_rx=${d.hostFrameMessagesReceived} dbg_rx=${d.hostDebugMessagesReceived}',
       'pc=${d.peerConnectionState} ice=${d.iceConnectionState} dc=${d.dataChannelState}',
       'track=${d.remoteTrackAttached ? 'yes' : 'no'} render=${d.renderVideo ? 'yes' : 'no'} renderer=${d.rendererWidth}x${d.rendererHeight}',
@@ -1138,8 +1143,11 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
         mirror: false,
         filterQuality: FilterQuality.low,
         placeholderBuilder: (_) => const Center(
-          child: Icon(Icons.desktop_windows_outlined,
-              size: 72, color: Colors.white24),
+          child: Icon(
+            Icons.desktop_windows_outlined,
+            size: 72,
+            color: Colors.white24,
+          ),
         ),
       );
     }
@@ -1375,9 +1383,11 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
           : '${_activeStreamCrop!.left.round()},${_activeStreamCrop!.top.round()},${_activeStreamCrop!.width.round()}x${_activeStreamCrop!.height.round()}',
     });
     session.sendMouseClick(button, true);
-    unawaited(Future<void>.delayed(const Duration(milliseconds: 55), () {
-      session.sendMouseClick(button, false);
-    }));
+    unawaited(
+      Future<void>.delayed(const Duration(milliseconds: 55), () {
+        session.sendMouseClick(button, false);
+      }),
+    );
   }
 
   Widget _buildGestureLayer(WebRTCSession session, AppSettings settings) {
@@ -1396,7 +1406,8 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
             final remote = mapper.mapLocalToRemote(event.localPosition);
             if (remote != null) {
               setState(
-                  () => _remoteCursor = _clampStreamPoint(remote, session));
+                () => _remoteCursor = _clampStreamPoint(remote, session),
+              );
             }
             if (_pointers.length == 1) {
               _tapDownPosition = event.localPosition;
@@ -1453,12 +1464,7 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
           },
           onPointerUp: (event) {
             if (_pointers.length == 1 && !_touchMoved) {
-              _sendRemoteClick(
-                session,
-                mapper,
-                event.localPosition,
-                'left',
-              );
+              _sendRemoteClick(session, mapper, event.localPosition, 'left');
               if (!_showKeyboard) {
                 setState(() => _showKeyboard = true);
               }
@@ -1484,29 +1490,14 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
             onLongPress: () {
               final pos = _lastKnownPosition;
               if (pos == null) return;
-              _sendRemoteClick(
-                session,
-                mapper,
-                pos,
-                'right',
-              );
+              _sendRemoteClick(session, mapper, pos, 'right');
               if (settings.hapticFeedback) HapticFeedback.mediumImpact();
             },
             onDoubleTap: () {
               final pos = _lastKnownPosition;
               if (pos == null) return;
-              _sendRemoteClick(
-                session,
-                mapper,
-                pos,
-                'left',
-              );
-              _sendRemoteClick(
-                session,
-                mapper,
-                pos,
-                'left',
-              );
+              _sendRemoteClick(session, mapper, pos, 'left');
+              _sendRemoteClick(session, mapper, pos, 'left');
               if (settings.hapticFeedback) HapticFeedback.lightImpact();
             },
             onScaleStart: scalingMode == 'pixel'
@@ -1532,8 +1523,9 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
   }
 
   Widget _buildConnectingOverlay(SessionState state) {
-    final reconnectAsync =
-        ref.watch(sessionReconnectAttemptProvider(widget.deviceId));
+    final reconnectAsync = ref.watch(
+      sessionReconnectAttemptProvider(widget.deviceId),
+    );
     final attempt =
         reconnectAsync.valueOrNull ?? _session?.reconnectAttempt ?? 0;
     final maxAttempts = _session?.maxReconnectAttempts ?? 10;
@@ -1541,9 +1533,10 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
     final message = switch (state) {
       SessionState.connecting => 'Connecting to host…',
       SessionState.signaling => 'Waiting for host to answer…',
-      SessionState.reconnecting => attempt > 0
-          ? 'Reconnecting… (attempt $attempt of $maxAttempts)'
-          : 'Reconnecting via relay…',
+      SessionState.reconnecting =>
+        attempt > 0
+            ? 'Reconnecting… (attempt $attempt of $maxAttempts)'
+            : 'Reconnecting via relay…',
       _ => 'Initializing…',
     };
 
@@ -1569,7 +1562,9 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
                 Text(
                   detail,
                   style: const TextStyle(
-                      color: NexusTheme.textSecondary, fontSize: 14),
+                    color: NexusTheme.textSecondary,
+                    fontSize: 14,
+                  ),
                   textAlign: TextAlign.center,
                 ),
               ],
@@ -1622,8 +1617,10 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
                 padding: EdgeInsets.symmetric(horizontal: 28),
                 child: Text(
                   'WebRTC is up, but no frames are rendering yet. Open live diagnostics and check inbound bytes, decoded frames, and host video samples.',
-                  style:
-                      TextStyle(color: NexusTheme.textSecondary, fontSize: 13),
+                  style: TextStyle(
+                    color: NexusTheme.textSecondary,
+                    fontSize: 13,
+                  ),
                   textAlign: TextAlign.center,
                 ),
               ),
@@ -1646,13 +1643,16 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
             const Text(
               'Connection Failed',
               style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 20,
-                  fontWeight: FontWeight.bold),
+                color: Colors.white,
+                fontSize: 20,
+                fontWeight: FontWeight.bold,
+              ),
             ),
-            Text(error,
-                style: const TextStyle(color: Colors.grey),
-                textAlign: TextAlign.center),
+            Text(
+              error,
+              style: const TextStyle(color: Colors.grey),
+              textAlign: TextAlign.center,
+            ),
             if (ref.watch(sessionFailureProvider(widget.deviceId)) != null) ...[
               const SizedBox(height: 8),
               Text(
@@ -1666,11 +1666,14 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 OutlinedButton(
-                    onPressed: () => context.go('/'),
-                    child: const Text('Back')),
+                  onPressed: () => context.go('/'),
+                  child: const Text('Back'),
+                ),
                 const SizedBox(width: 16),
                 ElevatedButton(
-                    onPressed: _bootstrap, child: const Text('Retry')),
+                  onPressed: _bootstrap,
+                  child: const Text('Retry'),
+                ),
               ],
             ),
           ],
@@ -1727,8 +1730,9 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
         content: const Text('End this remote session?'),
         actions: [
           TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('Cancel')),
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
           FilledButton(
             onPressed: () {
               Navigator.pop(context);

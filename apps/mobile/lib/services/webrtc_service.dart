@@ -8,6 +8,8 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 import 'device_service.dart';
+import 'noise_service.dart';
+import '../models/device.dart';
 import '../models/host_frame.dart';
 import '../providers/server_config_provider.dart';
 import '../providers/theme_provider.dart';
@@ -94,6 +96,9 @@ class SessionDiagnostics {
   final String hostPipelineState;
   final String videoRenderMode;
   final String hostError;
+  final bool e2eeActive;
+  final String e2eeSas;
+  final String e2eeState;
 
   const SessionDiagnostics({
     this.sessionState = SessionState.disconnected,
@@ -143,6 +148,9 @@ class SessionDiagnostics {
     this.hostPipelineState = '',
     this.videoRenderMode = 'placeholder',
     this.hostError = '',
+    this.e2eeActive = false,
+    this.e2eeSas = '',
+    this.e2eeState = 'demo',
   });
 
   SessionDiagnostics copyWith({
@@ -193,6 +201,9 @@ class SessionDiagnostics {
     String? hostPipelineState,
     String? videoRenderMode,
     String? hostError,
+    bool? e2eeActive,
+    String? e2eeSas,
+    String? e2eeState,
   }) {
     return SessionDiagnostics(
       sessionState: sessionState ?? this.sessionState,
@@ -248,6 +259,9 @@ class SessionDiagnostics {
       hostPipelineState: hostPipelineState ?? this.hostPipelineState,
       videoRenderMode: videoRenderMode ?? this.videoRenderMode,
       hostError: hostError ?? this.hostError,
+      e2eeActive: e2eeActive ?? this.e2eeActive,
+      e2eeSas: e2eeSas ?? this.e2eeSas,
+      e2eeState: e2eeState ?? this.e2eeState,
     );
   }
 }
@@ -287,8 +301,9 @@ class SessionConnectOptions {
       targetFps: settings.targetFps < 60 ? 60 : settings.targetFps,
       colorDepth: settings.colorDepth,
       adjustForNetwork: false,
-      bandwidthLimitMbps:
-          settings.bandwidthLimitMbps < 40 ? 40 : settings.bandwidthLimitMbps,
+      bandwidthLimitMbps: settings.bandwidthLimitMbps < 40
+          ? 40
+          : settings.bandwidthLimitMbps,
       streamResolution: 'high',
     );
   }
@@ -323,6 +338,7 @@ class WebRTCSession {
   MediaStreamTrack? _remoteVideoTrack;
   bool _ownsRemoteStream = false;
   RTCDataChannel? _dataChannel;
+  RTCDataChannel? _secureChannel;
   WebSocketChannel? _signaling;
   StreamSubscription? _signalingSub;
 
@@ -353,6 +369,12 @@ class WebRTCSession {
   final List<Map<String, dynamic>> _pendingInputEvents = [];
   final List<RTCIceCandidate> _pendingRemoteCandidates = [];
   bool _remoteDescriptionSet = false;
+  int? _secureHandle;
+  bool _secureHandshakeStarted = false;
+  bool _secureActive = false;
+  String? _e2eeSas;
+  String? _pinnedHostPublicKey;
+  String? _pairingCode;
   SessionDiagnostics _diagnostics = const SessionDiagnostics();
 
   final _reconnectController = StreamController<int>.broadcast();
@@ -373,13 +395,13 @@ class WebRTCSession {
     required this.deviceService,
     SessionConnectOptions? connectOptions,
     String? signalingUrl,
-  })  : _connectOptions = connectOptions ?? const SessionConnectOptions(),
-        signalingUrl = signalingUrl ?? ServerConfig.signalingBaseUrl;
+  }) : _connectOptions = connectOptions ?? const SessionConnectOptions(),
+       signalingUrl = signalingUrl ?? ServerConfig.signalingBaseUrl;
 
   static List<Map<String, dynamic>> _defaultIceServers() => [
-        {'urls': 'stun:stun.l.google.com:19302'},
-        {'urls': 'stun:stun1.l.google.com:19302'},
-      ];
+    {'urls': 'stun:stun.l.google.com:19302'},
+    {'urls': 'stun:stun1.l.google.com:19302'},
+  ];
 
   Stream<SessionState> get stateStream => _stateController.stream;
   Stream<ConnectionQuality> get qualityStream => _qualityController.stream;
@@ -464,6 +486,9 @@ class WebRTCSession {
     String? hostPipelineState,
     String? videoRenderMode,
     String? hostError,
+    bool? e2eeActive,
+    String? e2eeSas,
+    String? e2eeState,
   }) {
     _diagnostics = _diagnostics.copyWith(
       sessionState: sessionState,
@@ -513,6 +538,9 @@ class WebRTCSession {
       hostPipelineState: hostPipelineState,
       videoRenderMode: videoRenderMode,
       hostError: hostError,
+      e2eeActive: e2eeActive,
+      e2eeSas: e2eeSas,
+      e2eeState: e2eeState,
     );
     if (!_diagnosticsController.isClosed) {
       _diagnosticsController.add(_diagnostics);
@@ -572,6 +600,12 @@ class WebRTCSession {
     if (options != null) {
       _connectOptions = options;
     }
+    await _loadPairingMaterial();
+    _updateDiagnostics(
+      e2eeState: NoiseService.isEnforced ? 'required' : 'demo',
+      e2eeActive: false,
+      e2eeSas: '',
+    );
 
     if (_connectOptions.preferredTransport == 'relay' &&
         !afterRelay &&
@@ -614,7 +648,11 @@ class WebRTCSession {
       };
 
       _peerConnection!.onDataChannel = (channel) {
-        if (channel.label == 'input' || (channel.label?.isEmpty ?? true)) {
+        if (channel.label == 'nexus-secure') {
+          _secureChannel = channel;
+          _wireSecureChannel(channel);
+        } else if (channel.label == 'input' ||
+            (channel.label?.isEmpty ?? true)) {
           _dataChannel = channel;
           _wireDataChannel(channel);
         }
@@ -674,10 +712,8 @@ class WebRTCSession {
             }
           } catch (_) {}
         },
-        onError: (_) => _setState(
-          SessionState.failed,
-          reason: 'Signaling connection lost',
-        ),
+        onError: (_) =>
+            _setState(SessionState.failed, reason: 'Signaling connection lost'),
       );
 
       _dataChannel = await _peerConnection!.createDataChannel(
@@ -688,27 +724,24 @@ class WebRTCSession {
 
       await _peerConnection!.addTransceiver(
         kind: RTCRtpMediaType.RTCRtpMediaTypeVideo,
-        init: RTCRtpTransceiverInit(
-          direction: TransceiverDirection.RecvOnly,
-        ),
+        init: RTCRtpTransceiverInit(direction: TransceiverDirection.RecvOnly),
       );
 
       final offer = await _peerConnection!.createOffer({});
 
       await _peerConnection!.setLocalDescription(offer);
 
-      _sendSignalingMessage({
-        'type': 'offer',
-        'payload': offer.toMap(),
-      });
+      _sendSignalingMessage({'type': 'offer', 'payload': offer.toMap()});
 
       _answerTimeout?.cancel();
       _answerTimeout = Timer(const Duration(seconds: 45), () {
         if (_state != SessionState.connected) {
-          unawaited(_handleConnectionFailure(
-            reason:
-                'Host did not respond. Is the host daemon running and online?',
-          ));
+          unawaited(
+            _handleConnectionFailure(
+              reason:
+                  'Host did not respond. Is the host daemon running and online?',
+            ),
+          );
         }
       });
     } catch (e) {
@@ -736,7 +769,8 @@ class WebRTCSession {
 
     _setState(
       SessionState.failed,
-      reason: reason ??
+      reason:
+          reason ??
           'Connection failed. Check network and rendezvous settings, then retry.',
     );
   }
@@ -770,10 +804,7 @@ class WebRTCSession {
       }
     }
 
-    await renderer.setSrcObject(
-      stream: _remoteStream,
-      trackId: event.track.id,
-    );
+    await renderer.setSrcObject(stream: _remoteStream, trackId: event.track.id);
     _updateDiagnostics(remoteTrackAttached: true);
     _updateRendererDiagnostics();
     _logDebug(
@@ -785,12 +816,40 @@ class WebRTCSession {
   }
 
   Future<List<Map<String, dynamic>>> _iceServersWithTurn() async {
-    final tokenData =
-        await deviceService.requestRelayToken(hostDeviceId, clientId);
-    final fromRelay =
-        tokenData == null ? null : _iceServersFromRelayToken(tokenData);
+    final tokenData = await deviceService.requestRelayToken(
+      hostDeviceId,
+      clientId,
+    );
+    final fromRelay = tokenData == null
+        ? null
+        : _iceServersFromRelayToken(tokenData);
     if (fromRelay != null) return fromRelay;
     return _defaultIceServers();
+  }
+
+  Future<void> _loadPairingMaterial() async {
+    Device? saved;
+    try {
+      final devices = await deviceService.loadSavedDevices();
+      for (final device in devices) {
+        if (device.id == hostDeviceId) {
+          saved = device;
+          break;
+        }
+      }
+    } catch (_) {}
+
+    final latest = saved ?? await deviceService.getDevice(hostDeviceId);
+    _pinnedHostPublicKey = latest?.publicKey;
+    _pairingCode = saved?.pairingCode;
+
+    if (!NoiseService.isEnforced) return;
+    if (_pinnedHostPublicKey == null || _pinnedHostPublicKey!.isEmpty) {
+      throw StateError('Host identity missing for E2EE');
+    }
+    if (_pairingCode == null || _pairingCode!.isEmpty) {
+      throw StateError('Pairing code required for E2EE auth');
+    }
   }
 
   List<Map<String, dynamic>>? _iceServersFromRelayToken(
@@ -799,8 +858,10 @@ class WebRTCSession {
     final urls = tokenData['urls'];
     if (urls is! List) return null;
 
-    final turnUrls =
-        urls.whereType<String>().where((url) => url.isNotEmpty).toList();
+    final turnUrls = urls
+        .whereType<String>()
+        .where((url) => url.isNotEmpty)
+        .toList();
     if (turnUrls.isEmpty) return null;
 
     return [
@@ -816,8 +877,10 @@ class WebRTCSession {
   Future<bool> _tryRelayFallback() async {
     if (_useRelay || _connectOptions.preferredTransport == 'p2p') return false;
 
-    final tokenData =
-        await deviceService.requestRelayToken(hostDeviceId, clientId);
+    final tokenData = await deviceService.requestRelayToken(
+      hostDeviceId,
+      clientId,
+    );
     if (tokenData == null) return false;
     final servers = _iceServersFromRelayToken(tokenData);
     if (servers == null) return false;
@@ -852,13 +915,18 @@ class WebRTCSession {
     channel.onDataChannelState = (state) {
       _updateDiagnostics(dataChannelState: state.name);
       if (state == RTCDataChannelState.RTCDataChannelOpen) {
-        _flushPendingInputEvents();
-        _pushSessionPreferences();
-        requestMonitors();
-        requestWindows();
+        if (NoiseService.isEnforced && !_secureActive) {
+          _logDebug('input channel open; waiting for E2EE auth');
+        } else {
+          _onInputTransportReady();
+        }
       }
     };
     channel.onMessage = (message) {
+      if (NoiseService.isEnforced) {
+        unawaited(_handleEncryptedDataChannelMessage(message));
+        return;
+      }
       if (message.isBinary) return;
       try {
         final decoded = jsonDecode(message.text);
@@ -894,7 +962,8 @@ class WebRTCSession {
             final monitors = raw
                 .whereType<Map>()
                 .map(
-                    (m) => RemoteMonitor.fromJson(Map<String, dynamic>.from(m)))
+                  (m) => RemoteMonitor.fromJson(Map<String, dynamic>.from(m)),
+                )
                 .toList();
             _monitorsController.add(monitors);
             final selected = map['selected'];
@@ -986,6 +1055,346 @@ class WebRTCSession {
     };
   }
 
+  void _wireSecureChannel(RTCDataChannel channel) {
+    channel.onDataChannelState = (state) {
+      _logDebug('nexus-secure → ${state.name}');
+      if (state == RTCDataChannelState.RTCDataChannelOpen) {
+        unawaited(_startSecureHandshake());
+      }
+    };
+    channel.onMessage = (message) {
+      unawaited(_handleSecureChannelMessage(message));
+    };
+    if (channel.state == RTCDataChannelState.RTCDataChannelOpen) {
+      unawaited(_startSecureHandshake());
+    }
+  }
+
+  Future<void> _startSecureHandshake() async {
+    if (_secureHandshakeStarted) return;
+    _secureHandshakeStarted = true;
+    if (_pairingCode == null || _pairingCode!.isEmpty) {
+      if (NoiseService.isEnforced) {
+        _abortSecureSession('Pairing code required for E2EE auth');
+      } else {
+        _logDebug('nexus-secure skipped: no pairing code cached');
+      }
+      return;
+    }
+    if (_pinnedHostPublicKey == null || _pinnedHostPublicKey!.isEmpty) {
+      if (NoiseService.isEnforced) {
+        _abortSecureSession('Host identity missing for E2EE');
+      } else {
+        _logDebug('nexus-secure skipped: no host public key cached');
+      }
+      return;
+    }
+
+    try {
+      await NoiseService.ensureInitialized();
+      final start = NoiseService.startMobileInitiator();
+      _secureHandle = start.handle;
+      _updateDiagnostics(e2eeState: 'handshake');
+      _sendSecureFrame(NexusSecureFrameType.handshake, start.firstMessage);
+    } catch (e) {
+      _abortSecureSession('E2EE handshake failed: $e');
+    }
+  }
+
+  Future<void> _handleSecureChannelMessage(
+    RTCDataChannelMessage message,
+  ) async {
+    if (!message.isBinary) {
+      if (NoiseService.isEnforced) {
+        _abortSecureSession('Plaintext nexus-secure message rejected');
+      }
+      return;
+    }
+
+    try {
+      final frame = NoiseService.decodeSecureFrame(message.binary);
+      switch (frame.type) {
+        case NexusSecureFrameType.handshake:
+          await _handleSecureHandshakeFrame(frame.payload);
+          break;
+        case NexusSecureFrameType.control:
+          _handleSecureControlFrame(frame.payload);
+          break;
+        case NexusSecureFrameType.error:
+          _handleSecureErrorFrame(frame.payload);
+          break;
+        case NexusSecureFrameType.auth:
+          _logDebug('unexpected auth frame from host');
+          break;
+      }
+    } catch (e) {
+      _abortSecureSession('E2EE frame rejected: $e');
+    }
+  }
+
+  Future<void> _handleSecureHandshakeFrame(Uint8List payload) async {
+    final handle = _secureHandle;
+    if (handle == null) {
+      throw StateError('Noise responder message before initiator started');
+    }
+
+    final ready = NoiseService.processResponderMessage(
+      handle: handle,
+      responderMessage: payload,
+    );
+    final pinned = _pinnedHostPublicKey;
+    if (pinned == null ||
+        !NoiseService.hostStaticMatches(
+          pinnedHostPublicKey: pinned,
+          remoteHostStatic: ready.hostStaticPublicKey,
+        )) {
+      _sendSecureError('Host identity mismatch');
+      _abortSecureSession('Host identity mismatch');
+      return;
+    }
+
+    _e2eeSas = ready.sas;
+    _updateDiagnostics(e2eeSas: ready.sas, e2eeState: 'authenticating');
+    _sendSecureFrame(NexusSecureFrameType.handshake, ready.thirdMessage);
+
+    final pairingCode = _pairingCode;
+    if (pairingCode == null || pairingCode.isEmpty) {
+      if (NoiseService.isEnforced) {
+        _abortSecureSession('Pairing code required for E2EE auth');
+      }
+      return;
+    }
+    final authCiphertext = NoiseService.encryptAuth(
+      handle: handle,
+      deviceId: clientId,
+      pairingCode: pairingCode,
+    );
+    _sendSecureFrame(NexusSecureFrameType.auth, authCiphertext);
+  }
+
+  void _handleSecureControlFrame(Uint8List ciphertext) {
+    final handle = _secureHandle;
+    if (handle == null) {
+      throw StateError('secure control before Noise transport');
+    }
+    final plaintext = NoiseService.decrypt(
+      handle: handle,
+      ciphertext: ciphertext,
+    );
+    final decoded = jsonDecode(utf8.decode(plaintext));
+    if (decoded is! Map) return;
+    final map = Map<String, dynamic>.from(decoded);
+    if (map['type'] == 'e2ee_ready') {
+      final hostSas = map['sas'] as String?;
+      if (hostSas != null && _e2eeSas != null && hostSas != _e2eeSas) {
+        _abortSecureSession('E2EE SAS mismatch');
+        return;
+      }
+      _secureActive = true;
+      _updateDiagnostics(
+        e2eeActive: true,
+        e2eeSas: hostSas ?? _e2eeSas ?? '',
+        e2eeState: 'active',
+      );
+      _logDebug('E2EE active sas=${hostSas ?? _e2eeSas ?? ''}');
+      _onInputTransportReady();
+    }
+  }
+
+  void _handleSecureErrorFrame(Uint8List payload) {
+    var reason = 'E2EE error from host';
+    try {
+      final decoded = jsonDecode(utf8.decode(payload));
+      if (decoded is Map && decoded['error'] is String) {
+        reason = decoded['error'] as String;
+      }
+    } catch (_) {}
+    _abortSecureSession(reason);
+  }
+
+  Future<void> _handleEncryptedDataChannelMessage(
+    RTCDataChannelMessage message,
+  ) async {
+    if (!message.isBinary) {
+      _abortSecureSession('Plaintext app-data rejected in E2EE mode');
+      return;
+    }
+    final handle = _secureHandle;
+    if (!_secureActive || handle == null) {
+      _abortSecureSession('Encrypted app-data before E2EE ready');
+      return;
+    }
+
+    try {
+      final frame = NoiseService.decodeAppDataFrame(message.binary);
+      if (frame.kind != NexusAppDataKind.hostEventJson &&
+          frame.kind != NexusAppDataKind.videoFrame) {
+        _logDebug('ignored encrypted app-data kind ${frame.kind.name}');
+        return;
+      }
+      final plaintext = NoiseService.decrypt(
+        handle: handle,
+        ciphertext: frame.ciphertext,
+      );
+      final decoded = jsonDecode(utf8.decode(plaintext));
+      if (decoded is! Map) return;
+      final map = Map<String, dynamic>.from(decoded);
+      _handleEncryptedHostMap(map);
+    } catch (e) {
+      _abortSecureSession('Encrypted app-data rejected: $e');
+    }
+  }
+
+  void _handleEncryptedHostMap(Map<String, dynamic> map) {
+    final type = map['type'] as String?;
+    _updateDiagnostics(
+      dataMessagesReceived: _diagnostics.dataMessagesReceived + 1,
+      lastDataMessageType: type ?? '<missing>',
+    );
+    final hostFrame = HostFrame.tryParse(map);
+    if (hostFrame != null) {
+      _latestHostFrame = hostFrame;
+      _updateDiagnostics(
+        fallbackFrameSequence: hostFrame.sequence,
+        fallbackFrameBytes: hostFrame.bytes.length,
+        fallbackFrameWidth: hostFrame.width,
+        fallbackFrameHeight: hostFrame.height,
+        hostFrameMessagesReceived: _diagnostics.hostFrameMessagesReceived + 1,
+      );
+      _hostFrameController.add(hostFrame);
+      return;
+    }
+    if (type == 'monitors') {
+      final raw = map['monitors'];
+      if (raw is List) {
+        final monitors = raw
+            .whereType<Map>()
+            .map((m) => RemoteMonitor.fromJson(Map<String, dynamic>.from(m)))
+            .toList();
+        _monitorsController.add(monitors);
+        final selected = map['selected'];
+        if (selected is int) _selectedMonitor = selected;
+      }
+    } else if (type == 'host_error') {
+      final message = map['message'] as String?;
+      if (message != null && message.isNotEmpty) {
+        _logDebug('host_error: $message');
+        _updateDiagnostics(hostError: message);
+        _hostErrorController.add(message);
+      }
+    } else if (type == 'host_debug') {
+      final message = map['message'] as String?;
+      if (message != null && message.isNotEmpty) {
+        _updateDiagnostics(
+          hostDebugMessagesReceived: _diagnostics.hostDebugMessagesReceived + 1,
+        );
+        _logDebug('host: $message');
+      }
+    } else if (type == 'host_pipeline_state') {
+      final summary = _hostPipelineSummary(map);
+      _updateDiagnostics(hostPipelineState: summary);
+      _logDebug('host pipeline → $summary');
+    } else if (type == 'host_video_stats') {
+      _handleEncryptedHostVideoStats(map);
+    } else if (type == 'clipboard') {
+      final text = map['text'] as String?;
+      if (text != null) _hostClipboardController.add(text);
+    } else if (type == 'windows') {
+      final raw = map['windows'];
+      if (raw is List) {
+        final windows = raw
+            .whereType<Map>()
+            .map((w) => RemoteWindow.fromJson(Map<String, dynamic>.from(w)))
+            .where((w) => w.hwnd != 0 && w.title.isNotEmpty)
+            .toList();
+        _windowsController.add(windows);
+      }
+    }
+  }
+
+  void _handleEncryptedHostVideoStats(Map<String, dynamic> map) {
+    final samples = _coerceInt(map['samples_sent']);
+    final bytes = _coerceInt(map['bytes_sent']);
+    final lastSample = _coerceInt(map['last_sample_bytes']);
+    final rawSubmitted = _coerceInt(map['raw_frames_submitted']);
+    final rawDropped = _coerceInt(map['raw_frames_dropped']);
+    final repeatedInput = _coerceInt(map['repeated_input_frames']);
+    final hostSampleFps = _coerceInt(map['host_sample_fps']);
+    final hostRawFps = _coerceInt(map['host_raw_fps']);
+    final hostDropFps = _coerceInt(map['host_drop_fps']);
+    final hostRepeatFps = _coerceInt(map['host_repeat_fps']);
+    final hostEncodeBitrate = _coerceInt(map['host_bitrate_kbps']);
+    final rtpPackets = _coerceInt(map['rtp_packets_sent']);
+    final rtpBytes = _coerceInt(map['rtp_bytes_sent']);
+    final icePath = map['ice_path'] as String?;
+    final iceRttMs = _coerceInt(map['ice_rtt_ms']);
+    final localCandidate = map['local_candidate'] as String?;
+    final remoteCandidate = map['remote_candidate'] as String?;
+    _updateDiagnostics(
+      hostSamplesSent: samples,
+      hostBytesSent: bytes,
+      hostLastSampleBytes: lastSample,
+      hostRawFramesSubmitted: rawSubmitted,
+      hostRawFramesDropped: rawDropped,
+      hostRepeatedInputFrames: repeatedInput,
+      hostSampleFps: hostSampleFps,
+      hostRawFps: hostRawFps,
+      hostDropFps: hostDropFps,
+      hostRepeatFps: hostRepeatFps,
+      hostEncodeBitrateKbps: hostEncodeBitrate,
+      hostRtpPacketsSent: rtpPackets,
+      hostRtpBytesSent: rtpBytes,
+      hostIcePath: icePath,
+      hostIceRttMs: iceRttMs,
+      hostLocalCandidate: localCandidate,
+      hostRemoteCandidate: remoteCandidate,
+    );
+  }
+
+  void _sendSecureFrame(NexusSecureFrameType type, List<int> payload) {
+    final channel = _secureChannel;
+    if (channel?.state != RTCDataChannelState.RTCDataChannelOpen) return;
+    unawaited(
+      channel!.send(
+        RTCDataChannelMessage.fromBinary(
+          NoiseService.encodeSecureFrame(type, payload),
+        ),
+      ),
+    );
+  }
+
+  void _sendSecureError(String reason) {
+    final payload = jsonEncode({
+      'version': 1,
+      'type': 'error',
+      'error': reason,
+    });
+    _sendSecureFrame(NexusSecureFrameType.error, utf8.encode(payload));
+  }
+
+  void _abortSecureSession(String reason) {
+    _logDebug(reason);
+    _updateDiagnostics(
+      e2eeActive: false,
+      e2eeState: 'failed',
+      hostError: reason,
+    );
+    if (NoiseService.isEnforced) {
+      _setState(SessionState.failed, reason: reason);
+      unawaited(_tearDownPeer());
+    }
+  }
+
+  void _onInputTransportReady() {
+    if (_dataChannel?.state != RTCDataChannelState.RTCDataChannelOpen) {
+      return;
+    }
+    _flushPendingInputEvents();
+    _pushSessionPreferences();
+    requestMonitors();
+    requestWindows();
+  }
+
   void requestMonitors() {
     _sendInputEvent({'type': 'list_monitors'});
   }
@@ -1022,10 +1431,7 @@ class WebRTCSession {
   }
 
   void clearStreamCrop() {
-    _sendInputEvent({
-      'type': 'session_config',
-      'clear_stream_crop': true,
-    });
+    _sendInputEvent({'type': 'session_config', 'clear_stream_crop': true});
     _pushSessionPreferences();
   }
 
@@ -1158,13 +1564,22 @@ class WebRTCSession {
     await _signalingSub?.cancel();
     _signalingSub = null;
     await _dataChannel?.close();
+    await _secureChannel?.close();
     await _peerConnection?.close();
     try {
       await _signaling?.sink.close();
     } catch (_) {}
     _dataChannel = null;
+    _secureChannel = null;
     _peerConnection = null;
     _signaling = null;
+    if (_secureHandle != null) {
+      NoiseService.free(handle: _secureHandle!);
+    }
+    _secureHandle = null;
+    _secureHandshakeStarted = false;
+    _secureActive = false;
+    _e2eeSas = null;
     if (_remoteRenderer != null) {
       _remoteRenderer!.srcObject = null;
     }
@@ -1209,6 +1624,9 @@ class WebRTCSession {
       lastDataMessageType: '',
       hostPipelineState: '',
       videoRenderMode: 'placeholder',
+      e2eeActive: false,
+      e2eeSas: '',
+      e2eeState: NoiseService.isEnforced ? 'required' : 'demo',
     );
   }
 
@@ -1242,8 +1660,9 @@ class WebRTCSession {
     final rtpBytes = _coerceInt(map['rtp_bytes_sent']) ?? 0;
     final icePath = map['ice_path'] ?? '?';
     final iceRtt = _coerceInt(map['ice_rtt_ms']) ?? 0;
-    final crop =
-        cropWidth > 0 && cropHeight > 0 ? ' crop=${cropWidth}x$cropHeight' : '';
+    final crop = cropWidth > 0 && cropHeight > 0
+        ? ' crop=${cropWidth}x$cropHeight'
+        : '';
     return 'codec=$codec path=$icePath rtt=${iceRtt}ms pc=$pc ice=$ice '
         'src=${sourceWidth}x$sourceHeight ${sourceBytes}B mean=$sourceMean '
         'enc=${encoderWidth}x$encoderHeight ${encoderBytes}B '
@@ -1328,18 +1747,20 @@ class WebRTCSession {
             ? 'low fps'
             : (latency < 50 ? 'excellent' : (latency < 100 ? 'good' : 'poor'));
 
-        _qualityController.add(ConnectionQuality(
-          latencyMs: latency,
-          packetLoss: packetLoss,
-          bitrate: bitrate,
-          decodedFps: decodedFps,
-          resolution:
-              '${_diagnostics.rendererWidth}x${_diagnostics.rendererHeight}',
-          renderMode: _diagnostics.videoRenderMode,
-          adaptiveProfile: _connectOptions.streamResolution,
-          reason: _adaptiveQuality.current.reason,
-          status: status,
-        ));
+        _qualityController.add(
+          ConnectionQuality(
+            latencyMs: latency,
+            packetLoss: packetLoss,
+            bitrate: bitrate,
+            decodedFps: decodedFps,
+            resolution:
+                '${_diagnostics.rendererWidth}x${_diagnostics.rendererHeight}',
+            renderMode: _diagnostics.videoRenderMode,
+            adaptiveProfile: _connectOptions.streamResolution,
+            reason: _adaptiveQuality.current.reason,
+            status: status,
+          ),
+        );
       } catch (_) {}
     });
   }
@@ -1466,12 +1887,7 @@ class WebRTCSession {
     _sendInputEvent({
       'type': down ? 'key_down' : 'key_up',
       'key': key,
-      'modifiers': {
-        'ctrl': ctrl,
-        'alt': alt,
-        'shift': shift,
-        'meta': meta,
-      },
+      'modifiers': {'ctrl': ctrl, 'alt': alt, 'shift': shift, 'meta': meta},
     });
   }
 
@@ -1491,23 +1907,52 @@ class WebRTCSession {
     if (_dataChannel?.state != RTCDataChannelState.RTCDataChannelOpen) {
       return;
     }
+    if (NoiseService.isEnforced && !_secureActive) {
+      return;
+    }
     final pending = List<Map<String, dynamic>>.from(_pendingInputEvents);
     _pendingInputEvents.clear();
     for (final event in pending) {
-      _dataChannel!.send(RTCDataChannelMessage(jsonEncode(event)));
+      _sendInputEventNow(event);
     }
   }
 
   void _sendInputEvent(Map<String, dynamic> event) {
-    if (_dataChannel?.state == RTCDataChannelState.RTCDataChannelOpen) {
-      _dataChannel!.send(RTCDataChannelMessage(jsonEncode(event)));
+    if (_dataChannel?.state == RTCDataChannelState.RTCDataChannelOpen &&
+        (!NoiseService.isEnforced || _secureActive)) {
+      _sendInputEventNow(event);
     } else {
       _pendingInputEvents.add(event);
     }
   }
 
+  void _sendInputEventNow(Map<String, dynamic> event) {
+    final channel = _dataChannel;
+    if (channel?.state != RTCDataChannelState.RTCDataChannelOpen) return;
+    final text = jsonEncode(event);
+    if (!NoiseService.isEnforced) {
+      unawaited(channel!.send(RTCDataChannelMessage(text)));
+      return;
+    }
+    final handle = _secureHandle;
+    if (!_secureActive || handle == null) {
+      _pendingInputEvents.add(event);
+      return;
+    }
+    final ciphertext = NoiseService.encrypt(
+      handle: handle,
+      plaintext: utf8.encode(text),
+    );
+    final frame = NoiseService.encodeAppDataFrame(
+      NexusAppDataKind.inputJson,
+      ciphertext,
+    );
+    unawaited(channel!.send(RTCDataChannelMessage.fromBinary(frame)));
+  }
+
   bool get isInputChannelOpen =>
-      _dataChannel?.state == RTCDataChannelState.RTCDataChannelOpen;
+      _dataChannel?.state == RTCDataChannelState.RTCDataChannelOpen &&
+      (!NoiseService.isEnforced || _secureActive);
 
   Future<void> disconnect() async {
     _manualDisconnect = true;
@@ -1540,8 +1985,10 @@ class WebRTCSession {
   }
 }
 
-final webRTCSessionProvider =
-    Provider.family<WebRTCSession, String>((ref, hostDeviceId) {
+final webRTCSessionProvider = Provider.family<WebRTCSession, String>((
+  ref,
+  hostDeviceId,
+) {
   final deviceService = ref.read(deviceServiceProvider);
   final clientId =
       ref.watch(mobileClientIdProvider).valueOrNull ?? 'mobile-pending';
@@ -1556,26 +2003,32 @@ final webRTCSessionProvider =
   return session;
 });
 
-final sessionStateProvider =
-    StreamProvider.family<SessionState, String>((ref, hostDeviceId) {
+final sessionStateProvider = StreamProvider.family<SessionState, String>((
+  ref,
+  hostDeviceId,
+) {
   final session = ref.watch(webRTCSessionProvider(hostDeviceId));
   return session.stateStream;
 });
 
 final connectionQualityProvider =
     StreamProvider.family<ConnectionQuality, String>((ref, hostDeviceId) {
-  final session = ref.watch(webRTCSessionProvider(hostDeviceId));
-  return session.qualityStream;
-});
+      final session = ref.watch(webRTCSessionProvider(hostDeviceId));
+      return session.qualityStream;
+    });
 
-final sessionFailureProvider =
-    Provider.family<String?, String>((ref, hostDeviceId) {
+final sessionFailureProvider = Provider.family<String?, String>((
+  ref,
+  hostDeviceId,
+) {
   final session = ref.watch(webRTCSessionProvider(hostDeviceId));
   return session.failureReason;
 });
 
-final sessionReconnectAttemptProvider =
-    StreamProvider.family<int, String>((ref, hostDeviceId) {
+final sessionReconnectAttemptProvider = StreamProvider.family<int, String>((
+  ref,
+  hostDeviceId,
+) {
   final session = ref.watch(webRTCSessionProvider(hostDeviceId));
   return session.reconnectAttemptStream;
 });
