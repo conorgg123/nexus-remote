@@ -11,6 +11,7 @@ import 'device_service.dart';
 import 'noise_service.dart';
 import '../models/device.dart';
 import '../models/host_frame.dart';
+import '../providers/recent_devices_provider.dart';
 import '../providers/server_config_provider.dart';
 import '../providers/theme_provider.dart';
 import '../models/monitor.dart';
@@ -109,6 +110,7 @@ class SessionDiagnostics {
   final String e2eeSas;
   final String e2eeState;
   final bool e2eeSasConfirmationRequired;
+  final bool e2eeHostIdentityChanged;
 
   const SessionDiagnostics({
     this.sessionState = SessionState.disconnected,
@@ -162,6 +164,7 @@ class SessionDiagnostics {
     this.e2eeSas = '',
     this.e2eeState = 'demo',
     this.e2eeSasConfirmationRequired = false,
+    this.e2eeHostIdentityChanged = false,
   });
 
   SessionDiagnostics copyWith({
@@ -216,6 +219,7 @@ class SessionDiagnostics {
     String? e2eeSas,
     String? e2eeState,
     bool? e2eeSasConfirmationRequired,
+    bool? e2eeHostIdentityChanged,
   }) {
     return SessionDiagnostics(
       sessionState: sessionState ?? this.sessionState,
@@ -276,6 +280,8 @@ class SessionDiagnostics {
       e2eeState: e2eeState ?? this.e2eeState,
       e2eeSasConfirmationRequired:
           e2eeSasConfirmationRequired ?? this.e2eeSasConfirmationRequired,
+      e2eeHostIdentityChanged:
+          e2eeHostIdentityChanged ?? this.e2eeHostIdentityChanged,
     );
   }
 }
@@ -344,6 +350,7 @@ class WebRTCSession {
   final String clientId;
   final String signalingUrl;
   final DeviceService deviceService;
+  final HostTrustStore trustStore;
   SessionConnectOptions _connectOptions;
 
   RTCPeerConnection? _peerConnection;
@@ -390,7 +397,9 @@ class WebRTCSession {
   bool _sasConfirmationRequired = false;
   String? _e2eeSas;
   String? _pinnedHostPublicKey;
+  String? _trustedHostPublicKey;
   String? _confirmedHostPublicKey;
+  HostTrustDecision _hostTrustDecision = HostTrustDecision.firstUse;
   String? _pairingCode;
   SessionDiagnostics _diagnostics = const SessionDiagnostics();
 
@@ -410,6 +419,7 @@ class WebRTCSession {
     required this.hostDeviceId,
     required this.clientId,
     required this.deviceService,
+    required this.trustStore,
     SessionConnectOptions? connectOptions,
     String? signalingUrl,
   }) : _connectOptions = connectOptions ?? const SessionConnectOptions(),
@@ -507,6 +517,7 @@ class WebRTCSession {
     String? e2eeSas,
     String? e2eeState,
     bool? e2eeSasConfirmationRequired,
+    bool? e2eeHostIdentityChanged,
   }) {
     _diagnostics = _diagnostics.copyWith(
       sessionState: sessionState,
@@ -560,6 +571,7 @@ class WebRTCSession {
       e2eeSas: e2eeSas,
       e2eeState: e2eeState,
       e2eeSasConfirmationRequired: e2eeSasConfirmationRequired,
+      e2eeHostIdentityChanged: e2eeHostIdentityChanged,
     );
     if (!_diagnosticsController.isClosed) {
       _diagnosticsController.add(_diagnostics);
@@ -625,6 +637,7 @@ class WebRTCSession {
       e2eeActive: false,
       e2eeSas: '',
       e2eeSasConfirmationRequired: false,
+      e2eeHostIdentityChanged: false,
     );
 
     if (_connectOptions.preferredTransport == 'relay' &&
@@ -859,9 +872,22 @@ class WebRTCSession {
       }
     } catch (_) {}
 
-    final latest = saved ?? await deviceService.getDevice(hostDeviceId);
-    _pinnedHostPublicKey = latest?.publicKey;
+    Device? refreshed;
+    try {
+      refreshed = await deviceService.getDevice(hostDeviceId);
+    } catch (_) {}
+
+    final refreshedKey = refreshed?.publicKey;
+    final savedKey = saved?.publicKey;
+    _pinnedHostPublicKey = (refreshedKey?.isNotEmpty ?? false)
+        ? refreshedKey
+        : savedKey;
     _pairingCode = saved?.pairingCode;
+    _trustedHostPublicKey = await trustStore.trustedHostStaticKey(hostDeviceId);
+    _hostTrustDecision = decideHostTrust(
+      storedHostStaticPublicKey: _trustedHostPublicKey,
+      currentHostStaticPublicKey: _pinnedHostPublicKey,
+    );
 
     if (!NoiseService.isEnforced) return;
     if (_pinnedHostPublicKey == null || _pinnedHostPublicKey!.isEmpty) {
@@ -1221,15 +1247,18 @@ class WebRTCSession {
       if (_requiresSasConfirmationForCurrentHost()) {
         _secureActive = false;
         _sasConfirmationRequired = true;
+        final identityChanged = _hostTrustDecision == HostTrustDecision.changed;
         _updateDiagnostics(
           e2eeActive: false,
           e2eeSas: sas,
-          e2eeState: 'verify_sas',
+          e2eeState: identityChanged ? 'identity_changed' : 'verify_sas',
           e2eeSasConfirmationRequired: true,
+          e2eeHostIdentityChanged: identityChanged,
         );
-        _logDebug(
-          'E2EE SAS verification required sas=${formatSasForDisplay(sas)}',
-        );
+        final reason = identityChanged
+            ? 'host identity changed'
+            : 'SAS verification required';
+        _logDebug('E2EE $reason sas=${formatSasForDisplay(sas)}');
         return;
       }
       _activateSecureInput(sas);
@@ -1238,6 +1267,7 @@ class WebRTCSession {
 
   bool _requiresSasConfirmationForCurrentHost() {
     if (!NoiseService.isEnforced) return false;
+    if (!_hostTrustDecision.requiresSasConfirmation) return false;
     final pinned = _pinnedHostPublicKey;
     return pinned == null ||
         pinned.isEmpty ||
@@ -1245,10 +1275,20 @@ class WebRTCSession {
         _confirmedHostPublicKey != pinned;
   }
 
-  void confirmSasMatches() {
+  Future<void> confirmSasMatches() async {
     if (!_sasConfirmationRequired) return;
     final sas = _e2eeSas ?? _diagnostics.e2eeSas;
-    _confirmedHostPublicKey = _pinnedHostPublicKey;
+    final pinned = _pinnedHostPublicKey;
+    if (pinned != null && pinned.isNotEmpty) {
+      try {
+        await trustStore.trustHost(hostDeviceId, pinned);
+        _trustedHostPublicKey = pinned;
+        _hostTrustDecision = HostTrustDecision.trusted;
+      } catch (e) {
+        _logDebug('host trust persistence failed: $e');
+      }
+    }
+    _confirmedHostPublicKey = pinned;
     _activateSecureInput(sas);
   }
 
@@ -1260,6 +1300,7 @@ class WebRTCSession {
       e2eeSas: sas,
       e2eeState: 'active',
       e2eeSasConfirmationRequired: false,
+      e2eeHostIdentityChanged: false,
     );
     _logDebug('E2EE active sas=${formatSasForDisplay(sas)}');
     _onInputTransportReady();
@@ -1446,6 +1487,7 @@ class WebRTCSession {
       e2eeState: 'failed',
       hostError: reason,
       e2eeSasConfirmationRequired: false,
+      e2eeHostIdentityChanged: false,
     );
     if (NoiseService.isEnforced) {
       _setState(SessionState.failed, reason: reason);
@@ -1650,6 +1692,8 @@ class WebRTCSession {
     _secureActive = false;
     _sasConfirmationRequired = false;
     _e2eeSas = null;
+    _trustedHostPublicKey = null;
+    _hostTrustDecision = HostTrustDecision.firstUse;
     if (_remoteRenderer != null) {
       _remoteRenderer!.srcObject = null;
     }
@@ -1698,6 +1742,7 @@ class WebRTCSession {
       e2eeSas: '',
       e2eeState: NoiseService.isEnforced ? 'required' : 'demo',
       e2eeSasConfirmationRequired: false,
+      e2eeHostIdentityChanged: false,
     );
   }
 
@@ -2068,6 +2113,7 @@ final webRTCSessionProvider = Provider.family<WebRTCSession, String>((
     hostDeviceId: hostDeviceId,
     clientId: clientId,
     deviceService: deviceService,
+    trustStore: ref.read(hostTrustStoreProvider),
     signalingUrl: ref.read(serverEndpointsProvider).signalingBaseUrl,
   );
   ref.onDispose(() => session.dispose());

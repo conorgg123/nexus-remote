@@ -77,10 +77,12 @@ void main() {
       final diagnostics = const SessionDiagnostics().copyWith(
         e2eeSas: '605254',
         e2eeSasConfirmationRequired: true,
+        e2eeHostIdentityChanged: true,
       );
 
       expect(diagnostics.e2eeSas, '605254');
       expect(diagnostics.e2eeSasConfirmationRequired, isTrue);
+      expect(diagnostics.e2eeHostIdentityChanged, isTrue);
       expect(
         diagnostics.copyWith(e2eeSas: '123456').e2eeSasConfirmationRequired,
         isTrue,
