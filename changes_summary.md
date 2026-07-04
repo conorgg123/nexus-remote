@@ -1,5 +1,17 @@
 # Changes Summary
 
+## 2026-07-03 23:55 CDT - P5.3 Code signing + notarization hooks
+
+- Added `scripts/sign-host.sh` for optional Windows Authenticode signing and macOS Developer ID signing/notarization/stapling.
+- Wired CI to sign the Windows host binary and macOS package artifacts when signing secrets are present.
+- Documented required signing/notarization secret names in `docs/SIGNING-NOTARIZATION.md`.
+
+Verification:
+
+- `bash -n scripts/sign-host.sh` -> passed.
+- `scripts/sign-host.sh macos /tmp/nexus-host-package-test/NexusHost-macOS.pkg` -> passed unsigned skip path.
+- CI YAML parsed successfully.
+
 ## 2026-07-03 23:40 CDT - P5.2 Session policy modes
 
 - Added host policy fields for view-only mode, require-control-confirmation, idle timeout, and absolute session timeout.
