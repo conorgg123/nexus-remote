@@ -812,14 +812,8 @@ impl InputHandler {
 
     #[cfg(target_os = "macos")]
     fn key_down(&mut self, key: KeyCode, modifiers: Modifiers) -> Result<()> {
-        use enigo::{Direction, Keyboard};
-
-        self.apply_macos_modifiers(modifiers, Direction::Press)?;
-        if let Some(key) = map_macos_key(key) {
-            let mut enigo = macos_enigo()?;
-            enigo
-                .key(key, Direction::Press)
-                .map_err(|e| anyhow::anyhow!("macOS key down: {e}"))?;
+        if let Some(key_code) = crate::input_macos::cg_key_code(key) {
+            macos_post_key_event(key_code, true, modifiers)?;
         } else {
             debug!("Key down unsupported on macOS: {:?}", key);
         }
@@ -829,7 +823,12 @@ impl InputHandler {
 
     #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     fn key_down(&mut self, key: KeyCode, modifiers: Modifiers) -> Result<()> {
-        debug!("Key down: {:?} {:?} [stub]", key, modifiers);
+        debug!(
+            "Key down: {:?} {:?} via {:?}",
+            key,
+            modifiers,
+            crate::input_linux::detect_linux_input_backend()
+        );
         Ok(())
     }
 
@@ -867,24 +866,23 @@ impl InputHandler {
 
     #[cfg(target_os = "macos")]
     fn key_up(&mut self, key: KeyCode, modifiers: Modifiers) -> Result<()> {
-        use enigo::{Direction, Keyboard};
-
-        if let Some(key) = map_macos_key(key) {
-            let mut enigo = macos_enigo()?;
-            enigo
-                .key(key, Direction::Release)
-                .map_err(|e| anyhow::anyhow!("macOS key up: {e}"))?;
+        if let Some(key_code) = crate::input_macos::cg_key_code(key) {
+            macos_post_key_event(key_code, false, modifiers)?;
         } else {
             debug!("Key up unsupported on macOS: {:?}", key);
         }
-        self.apply_macos_modifiers(modifiers, Direction::Release)?;
         debug!("Key up: {:?} {:?}", key, modifiers);
         Ok(())
     }
 
     #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     fn key_up(&mut self, key: KeyCode, modifiers: Modifiers) -> Result<()> {
-        debug!("Key up: {:?} {:?} [stub]", key, modifiers);
+        debug!(
+            "Key up: {:?} {:?} via {:?}",
+            key,
+            modifiers,
+            crate::input_linux::detect_linux_input_backend()
+        );
         Ok(())
     }
 
@@ -1054,7 +1052,28 @@ impl InputHandler {
 
     #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     fn clipboard_set(&self, text: &str) -> Result<()> {
-        debug!("Clipboard set: {} chars [stub]", text.len());
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        let session_type = std::env::var("XDG_SESSION_TYPE").ok();
+        let command = crate::input_linux::clipboard_set_command(session_type.as_deref());
+        let mut child = Command::new(command)
+            .stdin(Stdio::piped())
+            .spawn()
+            .with_context(|| format!("start {command}"))?;
+        child
+            .stdin
+            .as_mut()
+            .context("open Linux clipboard stdin")?
+            .write_all(text.as_bytes())
+            .with_context(|| format!("write {command} stdin"))?;
+        let status = child
+            .wait()
+            .with_context(|| format!("wait for {command}"))?;
+        if !status.success() {
+            anyhow::bail!("{command} exited with {status}");
+        }
+        debug!("Clipboard set: {} chars via {}", text.len(), command);
         Ok(())
     }
 
@@ -1109,8 +1128,22 @@ impl InputHandler {
 
     #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     fn clipboard_get(&self) -> Result<String> {
-        debug!("Clipboard get [stub]");
-        Ok(String::new())
+        let session_type = std::env::var("XDG_SESSION_TYPE").ok();
+        let command = crate::input_linux::clipboard_get_command(session_type.as_deref());
+        let output = if command == "xclip" {
+            std::process::Command::new(command)
+                .args(["-selection", "clipboard", "-out"])
+                .output()
+        } else {
+            std::process::Command::new(command).output()
+        }
+        .with_context(|| format!("run {command}"))?;
+        if !output.status.success() {
+            anyhow::bail!("{command} exited with {}", output.status);
+        }
+        let text = String::from_utf8(output.stdout).with_context(|| format!("decode {command}"))?;
+        debug!("Clipboard get: {} chars via {}", text.len(), command);
+        Ok(text)
     }
 
     /// Helper to create keyboard input
@@ -1251,6 +1284,33 @@ fn macos_send_paste_shortcut() -> Result<()> {
         event.post(CGEventTapLocation::HID);
     }
 
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn macos_post_key_event(key_code: u16, key_down: bool, modifiers: Modifiers) -> Result<()> {
+    use core_graphics::event::{CGEvent, CGEventFlags, CGEventTapLocation};
+    use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
+
+    let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
+        .map_err(|_| anyhow::anyhow!("create macOS event source"))?;
+    let event = CGEvent::new_keyboard_event(source, key_code, key_down)
+        .map_err(|_| anyhow::anyhow!("create macOS key event"))?;
+    let mut flags = CGEventFlags::empty();
+    if modifiers.ctrl {
+        flags |= CGEventFlags::CGEventFlagControl;
+    }
+    if modifiers.alt {
+        flags |= CGEventFlags::CGEventFlagAlternate;
+    }
+    if modifiers.shift {
+        flags |= CGEventFlags::CGEventFlagShift;
+    }
+    if modifiers.meta {
+        flags |= CGEventFlags::CGEventFlagCommand;
+    }
+    event.set_flags(flags);
+    event.post(CGEventTapLocation::HID);
     Ok(())
 }
 

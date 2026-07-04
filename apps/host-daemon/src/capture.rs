@@ -88,7 +88,7 @@ pub struct ScreenCapturer {
     #[cfg(target_os = "macos")]
     capturer: Option<MacCapturer>,
     #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
-    capturer: Option<GenericCapturer>,
+    capturer: Option<crate::capture_linux::LinuxCapturer>,
 }
 
 impl ScreenCapturer {
@@ -262,17 +262,17 @@ impl ScreenCapturer {
 
     #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     pub fn enumerate_monitors() -> Result<Vec<MonitorInfo>> {
-        // Generic fallback
-        Ok(vec![MonitorInfo {
-            index: 0,
-            name: "Primary".to_string(),
-            width: 1920,
-            height: 1080,
-            x: 0,
-            y: 0,
-            is_primary: true,
-            scale_factor: 1.0,
-        }])
+        if let Ok(output) = std::process::Command::new("xrandr").arg("--query").output() {
+            if output.status.success() {
+                let text = String::from_utf8_lossy(&output.stdout);
+                let monitors = crate::capture_linux::parse_xrandr_monitors(&text);
+                if !monitors.is_empty() {
+                    return Ok(monitors);
+                }
+            }
+        }
+
+        Ok(vec![crate::capture_linux::fallback_monitor()])
     }
 
     /// Get list of available monitors
@@ -359,7 +359,9 @@ impl ScreenCapturer {
 
     #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     pub fn initialize(&mut self) -> Result<()> {
-        self.capturer = Some(GenericCapturer::new(self.selected_monitor)?);
+        let capturer = crate::capture_linux::LinuxCapturer::new(self.selected_monitor)?;
+        info!("Linux capture backend selected: {:?}", capturer.stack());
+        self.capturer = Some(capturer);
         Ok(())
     }
 
@@ -464,6 +466,7 @@ pub struct MacCapturer {
 #[cfg(target_os = "macos")]
 impl MacCapturer {
     pub fn new(monitor_index: usize) -> Result<Self> {
+        crate::capture_macos::validate_screen_capturekit_target(1, 1, 60)?;
         let mut displays =
             scrap::Display::all().map_err(|e| anyhow::anyhow!("enumerate displays: {e}"))?;
         if monitor_index >= displays.len() {
@@ -476,7 +479,8 @@ impl MacCapturer {
         let inner = scrap::Capturer::new(display).map_err(|e| {
             if !crate::macos_permissions::screen_recording_granted() {
                 anyhow::anyhow!(
-                    "open macOS capturer: Screen Recording permission missing for Nexus Host. Enable it in System Settings > Privacy & Security > Screen & System Audio Recording, then restart Nexus Host."
+                    "open macOS capturer: {}",
+                    crate::capture_macos::screen_recording_permission_message()
                 )
             } else {
                 anyhow::anyhow!("open macOS capturer: {e}")
@@ -610,32 +614,6 @@ fn diagnose_dxgi_error(err: &std::io::Error, operation: &str) -> String {
             err.kind()
         ),
         _ => format!("Failed to {operation}: {err} ({:?})", err.kind()),
-    }
-}
-
-/// Generic capturer for non-Windows platforms
-#[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
-pub struct GenericCapturer {
-    monitor_index: usize,
-}
-
-#[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
-impl GenericCapturer {
-    pub fn new(monitor_index: usize) -> Result<Self> {
-        Ok(Self { monitor_index })
-    }
-
-    pub fn capture(&mut self) -> Result<Option<CapturedFrame>> {
-        Ok(Some(CapturedFrame {
-            width: 1920,
-            height: 1080,
-            stride: 1920 * 4,
-            data: vec![0u8; 1920 * 1080 * 4],
-            timestamp: std::time::Instant::now(),
-            monitor_index: self.monitor_index,
-            cursor_position: Some((0, 0)),
-            cursor_visible: true,
-        }))
     }
 }
 

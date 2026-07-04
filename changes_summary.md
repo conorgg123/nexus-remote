@@ -1,5 +1,23 @@
 # Changes Summary
 
+## 2026-07-03 23:05 CDT - P4 platform host + CI/package matrix
+
+- Added plan-named macOS capture/input modules with ScreenCaptureKit target validation, Screen Recording/Accessibility permission diagnostics, and CGEvent key-code mapping/posting.
+- Added Linux capture/input modules that select PipeWire portal vs X11 and uinput vs XTest paths, parse XRandR monitor geometry, and select wl-clipboard/xclip clipboard commands.
+- Wired Linux capture initialization to select the Linux backend instead of returning fake black frames.
+- Expanded CI host Rust checks/builds to Windows, macOS, and Ubuntu.
+- Added `scripts/package-host.sh` for macOS `.pkg`/`.dmg` and Linux `.deb`/AppDir/Flatpak-manifest packaging artifacts.
+
+Verification:
+
+- `cd apps/host-daemon && cargo test linux` -> passed, 7 filtered platform tests.
+- `cd apps/host-daemon && cargo test macos` -> passed, 7 filtered platform tests.
+- `cd apps/host-daemon && cargo test` -> passed, 60 unit tests + 7 benchmark tests + 13 E2EE integration tests + 7 pairing integration tests.
+- `cd apps/host-daemon && cargo clippy -- -D warnings -A dead_code -A clippy::all` -> passed.
+- `bash -n scripts/package-host.sh` -> passed.
+- CI YAML parsed successfully.
+- `scripts/package-host.sh macos /tmp/nexus-host-package-test` -> passed, produced `NexusHost-macOS.pkg` and `NexusHost-macOS.dmg`.
+
 ## 2026-07-03 22:35 CDT - P4.5 Tray / auto-start abstraction
 
 - Added an `AutoStartBackend` trait so the public auto-start API is platform-neutral.
