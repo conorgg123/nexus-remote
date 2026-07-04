@@ -17,6 +17,15 @@ import '../models/monitor.dart';
 import '../models/remote_window.dart';
 import '../utils/adaptive_quality.dart';
 
+String formatSasForDisplay(String sas) {
+  if (sas.isEmpty) return '--';
+  final sixDigits = RegExp(r'^\d{6}$');
+  if (sixDigits.hasMatch(sas)) {
+    return '${sas.substring(0, 3)} ${sas.substring(3)}';
+  }
+  return sas;
+}
+
 class ConnectionQuality {
   final int latencyMs;
   final int packetLoss;
@@ -99,6 +108,7 @@ class SessionDiagnostics {
   final bool e2eeActive;
   final String e2eeSas;
   final String e2eeState;
+  final bool e2eeSasConfirmationRequired;
 
   const SessionDiagnostics({
     this.sessionState = SessionState.disconnected,
@@ -151,6 +161,7 @@ class SessionDiagnostics {
     this.e2eeActive = false,
     this.e2eeSas = '',
     this.e2eeState = 'demo',
+    this.e2eeSasConfirmationRequired = false,
   });
 
   SessionDiagnostics copyWith({
@@ -204,6 +215,7 @@ class SessionDiagnostics {
     bool? e2eeActive,
     String? e2eeSas,
     String? e2eeState,
+    bool? e2eeSasConfirmationRequired,
   }) {
     return SessionDiagnostics(
       sessionState: sessionState ?? this.sessionState,
@@ -262,6 +274,8 @@ class SessionDiagnostics {
       e2eeActive: e2eeActive ?? this.e2eeActive,
       e2eeSas: e2eeSas ?? this.e2eeSas,
       e2eeState: e2eeState ?? this.e2eeState,
+      e2eeSasConfirmationRequired:
+          e2eeSasConfirmationRequired ?? this.e2eeSasConfirmationRequired,
     );
   }
 }
@@ -371,9 +385,12 @@ class WebRTCSession {
   bool _remoteDescriptionSet = false;
   int? _secureHandle;
   bool _secureHandshakeStarted = false;
+  bool _secureTransportReady = false;
   bool _secureActive = false;
+  bool _sasConfirmationRequired = false;
   String? _e2eeSas;
   String? _pinnedHostPublicKey;
+  String? _confirmedHostPublicKey;
   String? _pairingCode;
   SessionDiagnostics _diagnostics = const SessionDiagnostics();
 
@@ -489,6 +506,7 @@ class WebRTCSession {
     bool? e2eeActive,
     String? e2eeSas,
     String? e2eeState,
+    bool? e2eeSasConfirmationRequired,
   }) {
     _diagnostics = _diagnostics.copyWith(
       sessionState: sessionState,
@@ -541,6 +559,7 @@ class WebRTCSession {
       e2eeActive: e2eeActive,
       e2eeSas: e2eeSas,
       e2eeState: e2eeState,
+      e2eeSasConfirmationRequired: e2eeSasConfirmationRequired,
     );
     if (!_diagnosticsController.isClosed) {
       _diagnosticsController.add(_diagnostics);
@@ -605,6 +624,7 @@ class WebRTCSession {
       e2eeState: NoiseService.isEnforced ? 'required' : 'demo',
       e2eeActive: false,
       e2eeSas: '',
+      e2eeSasConfirmationRequired: false,
     );
 
     if (_connectOptions.preferredTransport == 'relay' &&
@@ -1196,15 +1216,53 @@ class WebRTCSession {
         _abortSecureSession('E2EE SAS mismatch');
         return;
       }
-      _secureActive = true;
-      _updateDiagnostics(
-        e2eeActive: true,
-        e2eeSas: hostSas ?? _e2eeSas ?? '',
-        e2eeState: 'active',
-      );
-      _logDebug('E2EE active sas=${hostSas ?? _e2eeSas ?? ''}');
-      _onInputTransportReady();
+      final sas = hostSas ?? _e2eeSas ?? '';
+      _secureTransportReady = true;
+      if (_requiresSasConfirmationForCurrentHost()) {
+        _secureActive = false;
+        _sasConfirmationRequired = true;
+        _updateDiagnostics(
+          e2eeActive: false,
+          e2eeSas: sas,
+          e2eeState: 'verify_sas',
+          e2eeSasConfirmationRequired: true,
+        );
+        _logDebug(
+          'E2EE SAS verification required sas=${formatSasForDisplay(sas)}',
+        );
+        return;
+      }
+      _activateSecureInput(sas);
     }
+  }
+
+  bool _requiresSasConfirmationForCurrentHost() {
+    if (!NoiseService.isEnforced) return false;
+    final pinned = _pinnedHostPublicKey;
+    return pinned == null ||
+        pinned.isEmpty ||
+        _confirmedHostPublicKey == null ||
+        _confirmedHostPublicKey != pinned;
+  }
+
+  void confirmSasMatches() {
+    if (!_sasConfirmationRequired) return;
+    final sas = _e2eeSas ?? _diagnostics.e2eeSas;
+    _confirmedHostPublicKey = _pinnedHostPublicKey;
+    _activateSecureInput(sas);
+  }
+
+  void _activateSecureInput(String sas) {
+    _sasConfirmationRequired = false;
+    _secureActive = true;
+    _updateDiagnostics(
+      e2eeActive: true,
+      e2eeSas: sas,
+      e2eeState: 'active',
+      e2eeSasConfirmationRequired: false,
+    );
+    _logDebug('E2EE active sas=${formatSasForDisplay(sas)}');
+    _onInputTransportReady();
   }
 
   void _handleSecureErrorFrame(Uint8List payload) {
@@ -1226,7 +1284,7 @@ class WebRTCSession {
       return;
     }
     final handle = _secureHandle;
-    if (!_secureActive || handle == null) {
+    if (!_secureTransportReady || handle == null) {
       _abortSecureSession('Encrypted app-data before E2EE ready');
       return;
     }
@@ -1380,10 +1438,14 @@ class WebRTCSession {
 
   void _abortSecureSession(String reason) {
     _logDebug(reason);
+    _secureTransportReady = false;
+    _secureActive = false;
+    _sasConfirmationRequired = false;
     _updateDiagnostics(
       e2eeActive: false,
       e2eeState: 'failed',
       hostError: reason,
+      e2eeSasConfirmationRequired: false,
     );
     if (NoiseService.isEnforced) {
       _setState(SessionState.failed, reason: reason);
@@ -1584,7 +1646,9 @@ class WebRTCSession {
     }
     _secureHandle = null;
     _secureHandshakeStarted = false;
+    _secureTransportReady = false;
     _secureActive = false;
+    _sasConfirmationRequired = false;
     _e2eeSas = null;
     if (_remoteRenderer != null) {
       _remoteRenderer!.srcObject = null;
@@ -1633,6 +1697,7 @@ class WebRTCSession {
       e2eeActive: false,
       e2eeSas: '',
       e2eeState: NoiseService.isEnforced ? 'required' : 'demo',
+      e2eeSasConfirmationRequired: false,
     );
   }
 

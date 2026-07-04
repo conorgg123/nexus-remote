@@ -6,6 +6,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
     show ExternalLibrary;
 import 'package:nexus_mobile/services/noise_service.dart';
+import 'package:nexus_mobile/services/webrtc_service.dart'
+    show SessionDiagnostics, formatSasForDisplay;
 
 void main() {
   group('Nexus secure frame contract', () {
@@ -60,6 +62,28 @@ void main() {
             'Host identity mismatch',
           ),
         ),
+      );
+    });
+  });
+
+  group('SAS UX', () {
+    test('renders six-digit SAS in host-matching groups', () {
+      expect(formatSasForDisplay('605254'), '605 254');
+      expect(formatSasForDisplay('123456'), '123 456');
+      expect(formatSasForDisplay(''), '--');
+    });
+
+    test('diagnostics carries SAS confirmation gate', () {
+      final diagnostics = const SessionDiagnostics().copyWith(
+        e2eeSas: '605254',
+        e2eeSasConfirmationRequired: true,
+      );
+
+      expect(diagnostics.e2eeSas, '605254');
+      expect(diagnostics.e2eeSasConfirmationRequired, isTrue);
+      expect(
+        diagnostics.copyWith(e2eeSas: '123456').e2eeSasConfirmationRequired,
+        isTrue,
       );
     });
   });

@@ -644,6 +644,18 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
             ),
           ),
         ],
+        if (session != null && _diagnostics.e2eeSas.isNotEmpty)
+          Positioned(
+            top:
+                MediaQuery.paddingOf(context).top +
+                (_showToolbar
+                    ? (_focusedWindowTitle == null ? 92 : 140)
+                    : (_focusedWindowTitle == null ? 56 : 104)),
+            left: 12,
+            child: _buildSasChip(),
+          ),
+        if (session != null && _diagnostics.e2eeSasConfirmationRequired)
+          _buildSasVerificationOverlay(session),
       ],
     );
   }
@@ -687,7 +699,143 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
             right: 10,
             child: _buildWindowFocusChip(),
           ),
+        if (_diagnostics.e2eeSas.isNotEmpty)
+          Positioned(
+            top: _focusedWindowTitle == null ? 52 : 100,
+            left: 10,
+            child: _buildSasChip(),
+          ),
+        if (_diagnostics.e2eeSasConfirmationRequired)
+          _buildSasVerificationOverlay(session),
       ],
+    );
+  }
+
+  Widget _buildSasChip() {
+    final awaiting = _diagnostics.e2eeSasConfirmationRequired;
+    final color = awaiting ? NexusTheme.warning : NexusTheme.success;
+    return Material(
+      color: Colors.transparent,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: Colors.black.withValues(alpha: 0.68),
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(color: color.withValues(alpha: 0.7)),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                awaiting ? Icons.verified_user_outlined : Icons.lock_outline,
+                size: 14,
+                color: color,
+              ),
+              const SizedBox(width: 6),
+              Text(
+                'SAS ${formatSasForDisplay(_diagnostics.e2eeSas)}',
+                style: const TextStyle(
+                  color: NexusTheme.textPrimary,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w800,
+                  fontFamily: 'Menlo',
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSasVerificationOverlay(WebRTCSession session) {
+    return Positioned.fill(
+      child: Material(
+        color: Colors.black.withValues(alpha: 0.72),
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 360),
+            child: Container(
+              margin: const EdgeInsets.all(20),
+              padding: const EdgeInsets.all(18),
+              decoration: BoxDecoration(
+                color: NexusTheme.surface.withValues(alpha: 0.96),
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(
+                  color: NexusTheme.warning.withValues(alpha: 0.42),
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.4),
+                    blurRadius: 24,
+                    offset: const Offset(0, 10),
+                  ),
+                ],
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Icon(
+                    Icons.verified_user_outlined,
+                    color: NexusTheme.warning,
+                    size: 30,
+                  ),
+                  const SizedBox(height: 12),
+                  const Text(
+                    'Verify SAS',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: NexusTheme.textPrimary,
+                      fontSize: 18,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  SelectableText(
+                    formatSasForDisplay(_diagnostics.e2eeSas),
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      color: NexusTheme.warning,
+                      fontSize: 34,
+                      fontWeight: FontWeight.w900,
+                      fontFamily: 'Menlo',
+                      letterSpacing: 0,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  const Text(
+                    'Match this code with the host dashboard before input unlocks.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: NexusTheme.textSecondary,
+                      fontSize: 13,
+                      height: 1.35,
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  FilledButton.icon(
+                    onPressed: session.confirmSasMatches,
+                    icon: const Icon(Icons.check_circle_outline),
+                    label: const Text('These match'),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: NexusTheme.primary,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 13),
+                    ),
+                  ),
+                  TextButton.icon(
+                    onPressed: _handleDisconnect,
+                    icon: const Icon(Icons.close),
+                    label: const Text('Disconnect'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 
@@ -862,7 +1010,7 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
   Widget _buildDiagnosticsSummary() {
     final d = _diagnostics;
     final rows = [
-      'e2ee=${d.e2eeActive ? 'active' : d.e2eeState} sas=${d.e2eeSas.isEmpty ? '--' : d.e2eeSas}',
+      'e2ee=${d.e2eeActive ? 'active' : d.e2eeState} sas=${formatSasForDisplay(d.e2eeSas)}',
       'view=${d.videoRenderMode} last_msg=${d.lastDataMessageType} dc_rx=${d.dataMessagesReceived} frame_rx=${d.hostFrameMessagesReceived} dbg_rx=${d.hostDebugMessagesReceived}',
       'pc=${d.peerConnectionState} ice=${d.iceConnectionState} dc=${d.dataChannelState}',
       'track=${d.remoteTrackAttached ? 'yes' : 'no'} render=${d.renderVideo ? 'yes' : 'no'} renderer=${d.rendererWidth}x${d.rendererHeight}',

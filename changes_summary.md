@@ -1,5 +1,24 @@
 # Changes Summary
 
+## 2026-07-03 20:12 CDT - P1.6 SAS UX on host dashboard + mobile session
+
+- Added host dashboard session SAS state, API snapshot field, security-page/dashboard rendering, and deduped activity-log entry `E2EE SAS ### ###`.
+- Logged the same formatted SAS from the host daemon after E2EE auth succeeds.
+- Added mobile SAS formatting, diagnostics flag for required user confirmation, and an in-session trust gate that keeps input disabled until `These match` is tapped on first connection to the pinned host key.
+- Allowed encrypted host app-data to decrypt while SAS confirmation is pending, while outbound input stays queued until confirmation.
+- Added visible mobile SAS chip and confirmation overlay on the session screen.
+- Added host/mobile tests for six-digit SAS rendering and dashboard/session diagnostics behavior.
+
+Verification:
+
+- `cd apps/host-daemon && cargo test dashboard::tests` -> passed, 2 tests.
+- `cd apps/mobile && flutter test test/noise_service_test.dart --plain-name "SAS UX"` -> passed, 2 tests.
+- `cd apps/host-daemon && cargo build` -> passed.
+- `cd apps/host-daemon && cargo test` -> passed, 41 unit tests + 7 benchmark tests + 7 pairing integration tests.
+- `cd apps/mobile && flutter analyze` -> passed, no issues.
+- `cd apps/mobile && flutter test` -> passed, 47 tests.
+- Live phone/dashboard SAS visual match was not run locally because no live paired device session is attached; user explicitly said to disregard the human check for now.
+
 ## 2026-07-03 20:04 CDT - P1.5 Pairing proof data-path gate
 
 - Added Enforced-mode `nexus-secure` auth timeout: sessions that do not present a valid proof before `SECURE_AUTH_TIMEOUT` receive an error frame and the peer connection closes before capture/input readiness.
