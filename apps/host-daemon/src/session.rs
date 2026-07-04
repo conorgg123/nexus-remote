@@ -54,6 +54,7 @@ const SIGNALING_PATH: &str = "/api/v1/signaling";
 const FALLBACK_FRAME_DEFAULT_FPS: u32 = 0;
 const FALLBACK_FRAME_DEFAULT_MAX_WIDTH: u32 = 640;
 const FALLBACK_FRAME_DEFAULT_QUALITY: u8 = 60;
+const SECURE_AUTH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 #[derive(Debug, Deserialize)]
 struct SignalingMessage {
@@ -315,6 +316,8 @@ async fn start_session(
         secure_state.clone(),
         secure_ready_tx,
         dashboard.clone(),
+        pc.clone(),
+        security_mode,
     );
 
     let dashboard_for_state = dashboard.clone();
@@ -615,18 +618,50 @@ fn wire_nexus_secure_channel(
     secure_state: Arc<Mutex<HostSecureState>>,
     secure_ready_tx: tokio::sync::watch::Sender<bool>,
     dashboard: Option<Arc<RwLock<DashboardState>>>,
+    pc: Arc<RTCPeerConnection>,
+    security_mode: SecurityMode,
 ) {
     let dc_for_open = dc.clone();
     let dashboard_for_open = dashboard.clone();
+    let secure_state_for_open = secure_state.clone();
+    let pc_for_open = pc.clone();
     dc.on_open(Box::new(move || {
         let label = dc_for_open.label().to_string();
         let dashboard = dashboard_for_open.clone();
+        let dc = dc_for_open.clone();
+        let secure_state = secure_state_for_open.clone();
+        let pc = pc_for_open.clone();
         Box::pin(async move {
             info!("{label} data channel open");
             if let Some(dash) = dashboard {
                 dash.write()
                     .await
                     .push_log("info", "nexus-secure channel open");
+            }
+            if security_mode == SecurityMode::Enforced {
+                tokio::spawn(async move {
+                    tokio::time::sleep(SECURE_AUTH_TIMEOUT).await;
+                    let should_drop = {
+                        let state = secure_state.lock().await;
+                        missing_secure_proof_should_drop(security_mode, &state)
+                    };
+                    if should_drop {
+                        warn!("nexus-secure auth timeout");
+                        let payload = serde_json::json!({
+                            "version": 1,
+                            "type": "host_error",
+                            "error": "E2EE auth timeout",
+                        })
+                        .to_string();
+                        let _ = dc
+                            .send(&Bytes::from(encode_secure_frame(
+                                SecureFrameType::Error,
+                                payload.as_bytes(),
+                            )))
+                            .await;
+                        let _ = pc.close().await;
+                    }
+                });
             }
         })
     }));
@@ -638,6 +673,7 @@ fn wire_nexus_secure_channel(
         let secure_state = secure_state.clone();
         let secure_ready_tx = secure_ready_tx.clone();
         let dashboard = dashboard.clone();
+        let pc = pc.clone();
         Box::pin(async move {
             match handle_secure_channel_message(&security, &secure_state, msg.data.as_ref()).await {
                 Ok(Some((frame_type, payload))) => {
@@ -651,7 +687,7 @@ fn wire_nexus_secure_channel(
                     warn!("nexus-secure message rejected: {e:#}");
                     let payload = serde_json::json!({
                         "version": 1,
-                        "type": "error",
+                        "type": "host_error",
                         "error": e.to_string(),
                     })
                     .to_string();
@@ -661,6 +697,9 @@ fn wire_nexus_secure_channel(
                             payload.as_bytes(),
                         )))
                         .await;
+                    if security_mode == SecurityMode::Enforced {
+                        let _ = pc.close().await;
+                    }
                 }
             }
 
@@ -675,6 +714,10 @@ fn wire_nexus_secure_channel(
             }
         })
     }));
+}
+
+fn missing_secure_proof_should_drop(security_mode: SecurityMode, state: &HostSecureState) -> bool {
+    security_mode == SecurityMode::Enforced && !state.is_ready()
 }
 
 async fn handle_secure_channel_message(
@@ -2702,5 +2745,115 @@ mod tests {
             .to_string()
             .contains("mobile static key does not match Noise remote static"));
         assert!(!secure_state.lock().await.is_ready());
+    }
+
+    #[tokio::test]
+    async fn valid_pairing_proof_marks_secure_state_ready() {
+        let (host, secure_state, initiator, pairing_code) = complete_test_noise_handshake().await;
+        let handshake_hash = initiator.handshake_hash();
+        let proof = pairing_proof(pairing_code.as_bytes(), &handshake_hash);
+        let mut initiator_transport = initiator.into_transport().unwrap();
+        let auth = serde_json::json!({
+            "version": 1,
+            "device_id": "mobile-device",
+            "pairing_proof": BASE64.encode(proof),
+            "mobile_static_public_key": BASE64.encode(
+                secure_state.lock().await.peer_static_key.clone().unwrap(),
+            ),
+        });
+        let auth_ciphertext = initiator_transport
+            .encrypt(auth.to_string().as_bytes())
+            .unwrap();
+
+        let response = handle_secure_channel_message(
+            &host,
+            &secure_state,
+            &encode_secure_frame(SecureFrameType::Auth, &auth_ciphertext),
+        )
+        .await
+        .unwrap();
+
+        assert!(matches!(response, Some((SecureFrameType::Control, _))));
+        assert!(secure_state.lock().await.is_ready());
+    }
+
+    #[tokio::test]
+    async fn wrong_pairing_proof_keeps_secure_state_unauthenticated() {
+        let (host, secure_state, initiator, _pairing_code) = complete_test_noise_handshake().await;
+        let proof = pairing_proof(b"WRONG0", &initiator.handshake_hash());
+        let mut initiator_transport = initiator.into_transport().unwrap();
+        let auth = serde_json::json!({
+            "version": 1,
+            "device_id": "mobile-device",
+            "pairing_proof": BASE64.encode(proof),
+            "mobile_static_public_key": BASE64.encode(
+                secure_state.lock().await.peer_static_key.clone().unwrap(),
+            ),
+        });
+        let auth_ciphertext = initiator_transport
+            .encrypt(auth.to_string().as_bytes())
+            .unwrap();
+
+        let err = handle_secure_channel_message(
+            &host,
+            &secure_state,
+            &encode_secure_frame(SecureFrameType::Auth, &auth_ciphertext),
+        )
+        .await
+        .unwrap_err();
+
+        assert!(err.to_string().contains("pairing proof invalid"));
+        assert!(!secure_state.lock().await.is_ready());
+    }
+
+    #[test]
+    fn missing_pairing_proof_timeout_drops_enforced_session_only() {
+        let host = SecurityContext::new_for_test("host-device");
+        let state = HostSecureState::new(host.create_responder_handshake().unwrap());
+
+        assert!(missing_secure_proof_should_drop(
+            SecurityMode::Enforced,
+            &state
+        ));
+        assert!(!missing_secure_proof_should_drop(
+            SecurityMode::Demo,
+            &state
+        ));
+    }
+
+    async fn complete_test_noise_handshake() -> (
+        SecurityContext,
+        Arc<Mutex<HostSecureState>>,
+        NoiseHandshake,
+        String,
+    ) {
+        let mut host = SecurityContext::new_for_test("host-device");
+        let mobile = SecurityContext::new_for_test("mobile-device");
+        let pairing_code = host.generate_pairing_code().code.clone();
+        let secure_state = Arc::new(Mutex::new(HostSecureState::new(
+            host.create_responder_handshake().unwrap(),
+        )));
+        let mut initiator = mobile.create_initiator_handshake().unwrap();
+
+        let msg1 = initiator.start_handshake().unwrap();
+        let (_, msg2) = handle_secure_channel_message(
+            &host,
+            &secure_state,
+            &encode_secure_frame(SecureFrameType::Handshake, &msg1),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let msg3 = initiator.process_message(&msg2).unwrap().unwrap();
+        assert!(handle_secure_channel_message(
+            &host,
+            &secure_state,
+            &encode_secure_frame(SecureFrameType::Handshake, &msg3),
+        )
+        .await
+        .unwrap()
+        .is_none());
+
+        (host, secure_state, initiator, pairing_code)
     }
 }

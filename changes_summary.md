@@ -1,5 +1,16 @@
 # Changes Summary
 
+## 2026-07-03 20:04 CDT - P1.5 Pairing proof data-path gate
+
+- Added Enforced-mode `nexus-secure` auth timeout: sessions that do not present a valid proof before `SECURE_AUTH_TIMEOUT` receive an error frame and the peer connection closes before capture/input readiness.
+- Changed secure-channel auth errors to close the peer in Enforced mode after sending a structured error frame, preventing capture/input from starting on invalid proof.
+- Added tests for valid proof readiness, wrong proof rejection, expired pairing-code proof rejection, and missing-proof timeout gating.
+- Cleaned existing pairing integration warnings so `cargo clippy -- -D warnings` passes.
+
+Verification:
+
+- `cd apps/host-daemon && cargo build && cargo test && cargo clippy -- -D warnings` -> passed. Host tests: 39 unit, 7 benchmark, 7 pairing integration.
+
 ## 2026-07-03 20:00 CDT - P1.4 Static key binding / anti-MITM
 
 - Added rendezvous regression coverage proving pairing-code lookup returns the host `public_key` and does not leak `pairing_code`.
