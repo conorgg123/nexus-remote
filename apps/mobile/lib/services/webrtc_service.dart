@@ -359,6 +359,29 @@ Map<String, dynamic> peerConnectionConfigForTest({
   forceRelayOnly: forceRelayOnly,
 );
 
+@visibleForTesting
+Uri buildSignalingUriForTest({
+  required String signalingBaseUrl,
+  required String clientId,
+  required String? signalingToken,
+}) => _buildSignalingUri(
+  signalingBaseUrl: signalingBaseUrl,
+  clientId: clientId,
+  signalingToken: signalingToken,
+);
+
+Uri _buildSignalingUri({
+  required String signalingBaseUrl,
+  required String clientId,
+  required String? signalingToken,
+}) {
+  final uri = Uri.parse('$signalingBaseUrl/$clientId');
+  if (signalingToken == null || signalingToken.isEmpty) return uri;
+  return uri.replace(
+    queryParameters: {...uri.queryParameters, 'token': signalingToken},
+  );
+}
+
 Map<String, dynamic> _peerConnectionConfig({
   required List<Map<String, dynamic>> iceServers,
   required bool forceRelayOnly,
@@ -492,6 +515,7 @@ class WebRTCSession {
   String? _confirmedHostPublicKey;
   HostTrustDecision _hostTrustDecision = HostTrustDecision.firstUse;
   String? _pairingCode;
+  String? _signalingToken;
   SessionDiagnostics _diagnostics = const SessionDiagnostics();
 
   final _reconnectController = StreamController<int>.broadcast();
@@ -749,7 +773,11 @@ class WebRTCSession {
       _iceServers = await _iceServersWithTurn();
 
       _signaling = WebSocketChannel.connect(
-        Uri.parse('$signalingUrl/$clientId'),
+        _buildSignalingUri(
+          signalingBaseUrl: signalingUrl,
+          clientId: clientId,
+          signalingToken: _signalingToken,
+        ),
       );
 
       _setState(SessionState.signaling);
@@ -976,6 +1004,7 @@ class WebRTCSession {
         ? refreshedKey
         : savedKey;
     _pairingCode = saved?.pairingCode;
+    _signalingToken = saved?.signalingToken;
     _trustedHostPublicKey = await trustStore.trustedHostStaticKey(hostDeviceId);
     _hostTrustDecision = decideHostTrust(
       storedHostStaticPublicKey: _trustedHostPublicKey,

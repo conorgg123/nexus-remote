@@ -202,6 +202,7 @@ async fn main() -> Result<()> {
             network::RegistrationInfo {
                 pairing_code: "------".to_string(),
                 expires_in: 0,
+                signaling_token: String::new(),
             }
         }
     };
@@ -241,6 +242,7 @@ async fn main() -> Result<()> {
                 capture_for_session.clone(),
                 input_for_session.clone(),
                 Some(dash_for_session.clone()),
+                registration.signaling_token.clone(),
             )
             .await
             {
