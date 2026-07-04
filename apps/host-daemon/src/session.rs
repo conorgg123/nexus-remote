@@ -20,7 +20,9 @@ use webrtc::api::interceptor_registry::register_default_interceptors;
 use webrtc::api::media_engine::{MediaEngine, MIME_TYPE_H264, MIME_TYPE_VP8};
 use webrtc::api::setting_engine::SettingEngine;
 use webrtc::api::APIBuilder;
+use webrtc::data_channel::data_channel_init::RTCDataChannelInit;
 use webrtc::data_channel::data_channel_message::DataChannelMessage;
+use webrtc::data_channel::RTCDataChannel;
 use webrtc::ice_transport::ice_candidate::{RTCIceCandidate, RTCIceCandidateInit};
 use webrtc::ice_transport::ice_connection_state::RTCIceConnectionState;
 use webrtc::ice_transport::ice_credential_type::RTCIceCredentialType;
@@ -37,11 +39,15 @@ use webrtc::track::track_local::track_local_static_sample::TrackLocalStaticSampl
 use webrtc::track::track_local::TrackLocal;
 
 use crate::capture::{CaptureConfig, ScreenCapturer};
-use crate::config::Config;
+use crate::config::{Config, SecurityMode};
 use crate::dashboard::DashboardState;
 use crate::encoder::{VideoCodec, VideoEncoder};
 use crate::input::InputHandler;
-use crate::security::SecurityContext;
+use crate::security::{
+    decode_app_data_frame, decode_secure_frame, derive_sas, encode_app_data_frame,
+    encode_secure_frame, AppDataKind, NoiseHandshake, SecureFrameType, SecureTransport,
+    SecurityContext,
+};
 use crate::session_control::{SessionControl, StreamRegion};
 
 const SIGNALING_PATH: &str = "/api/v1/signaling";
@@ -73,22 +79,57 @@ struct RelayTokenResponse {
     credential: String,
 }
 
+#[derive(Debug, Deserialize)]
+struct SecureAuthMessage {
+    version: u8,
+    device_id: String,
+    pairing_proof: String,
+    mobile_static_public_key: String,
+}
+
 struct ActiveSession {
     peer_id: String,
     pc: Arc<RTCPeerConnection>,
+    secure_state: Arc<Mutex<HostSecureState>>,
     /// Set when this session is superseded or torn down so the video thread
     /// releases its DXGI handle before the next session tries to capture.
     video_cancel: Arc<AtomicBool>,
 }
 
+struct HostSecureState {
+    handshake: Option<NoiseHandshake>,
+    transport: Option<SecureTransport>,
+    handshake_hash: Option<Vec<u8>>,
+    peer_static_key: Option<Vec<u8>>,
+    sas: Option<String>,
+    pairing_verified: bool,
+}
+
+impl HostSecureState {
+    fn new(handshake: NoiseHandshake) -> Self {
+        Self {
+            handshake: Some(handshake),
+            transport: None,
+            handshake_hash: None,
+            peer_static_key: None,
+            sas: None,
+            pairing_verified: false,
+        }
+    }
+
+    fn is_ready(&self) -> bool {
+        self.pairing_verified && self.transport.is_some()
+    }
+}
+
 pub async fn run_session_loop(
     config: Config,
-    _security: Arc<SecurityContext>,
+    security: Arc<SecurityContext>,
     capture_config: CaptureConfig,
     input: Arc<Mutex<InputHandler>>,
     dashboard: Option<Arc<RwLock<DashboardState>>>,
 ) -> Result<()> {
-    let device_id = _security.device_id().to_string();
+    let device_id = security.device_id().to_string();
     let base = config.rendezvous_server.trim_end_matches('/');
     let ws_base = base
         .replacen("https://", "wss://", 1)
@@ -162,6 +203,7 @@ pub async fn run_session_loop(
                     &device_id,
                     config.clone(),
                     write.clone(),
+                    security.clone(),
                     capture_config.clone(),
                     input.clone(),
                     dashboard.clone(),
@@ -205,6 +247,7 @@ async fn start_session(
             >,
         >,
     >,
+    security: Arc<SecurityContext>,
     capture_config: CaptureConfig,
     input: Arc<Mutex<InputHandler>>,
     dashboard: Option<Arc<RwLock<DashboardState>>>,
@@ -248,6 +291,30 @@ async fn start_session(
             ..Default::default()
         })
         .await?,
+    );
+    let security_mode = config.security_mode();
+    let secure_state = Arc::new(Mutex::new(HostSecureState::new(
+        security
+            .create_responder_handshake()
+            .context("Failed to create host Noise responder")?,
+    )));
+    let (secure_ready_tx, secure_ready_rx) = tokio::sync::watch::channel(false);
+    let secure_dc = pc
+        .create_data_channel(
+            "nexus-secure",
+            Some(RTCDataChannelInit {
+                ordered: Some(true),
+                ..Default::default()
+            }),
+        )
+        .await
+        .context("Failed to create nexus-secure data channel")?;
+    wire_nexus_secure_channel(
+        secure_dc,
+        security.clone(),
+        secure_state.clone(),
+        secure_ready_tx,
+        dashboard.clone(),
     );
 
     let dashboard_for_state = dashboard.clone();
@@ -309,11 +376,14 @@ async fn start_session(
 
     let input_for_dc = input.clone();
     let dashboard_for_dc = dashboard.clone();
+    let security_mode_for_dc = security_mode;
+    let secure_state_for_dc = secure_state.clone();
     pc.on_data_channel(Box::new(move |dc| {
         let label = dc.label().to_string();
         info!("Remote data channel received: {label}");
         let input_for_dc = input_for_dc.clone();
         let dashboard_for_dc = dashboard_for_dc.clone();
+        let secure_state_for_dc = secure_state_for_dc.clone();
         let dc_for_reply = dc.clone();
         Box::pin(async move {
             if label == "input" || label.is_empty() {
@@ -333,6 +403,10 @@ async fn start_session(
                     let dc_for_open = dc_for_open.clone();
                     let input_for_open = input_for_open.clone();
                     Box::pin(async move {
+                        if security_mode_for_dc == SecurityMode::Enforced {
+                            debug!("Deferring initial monitor snapshot until E2EE auth completes");
+                            return;
+                        }
                         let snapshot = {
                             let handler = input_for_open.lock().await;
                             handler.monitors_snapshot_json().map(|v| v.to_string())
@@ -359,24 +433,44 @@ async fn start_session(
                     let input_for_dc = input_for_dc.clone();
                     let dc_for_reply = dc_for_reply.clone();
                     let dashboard_for_message = dashboard_for_message.clone();
+                    let secure_state_for_message = secure_state_for_dc.clone();
                     Box::pin(async move {
-                        if let Ok(text) = String::from_utf8(msg.data.to_vec()) {
-                            if let Some(dash) = &dashboard_for_message {
-                                if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text)
-                                {
-                                    if value["type"].as_str() == Some("client_render_state") {
-                                        dash.write().await.set_client_render_state(value);
+                        match decode_input_payload(
+                            security_mode_for_dc,
+                            &secure_state_for_message,
+                            msg,
+                        )
+                        .await
+                        {
+                            Ok(text) => {
+                                if let Some(dash) = &dashboard_for_message {
+                                    if let Ok(value) =
+                                        serde_json::from_str::<serde_json::Value>(&text)
+                                    {
+                                        if value["type"].as_str() == Some("client_render_state") {
+                                            dash.write().await.set_client_render_state(value);
+                                        }
                                     }
                                 }
-                            }
-                            let mut handler = input_for_dc.lock().await;
-                            match handler.process_json(&text) {
-                                Ok(Some(reply)) => {
-                                    let _ = dc_for_reply.send_text(reply).await;
+                                let mut handler = input_for_dc.lock().await;
+                                match handler.process_json(&text) {
+                                    Ok(Some(reply)) => {
+                                        if let Err(e) = send_host_event_payload(
+                                            &dc_for_reply,
+                                            security_mode_for_dc,
+                                            &secure_state_for_message,
+                                            reply,
+                                        )
+                                        .await
+                                        {
+                                            warn!("Encrypted input reply failed: {e:#}");
+                                        }
+                                    }
+                                    Ok(None) => {}
+                                    Err(e) => warn!("Input failed: {e}"),
                                 }
-                                Ok(None) => {}
-                                Err(e) => warn!("Input failed: {e}"),
                             }
+                            Err(e) => warn!("Input payload rejected: {e:#}"),
                         }
                     })
                 }));
@@ -451,30 +545,277 @@ async fn start_session(
             format!("WebRTC answer sent to {}", short_id(peer_id)),
         );
     }
-    start_video_stream(
-        capture_config,
-        session_control.clone(),
-        video_track,
-        pc.clone(),
-        tokio::runtime::Handle::current(),
-        input.clone(),
-        video_cancel.clone(),
-        video_codec,
-        dashboard.clone(),
-    );
+    if security_mode == SecurityMode::Demo {
+        start_video_stream(
+            capture_config,
+            session_control.clone(),
+            video_track,
+            pc.clone(),
+            tokio::runtime::Handle::current(),
+            input.clone(),
+            video_cancel.clone(),
+            video_codec,
+            dashboard.clone(),
+            SecurityMode::Demo,
+            None,
+        );
 
-    if let Some(dash) = &dashboard {
-        dash.write().await.record_session_start(peer_id);
+        if let Some(dash) = &dashboard {
+            dash.write().await.record_session_start(peer_id);
+        }
+    } else {
+        info!("SecurityMode::Enforced active: waiting for nexus-secure auth before capture");
+        if let Some(dash) = &dashboard {
+            dash.write()
+                .await
+                .push_log("info", "Waiting for E2EE authentication before capture");
+        }
+        let mut secure_ready_rx = secure_ready_rx;
+        let peer_id_for_ready = peer_id.to_string();
+        let dashboard_for_ready = dashboard.clone();
+        let pc_for_ready = pc.clone();
+        let video_cancel_for_ready = video_cancel.clone();
+        let secure_state_for_ready = secure_state.clone();
+        tokio::spawn(async move {
+            while secure_ready_rx.changed().await.is_ok() {
+                if *secure_ready_rx.borrow() {
+                    start_video_stream(
+                        capture_config.clone(),
+                        session_control.clone(),
+                        video_track.clone(),
+                        pc_for_ready.clone(),
+                        tokio::runtime::Handle::current(),
+                        input.clone(),
+                        video_cancel_for_ready.clone(),
+                        video_codec,
+                        dashboard_for_ready.clone(),
+                        SecurityMode::Enforced,
+                        Some(secure_state_for_ready.clone()),
+                    );
+                    if let Some(dash) = &dashboard_for_ready {
+                        dash.write().await.record_session_start(&peer_id_for_ready);
+                    }
+                    break;
+                }
+            }
+        });
     }
 
     Ok(ActiveSession {
         peer_id: peer_id.to_string(),
         pc,
+        secure_state,
         video_cancel,
     })
 }
 
+fn wire_nexus_secure_channel(
+    dc: Arc<RTCDataChannel>,
+    security: Arc<SecurityContext>,
+    secure_state: Arc<Mutex<HostSecureState>>,
+    secure_ready_tx: tokio::sync::watch::Sender<bool>,
+    dashboard: Option<Arc<RwLock<DashboardState>>>,
+) {
+    let dc_for_open = dc.clone();
+    let dashboard_for_open = dashboard.clone();
+    dc.on_open(Box::new(move || {
+        let label = dc_for_open.label().to_string();
+        let dashboard = dashboard_for_open.clone();
+        Box::pin(async move {
+            info!("{label} data channel open");
+            if let Some(dash) = dashboard {
+                dash.write()
+                    .await
+                    .push_log("info", "nexus-secure channel open");
+            }
+        })
+    }));
+
+    let dc_for_message = dc.clone();
+    dc.on_message(Box::new(move |msg: DataChannelMessage| {
+        let dc = dc_for_message.clone();
+        let security = security.clone();
+        let secure_state = secure_state.clone();
+        let secure_ready_tx = secure_ready_tx.clone();
+        let dashboard = dashboard.clone();
+        Box::pin(async move {
+            match handle_secure_channel_message(&security, &secure_state, msg.data.as_ref()).await {
+                Ok(Some((frame_type, payload))) => {
+                    let frame = encode_secure_frame(frame_type, &payload);
+                    if let Err(e) = dc.send(&Bytes::from(frame)).await {
+                        warn!("nexus-secure send failed: {e}");
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    warn!("nexus-secure message rejected: {e:#}");
+                    let payload = serde_json::json!({
+                        "version": 1,
+                        "type": "error",
+                        "error": e.to_string(),
+                    })
+                    .to_string();
+                    let _ = dc
+                        .send(&Bytes::from(encode_secure_frame(
+                            SecureFrameType::Error,
+                            payload.as_bytes(),
+                        )))
+                        .await;
+                }
+            }
+
+            let ready = secure_state.lock().await.is_ready();
+            if ready {
+                let _ = secure_ready_tx.send(true);
+                if let Some(dash) = dashboard {
+                    dash.write()
+                        .await
+                        .push_log("info", "E2EE handshake authenticated");
+                }
+            }
+        })
+    }));
+}
+
+async fn handle_secure_channel_message(
+    security: &SecurityContext,
+    secure_state: &Arc<Mutex<HostSecureState>>,
+    data: &[u8],
+) -> Result<Option<(SecureFrameType, Vec<u8>)>> {
+    let (frame_type, payload) = decode_secure_frame(data)?;
+    match frame_type {
+        SecureFrameType::Handshake => {
+            let mut state = secure_state.lock().await;
+            let handshake = state
+                .handshake
+                .as_mut()
+                .context("Noise handshake already completed")?;
+            let response = handshake.process_message(&payload)?;
+            if handshake.is_finished() {
+                let handshake_hash = handshake.handshake_hash();
+                let peer_static_key = handshake
+                    .get_remote_public_key()
+                    .context("Noise remote static missing in Enforced host responder")?;
+                let sas = derive_sas(&handshake_hash);
+                let handshake = state.handshake.take().unwrap();
+                state.transport = Some(handshake.into_transport()?);
+                state.handshake_hash = Some(handshake_hash);
+                state.peer_static_key = Some(peer_static_key);
+                state.sas = Some(sas);
+            }
+            Ok(response.map(|payload| (SecureFrameType::Handshake, payload)))
+        }
+        SecureFrameType::Auth => {
+            let mut state = secure_state.lock().await;
+            let handshake_hash = state
+                .handshake_hash
+                .clone()
+                .context("Auth received before Noise handshake completed")?;
+            let peer_static_key = state
+                .peer_static_key
+                .clone()
+                .context("Auth received before remote static key")?;
+            let transport = state
+                .transport
+                .as_mut()
+                .context("Auth received before secure transport")?;
+            let plaintext = transport.decrypt(&payload)?;
+            let auth: SecureAuthMessage =
+                serde_json::from_slice(&plaintext).context("Invalid nexus-secure auth payload")?;
+            anyhow::ensure!(
+                auth.version == 1,
+                "unsupported auth version {}",
+                auth.version
+            );
+            anyhow::ensure!(!auth.device_id.is_empty(), "auth device_id missing");
+
+            let proof = BASE64
+                .decode(auth.pairing_proof.as_bytes())
+                .context("pairing_proof is not base64")?;
+            anyhow::ensure!(
+                security.verify_pairing_proof(&proof, &handshake_hash),
+                "pairing proof invalid"
+            );
+
+            let claimed_static = BASE64
+                .decode(auth.mobile_static_public_key.as_bytes())
+                .context("mobile_static_public_key is not base64")?;
+            anyhow::ensure!(
+                claimed_static == peer_static_key,
+                "mobile static key does not match Noise remote static"
+            );
+
+            state.pairing_verified = true;
+            let ack = serde_json::json!({
+                "version": 1,
+                "type": "e2ee_ready",
+                "sas": state.sas.clone().unwrap_or_default(),
+            })
+            .to_string();
+            let encrypted = state
+                .transport
+                .as_mut()
+                .context("secure transport missing after auth")?
+                .encrypt(ack.as_bytes())?;
+            Ok(Some((SecureFrameType::Control, encrypted)))
+        }
+        SecureFrameType::Control => Ok(None),
+        SecureFrameType::Error => {
+            warn!("Peer reported nexus-secure error: {:?}", payload);
+            Ok(None)
+        }
+    }
+}
+
+async fn decode_input_payload(
+    security_mode: SecurityMode,
+    secure_state: &Arc<Mutex<HostSecureState>>,
+    msg: DataChannelMessage,
+) -> Result<String> {
+    if security_mode == SecurityMode::Demo {
+        return String::from_utf8(msg.data.to_vec()).context("Invalid UTF-8 input payload");
+    }
+
+    let (kind, ciphertext) = decode_app_data_frame(&msg.data)?;
+    anyhow::ensure!(
+        kind == AppDataKind::InputJson,
+        "unexpected encrypted app-data kind on input channel: {kind:?}"
+    );
+    let mut state = secure_state.lock().await;
+    anyhow::ensure!(state.is_ready(), "secure transport not authenticated");
+    let transport = state
+        .transport
+        .as_mut()
+        .context("secure transport missing after auth")?;
+    let plaintext = transport.decrypt(&ciphertext)?;
+    String::from_utf8(plaintext).context("Invalid UTF-8 decrypted input payload")
+}
+
+async fn send_host_event_payload(
+    dc: &Arc<RTCDataChannel>,
+    security_mode: SecurityMode,
+    secure_state: &Arc<Mutex<HostSecureState>>,
+    text: String,
+) -> Result<()> {
+    if security_mode == SecurityMode::Demo {
+        dc.send_text(text).await?;
+        return Ok(());
+    }
+
+    let mut state = secure_state.lock().await;
+    anyhow::ensure!(state.is_ready(), "secure transport not authenticated");
+    let transport = state
+        .transport
+        .as_mut()
+        .context("secure transport missing after auth")?;
+    let ciphertext = transport.encrypt(text.as_bytes())?;
+    let frame = encode_app_data_frame(AppDataKind::HostEventJson, &ciphertext);
+    dc.send(&Bytes::from(frame)).await?;
+    Ok(())
+}
+
 /// Spawn the capture/encode/send thread once per session.
+#[allow(clippy::too_many_arguments)]
 fn start_video_stream(
     capture_config: CaptureConfig,
     session_control: Arc<StdMutex<SessionControl>>,
@@ -485,6 +826,8 @@ fn start_video_stream(
     video_cancel: Arc<AtomicBool>,
     video_codec: VideoCodec,
     dashboard: Option<Arc<RwLock<DashboardState>>>,
+    security_mode: SecurityMode,
+    secure_state: Option<Arc<Mutex<HostSecureState>>>,
 ) {
     info!("Video track negotiated — starting capture stream");
     std::thread::spawn(move || {
@@ -498,6 +841,8 @@ fn start_video_stream(
             video_cancel,
             video_codec,
             dashboard,
+            security_mode,
+            secure_state,
         );
     });
 }
@@ -506,6 +851,7 @@ fn start_video_stream(
 /// and restarting on transient errors while the peer connection is still live.
 /// Errors are also pushed to the input channel as JSON so the mobile client
 /// can surface a real reason instead of an indefinite "Waiting for desktop video…".
+#[allow(clippy::too_many_arguments)]
 fn run_video_loop_with_restart(
     capture_config: CaptureConfig,
     session_control: Arc<StdMutex<SessionControl>>,
@@ -516,6 +862,8 @@ fn run_video_loop_with_restart(
     video_cancel: Arc<AtomicBool>,
     video_codec: VideoCodec,
     dashboard: Option<Arc<RwLock<DashboardState>>>,
+    security_mode: SecurityMode,
+    secure_state: Option<Arc<Mutex<HostSecureState>>>,
 ) {
     let mut attempt: u32 = 0;
     loop {
@@ -534,6 +882,8 @@ fn run_video_loop_with_restart(
             video_cancel.clone(),
             video_codec,
             dashboard.clone(),
+            security_mode,
+            secure_state.clone(),
         ) {
             Ok(_) => {
                 debug!("Video loop ended cleanly (peer closed)");
@@ -602,6 +952,7 @@ fn push_debug_to_input(
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn push_video_stats_to_input(
     runtime: &tokio::runtime::Handle,
     input: &Arc<Mutex<InputHandler>>,
@@ -648,9 +999,12 @@ fn push_video_stats_to_input(
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn push_host_frame_to_input(
     runtime: &tokio::runtime::Handle,
     input: &Arc<Mutex<InputHandler>>,
+    security_mode: SecurityMode,
+    secure_state: Option<Arc<Mutex<HostSecureState>>>,
     sequence: u64,
     width: u32,
     height: u32,
@@ -675,7 +1029,26 @@ fn push_host_frame_to_input(
     runtime.spawn(async move {
         let guard = input.lock().await;
         if let Some(dc) = guard.input_dc() {
-            let _ = dc.send_text(payload).await;
+            if security_mode == SecurityMode::Demo {
+                let _ = dc.send_text(payload).await;
+            } else if let Some(secure_state) = secure_state {
+                let mut state = secure_state.lock().await;
+                if !state.is_ready() {
+                    warn!("Encrypted host_frame dropped: secure transport not ready");
+                    return;
+                }
+                let Some(transport) = state.transport.as_mut() else {
+                    warn!("Encrypted host_frame dropped: secure transport missing");
+                    return;
+                };
+                match transport.encrypt(payload.as_bytes()) {
+                    Ok(ciphertext) => {
+                        let frame = encode_app_data_frame(AppDataKind::VideoFrame, &ciphertext);
+                        let _ = dc.send(&Bytes::from(frame)).await;
+                    }
+                    Err(e) => warn!("Encrypted host_frame failed: {e:#}"),
+                }
+            }
         }
     });
 }
@@ -1662,7 +2035,6 @@ fn prepare_stream_frame(
 
     let (encoder_width, encoder_height) =
         encoder_input_dimensions(source_width, source_height, max_width);
-    let mut active_crop = active_crop;
     let encoder_bgra = if encoder_width == source_width && encoder_height == source_height {
         stream_bgra
     } else {
@@ -1698,6 +2070,7 @@ fn prepare_stream_frame(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn stream_video_loop(
     capture_config: CaptureConfig,
     session_control: Arc<StdMutex<SessionControl>>,
@@ -1708,6 +2081,8 @@ fn stream_video_loop(
     video_cancel: Arc<AtomicBool>,
     video_codec: VideoCodec,
     dashboard: Option<Arc<RwLock<DashboardState>>>,
+    security_mode: SecurityMode,
+    secure_state: Option<Arc<Mutex<HostSecureState>>>,
 ) -> Result<()> {
     if video_cancel.load(Ordering::SeqCst) {
         return Ok(());
@@ -1743,6 +2118,7 @@ fn stream_video_loop(
     let mut debug_h264_dump =
         std::env::var_os("NEXUS_DEBUG_H264_DUMP").and_then(|path| std::fs::File::create(path).ok());
     let mut debug_h264_dump_bytes: u64 = 0;
+    let mut logged_enforced_rtp_suppressed = false;
     let mut prepared_frame: Option<PreparedFrameCache> = None;
     let mut last_submitted_generation: Option<u64> = None;
     let mut next_frame_at = std::time::Instant::now();
@@ -1980,6 +2356,8 @@ fn stream_video_loop(
                         push_host_frame_to_input(
                             &runtime,
                             &input,
+                            security_mode,
+                            secure_state.clone(),
                             fallback_frame_sequence,
                             fallback_width,
                             fallback_height,
@@ -2001,6 +2379,20 @@ fn stream_video_loop(
                     last_submitted_generation = Some(prepared.generation);
                 }
                 while let Some(au) = enc.next_sample() {
+                    if security_mode == SecurityMode::Enforced {
+                        if !logged_enforced_rtp_suppressed {
+                            logged_enforced_rtp_suppressed = true;
+                            warn!(
+                                "Suppressing unwrapped RTP video in SecurityMode::Enforced; enable encrypted fallback frames or implement encrypted RTP transforms"
+                            );
+                            push_debug_to_input(
+                                &runtime,
+                                &input,
+                                "unwrapped RTP video suppressed in Enforced mode",
+                            );
+                        }
+                        continue;
+                    }
                     let len = au.len();
                     write_debug_h264_dump(&mut debug_h264_dump, &mut debug_h264_dump_bytes, &au);
                     let sample = Sample {
@@ -2095,11 +2487,7 @@ fn mean_bgra_brightness(data: &[u8]) -> u8 {
         sum += ((r + g + b) / 3) as u64;
         count += 1;
     }
-    if count == 0 {
-        0
-    } else {
-        (sum / count).min(255) as u8
-    }
+    sum.checked_div(count).unwrap_or(0).min(255) as u8
 }
 
 #[cfg(target_os = "macos")]

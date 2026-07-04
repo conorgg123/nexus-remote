@@ -60,6 +60,10 @@ pub struct NetworkConfig {
 /// Security configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SecurityConfig {
+    /// Security mode for the live session transport
+    #[serde(default)]
+    pub mode: SecurityMode,
+
     /// Require pairing for new connections
     pub require_pairing: bool,
 
@@ -68,6 +72,27 @@ pub struct SecurityConfig {
 
     /// Allow unattended access
     pub allow_unattended: bool,
+}
+
+/// Live session security mode.
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SecurityMode {
+    /// Plain WebRTC/DTLS app payloads for local development until P1.8.
+    #[default]
+    Demo,
+    /// Noise-authenticated app payloads; capture/input wait for auth.
+    Enforced,
+}
+
+impl SecurityMode {
+    pub fn from_env_value(value: &str) -> Option<Self> {
+        match value.to_ascii_lowercase().as_str() {
+            "demo" => Some(Self::Demo),
+            "enforced" => Some(Self::Enforced),
+            _ => None,
+        }
+    }
 }
 
 impl Default for Config {
@@ -127,6 +152,7 @@ impl Default for NetworkConfig {
 impl Default for SecurityConfig {
     fn default() -> Self {
         Self {
+            mode: SecurityMode::Demo,
             require_pairing: true,
             session_timeout_mins: 0,
             allow_unattended: false,
@@ -154,6 +180,22 @@ impl Config {
                 self.relay_server = Some(v);
             }
         }
+        if let Ok(v) = std::env::var("NEXUS_SECURITY_MODE") {
+            if let Some(mode) = SecurityMode::from_env_value(&v) {
+                self.security.mode = mode;
+            }
+        } else if let Ok(v) = std::env::var("NEXUS_DEMO_MODE") {
+            self.security.mode = if v == "0" || v.eq_ignore_ascii_case("false") {
+                SecurityMode::Enforced
+            } else {
+                SecurityMode::Demo
+            };
+        }
+    }
+
+    /// Effective session security mode after env overrides are applied.
+    pub fn security_mode(&self) -> SecurityMode {
+        self.security.mode
     }
 
     /// Load configuration from file
@@ -202,5 +244,13 @@ mod tests {
         let config = Config::default();
         assert_eq!(config.display.target_fps, 60);
         assert_eq!(config.security.require_pairing, true);
+    }
+
+    #[test]
+    fn security_mode_defaults_to_demo_until_p1_8() {
+        std::env::remove_var("NEXUS_SECURITY_MODE");
+        std::env::remove_var("NEXUS_DEMO_MODE");
+        let config = Config::default();
+        assert_eq!(config.security_mode(), SecurityMode::Demo);
     }
 }

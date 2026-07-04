@@ -17,6 +17,10 @@ webrtc = "0.9"
 
 # Encryption (Noise Protocol)
 snow = "0.9"
+hmac = "0.12"
+sha2 = "0.10"
+blake2 = "0.10"
+subtle = "2"
 
 # Screen capture (RustDesk-compatible scrap crate)
 scrap = "0.5"

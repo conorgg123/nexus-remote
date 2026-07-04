@@ -12,7 +12,8 @@
 |---|---|---|
 | P0 gate | Done | Loopback harness and CI gate landed on `feature/P0-1-loopback-harness`; latest PR run green. |
 | P1.1 E2EE envelope spec | Done | Added `shared/proto/e2ee.md`; imported required source docs into this branch; verified Noise primitives are not wired into live `session.rs` / `network.rs` and demo mode still defaults true. |
-| P1.2 Host Noise handshake wiring | Pending | Next task. |
+| P1.2 Host Noise handshake wiring | Done | Host creates `nexus-secure`, drives Noise XX responder, verifies encrypted pairing proof, derives SAS, gates capture/input in Enforced mode, decrypts input payloads, encrypts host replies/fallback video frames, and suppresses unwrapped RTP in Enforced mode. |
+| P1.3 Mobile Noise initiator + envelope | Pending | Next task. |
 
 ---
 

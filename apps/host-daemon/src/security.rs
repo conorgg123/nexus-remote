@@ -8,8 +8,12 @@
 
 use anyhow::{Context, Result};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+use blake2::{Blake2s256, Digest};
+use hmac::{Hmac, Mac};
+use sha2::Sha256;
 use snow::{Builder, HandshakeState, TransportState};
 use std::path::{Path, PathBuf};
+use subtle::ConstantTimeEq;
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
@@ -24,6 +28,58 @@ const PAIRING_CODE_LENGTH: usize = 6;
 
 /// Pairing code expiry in seconds
 const PAIRING_CODE_EXPIRY_SECS: u64 = 600; // 10 minutes
+const SECURE_FRAME_HEADER_LEN: usize = 5;
+const APP_FRAME_HEADER_LEN: usize = 6;
+
+type HmacSha256 = Hmac<Sha256>;
+
+/// Frame types carried on the host-owned `nexus-secure` data channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum SecureFrameType {
+    Handshake = 0x01,
+    Auth = 0x02,
+    Control = 0x03,
+    Error = 0x04,
+}
+
+impl TryFrom<u8> for SecureFrameType {
+    type Error = anyhow::Error;
+
+    fn try_from(value: u8) -> Result<Self> {
+        match value {
+            0x01 => Ok(Self::Handshake),
+            0x02 => Ok(Self::Auth),
+            0x03 => Ok(Self::Control),
+            0x04 => Ok(Self::Error),
+            _ => anyhow::bail!("unknown nexus-secure frame type {value:#x}"),
+        }
+    }
+}
+
+/// Application-data kinds encrypted after the Noise transport is established.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum AppDataKind {
+    InputJson = 0x01,
+    HostEventJson = 0x02,
+    VideoFrame = 0x03,
+    VideoControl = 0x04,
+}
+
+impl TryFrom<u8> for AppDataKind {
+    type Error = anyhow::Error;
+
+    fn try_from(value: u8) -> Result<Self> {
+        match value {
+            0x01 => Ok(Self::InputJson),
+            0x02 => Ok(Self::HostEventJson),
+            0x03 => Ok(Self::VideoFrame),
+            0x04 => Ok(Self::VideoControl),
+            _ => anyhow::bail!("unknown encrypted app-data kind {value:#x}"),
+        }
+    }
+}
 
 /// Security context managing encryption and identity
 pub struct SecurityContext {
@@ -114,6 +170,11 @@ impl NoiseHandshake {
     /// Get the remote peer's public key (available after handshake)
     pub fn get_remote_public_key(&self) -> Option<Vec<u8>> {
         self.state.get_remote_static().map(|k| k.to_vec())
+    }
+
+    /// Get the Noise handshake hash for SAS and pairing-proof binding.
+    pub fn handshake_hash(&self) -> Vec<u8> {
+        self.state.get_handshake_hash().to_vec()
     }
 
     /// Convert to secure transport after handshake completion
@@ -239,6 +300,32 @@ impl SecurityContext {
             is_initiator: true,
             step: 0,
         })
+    }
+
+    /// Verify HMAC(pairing_code, handshake_hash) against the current live code.
+    pub fn verify_pairing_proof(&self, proof: &[u8], handshake_hash: &[u8]) -> bool {
+        match self.get_pairing_code() {
+            Some(pc) => {
+                let expected = pairing_proof(pc.code.as_bytes(), handshake_hash);
+                expected.ct_eq(proof).into()
+            }
+            None => {
+                warn!("Pairing proof rejected: no valid pairing code");
+                false
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn new_for_test(device_id: &str) -> Self {
+        let builder = Builder::new(NOISE_PATTERN.parse().unwrap());
+        let keypair = builder.generate_keypair().unwrap();
+        Self {
+            device_id: device_id.to_string(),
+            keypair,
+            config_dir: PathBuf::new(),
+            pairing_code: None,
+        }
     }
 
     /// Get config directory
@@ -403,6 +490,70 @@ impl SecurityContext {
     }
 }
 
+/// Compute HMAC-SHA256(pairing_code_utf8, handshake_hash).
+pub fn pairing_proof(pairing_code_utf8: &[u8], handshake_hash: &[u8]) -> Vec<u8> {
+    let mut mac =
+        HmacSha256::new_from_slice(pairing_code_utf8).expect("HMAC accepts keys of any length");
+    mac.update(handshake_hash);
+    mac.finalize().into_bytes().to_vec()
+}
+
+/// Derive the six-digit Short Authentication String from the handshake hash.
+pub fn derive_sas(handshake_hash: &[u8]) -> String {
+    let mut hasher = Blake2s256::new();
+    hasher.update(b"Nexus Remote SAS v1");
+    hasher.update(handshake_hash);
+    let digest = hasher.finalize();
+    let number = u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]) % 1_000_000;
+    format!("{number:06}")
+}
+
+pub fn encode_secure_frame(frame_type: SecureFrameType, payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(SECURE_FRAME_HEADER_LEN + payload.len());
+    out.push(frame_type as u8);
+    out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    out.extend_from_slice(payload);
+    out
+}
+
+pub fn decode_secure_frame(frame: &[u8]) -> Result<(SecureFrameType, Vec<u8>)> {
+    anyhow::ensure!(
+        frame.len() >= SECURE_FRAME_HEADER_LEN,
+        "nexus-secure frame too short"
+    );
+    let frame_type = SecureFrameType::try_from(frame[0])?;
+    let len = u32::from_be_bytes([frame[1], frame[2], frame[3], frame[4]]) as usize;
+    anyhow::ensure!(
+        frame.len() == SECURE_FRAME_HEADER_LEN + len,
+        "nexus-secure frame length mismatch"
+    );
+    Ok((frame_type, frame[SECURE_FRAME_HEADER_LEN..].to_vec()))
+}
+
+pub fn encode_app_data_frame(kind: AppDataKind, ciphertext: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(APP_FRAME_HEADER_LEN + ciphertext.len());
+    out.push(0x01);
+    out.push(kind as u8);
+    out.extend_from_slice(&(ciphertext.len() as u32).to_be_bytes());
+    out.extend_from_slice(ciphertext);
+    out
+}
+
+pub fn decode_app_data_frame(frame: &[u8]) -> Result<(AppDataKind, Vec<u8>)> {
+    anyhow::ensure!(
+        frame.len() >= APP_FRAME_HEADER_LEN,
+        "encrypted app-data frame too short"
+    );
+    anyhow::ensure!(frame[0] == 0x01, "unsupported encrypted app-data version");
+    let kind = AppDataKind::try_from(frame[1])?;
+    let len = u32::from_be_bytes([frame[2], frame[3], frame[4], frame[5]]) as usize;
+    anyhow::ensure!(
+        frame.len() == APP_FRAME_HEADER_LEN + len,
+        "encrypted app-data frame length mismatch"
+    );
+    Ok((kind, frame[APP_FRAME_HEADER_LEN..].to_vec()))
+}
+
 /// Encrypted transport for secure communication after handshake
 pub struct SecureTransport {
     transport: TransportState,
@@ -527,5 +678,47 @@ mod tests {
         let decrypted = &buf[..len];
 
         assert_eq!(decrypted, message);
+    }
+
+    #[test]
+    fn host_responder_verifies_pairing_proof_and_round_trips_transport() {
+        let mut host = SecurityContext::new_for_test("host-device");
+        let mobile = SecurityContext::new_for_test("mobile-device");
+        let pairing_code = host.generate_pairing_code().code.clone();
+
+        let mut initiator = mobile.create_initiator_handshake().unwrap();
+        let mut responder = host.create_responder_handshake().unwrap();
+
+        let msg1 = initiator.start_handshake().unwrap();
+        let msg2 = responder.process_message(&msg1).unwrap().unwrap();
+        let msg3 = initiator.process_message(&msg2).unwrap().unwrap();
+        assert!(responder.process_message(&msg3).unwrap().is_none());
+
+        assert!(initiator.is_finished());
+        assert!(responder.is_finished());
+        assert_eq!(initiator.handshake_hash(), responder.handshake_hash());
+        assert_eq!(
+            responder.get_remote_public_key().unwrap(),
+            mobile.public_key_bytes()
+        );
+
+        let proof = pairing_proof(pairing_code.as_bytes(), &responder.handshake_hash());
+        assert!(host.verify_pairing_proof(&proof, &responder.handshake_hash()));
+
+        let wrong = pairing_proof(b"WRONG0", &responder.handshake_hash());
+        assert!(!host.verify_pairing_proof(&wrong, &responder.handshake_hash()));
+
+        let sas = derive_sas(&responder.handshake_hash());
+        assert_eq!(sas.len(), 6);
+        assert!(sas.chars().all(|c| c.is_ascii_digit()));
+
+        let mut initiator_transport = initiator.into_transport().unwrap();
+        let mut responder_transport = responder.into_transport().unwrap();
+        let ciphertext = initiator_transport
+            .encrypt(br#"{"type":"mouse_move"}"#)
+            .unwrap();
+        assert_ne!(ciphertext, br#"{"type":"mouse_move"}"#);
+        let plaintext = responder_transport.decrypt(&ciphertext).unwrap();
+        assert_eq!(plaintext, br#"{"type":"mouse_move"}"#);
     }
 }
