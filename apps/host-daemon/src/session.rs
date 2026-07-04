@@ -40,7 +40,7 @@ use webrtc::track::track_local::TrackLocal;
 
 use crate::capture::{CaptureConfig, ScreenCapturer};
 use crate::config::{Config, SecurityMode};
-use crate::dashboard::DashboardState;
+use crate::dashboard::{format_sas_for_display, DashboardState};
 use crate::encoder::{VideoCodec, VideoEncoder};
 use crate::input::InputHandler;
 use crate::security::{
@@ -703,13 +703,21 @@ fn wire_nexus_secure_channel(
                 }
             }
 
-            let ready = secure_state.lock().await.is_ready();
+            let (ready, sas) = {
+                let state = secure_state.lock().await;
+                (state.is_ready(), state.sas.clone())
+            };
             if ready {
                 let _ = secure_ready_tx.send(true);
+                if let Some(ref sas) = sas {
+                    info!("E2EE SAS {}", format_sas_for_display(sas));
+                }
                 if let Some(dash) = dashboard {
-                    dash.write()
-                        .await
-                        .push_log("info", "E2EE handshake authenticated");
+                    let mut dash = dash.write().await;
+                    if let Some(sas) = sas {
+                        dash.set_session_sas(sas);
+                    }
+                    dash.push_log("info", "E2EE handshake authenticated");
                 }
             }
         })

@@ -73,6 +73,7 @@ pub struct DashboardSnapshot {
     pub key_exchange: String,
     pub authentication: String,
     pub security_status: String,
+    pub current_session_sas: String,
     pub public_key_fingerprint: String,
     pub public_key_preview: String,
     pub target_fps: u32,
@@ -140,6 +141,7 @@ pub struct DashboardState {
     pub input_ready: bool,
     pub relay_active: bool,
     pub stun_connected: bool,
+    pub current_session_sas: String,
     pub public_key_fingerprint: String,
     pub public_key_preview: String,
     pub target_fps: u32,
@@ -175,6 +177,7 @@ impl DashboardState {
             input_ready: true,
             relay_active: false,
             stun_connected: false,
+            current_session_sas: String::new(),
             public_key_fingerprint: String::new(),
             public_key_preview: String::new(),
             target_fps: 60,
@@ -234,7 +237,17 @@ impl DashboardState {
                 s.duration = "Ended".to_string();
             }
         }
+        self.current_session_sas.clear();
         self.push_log("info", format!("Session ended with {}", short_id(peer_id)));
+    }
+
+    pub fn set_session_sas(&mut self, sas: String) {
+        let display = format_sas_for_display(&sas);
+        if self.current_session_sas == display {
+            return;
+        }
+        self.current_session_sas = display.clone();
+        self.push_log("info", format!("E2EE SAS {display}"));
     }
 
     pub fn apply_config(&mut self, config: &Config) {
@@ -342,6 +355,11 @@ impl DashboardState {
                 "Secure (demo mode)".to_string()
             } else {
                 "Secure".to_string()
+            },
+            current_session_sas: if self.current_session_sas.is_empty() {
+                "—".to_string()
+            } else {
+                self.current_session_sas.clone()
             },
             public_key_fingerprint: self.public_key_fingerprint.clone(),
             public_key_preview: self.public_key_preview.clone(),
@@ -608,6 +626,49 @@ async fn fetch_latest_release() -> Option<String> {
 fn version_is_newer(latest: &str, current: &str) -> bool {
     let parse = |s: &str| -> Vec<u32> { s.split('.').filter_map(|p| p.parse().ok()).collect() };
     parse(latest) > parse(current)
+}
+
+pub fn format_sas_for_display(sas: &str) -> String {
+    if sas.is_empty() {
+        return "—".to_string();
+    }
+    if sas.len() == 6 && sas.chars().all(|ch| ch.is_ascii_digit()) {
+        return format!("{} {}", &sas[..3], &sas[3..]);
+    }
+    sas.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_sas_groups_six_digits_for_host_and_mobile_match() {
+        assert_eq!(format_sas_for_display("605254"), "605 254");
+        assert_eq!(format_sas_for_display("123456"), "123 456");
+        assert_eq!(format_sas_for_display(""), "—");
+    }
+
+    #[test]
+    fn session_sas_snapshot_and_log_are_deduped() {
+        let mut state = DashboardState::new("host-id".to_string(), "Host".to_string());
+
+        state.set_session_sas("605254".to_string());
+        state.set_session_sas("605254".to_string());
+
+        assert_eq!(state.snapshot().current_session_sas, "605 254");
+        assert_eq!(
+            state
+                .logs
+                .iter()
+                .filter(|entry| entry.message == "E2EE SAS 605 254")
+                .count(),
+            1
+        );
+
+        state.record_session_end("mobile-id");
+        assert_eq!(state.snapshot().current_session_sas, "—");
+    }
 }
 
 struct CachedMetrics {
