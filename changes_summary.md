@@ -1,5 +1,18 @@
 # Changes Summary
 
+## 2026-07-03 22:20 CDT - P3 media hardening: static frames + ICE restart
+
+- Changed mobile reconnect behavior to attempt `restartIce()` and send an `ice-restart-offer` before falling back to a full reconnect.
+- Added host handling for `ice-restart-offer` that answers on the existing peer connection instead of closing/replacing the session.
+- Suppressed repeated host video encoder submissions for unchanged capture generations, with a periodic static refresh, to reduce static-desktop bandwidth.
+- Updated `docs/WINDOWS-COMPAT.md` with automated performance benchmark guards and explicit pending live Windows measurements.
+
+Verification:
+
+- `cd apps/host-daemon && cargo test` -> passed, 46 unit tests + 7 benchmark tests + 13 E2EE integration tests + 7 pairing integration tests.
+- `cd apps/mobile && flutter analyze --no-fatal-infos --no-fatal-warnings` -> passed, no issues.
+- `cd apps/mobile && flutter test` -> passed, 58 tests.
+
 ## 2026-07-03 21:50 CDT - P2.8 Signaling authorization
 
 - Added HMAC-SHA256 signaling tokens to rendezvous registration and pairing lookup responses; tokens bind `device_id` + expiry to `NEXUS_SIGNALING_SECRET`.
