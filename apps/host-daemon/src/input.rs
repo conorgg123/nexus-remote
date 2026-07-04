@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex as StdMutex};
 use tracing::{debug, warn};
 
+use crate::config::SecurityConfig;
 use crate::session_control::SessionControl;
 
 /// Input event types
@@ -269,11 +270,30 @@ fn clipboard_payload_within_cap(text: &str) -> bool {
     text.len() <= MAX_CLIPBOARD_BYTES
 }
 
+fn host_policy_controls_input(event_type: &str) -> bool {
+    matches!(
+        event_type,
+        "mouse_move"
+            | "mouse_down"
+            | "mouse_up"
+            | "mouse_scroll"
+            | "key_down"
+            | "key_up"
+            | "type_text"
+            | "clipboard_set"
+            | "clipboard_get"
+            | "system_command"
+            | "focus_window"
+    )
+}
+
 /// Input handler for injecting inputs
 pub struct InputHandler {
     #[cfg(target_os = "windows")]
     last_mouse_pos: (i32, i32),
     rate_limiter: InputRateLimiter,
+    policy: SecurityConfig,
+    control_confirmed: bool,
     session_control: Option<Arc<StdMutex<SessionControl>>>,
     /// The input data channel for the active session, used to push async
     /// host events (monitors list, host errors) back to the mobile client.
@@ -287,9 +307,20 @@ impl InputHandler {
             #[cfg(target_os = "windows")]
             last_mouse_pos: (0, 0),
             rate_limiter: InputRateLimiter::default(),
+            policy: SecurityConfig::default(),
+            control_confirmed: false,
             session_control: None,
             input_dc: None,
         })
+    }
+
+    pub fn set_policy(&mut self, policy: SecurityConfig) {
+        self.control_confirmed = !policy.require_control_confirmation;
+        self.policy = policy;
+    }
+
+    pub fn confirm_control(&mut self) {
+        self.control_confirmed = true;
     }
 
     pub fn set_session_control(&mut self, control: Arc<StdMutex<SessionControl>>) {
@@ -378,6 +409,12 @@ impl InputHandler {
     pub fn process_json(&mut self, json: &str) -> Result<Option<String>> {
         let value: serde_json::Value = serde_json::from_str(json).context("Invalid input JSON")?;
         let event_type = value["type"].as_str().unwrap_or("");
+        let is_control_confirmation =
+            event_type == "system_command" && value["command"].as_str() == Some("confirm_control");
+
+        if !is_control_confirmation {
+            self.ensure_control_allowed(event_type)?;
+        }
 
         match event_type {
             "mouse_move" => self.process(InputEvent::MouseMove {
@@ -438,6 +475,10 @@ impl InputHandler {
                 Ok(None)
             }
             "system_command" => {
+                if value["command"].as_str() == Some("confirm_control") {
+                    self.confirm_control();
+                    return Ok(None);
+                }
                 self.system_command(value["command"].as_str().unwrap_or(""))?;
                 Ok(None)
             }
@@ -451,6 +492,19 @@ impl InputHandler {
             }
             _ => Ok(None),
         }
+    }
+
+    fn ensure_control_allowed(&self, event_type: &str) -> Result<()> {
+        if !host_policy_controls_input(event_type) {
+            return Ok(());
+        }
+        if self.policy.view_only {
+            anyhow::bail!("host policy is view-only; control input is disabled");
+        }
+        if self.policy.require_control_confirmation && !self.control_confirmed {
+            anyhow::bail!("host policy requires confirmation before control input");
+        }
+        Ok(())
     }
 
     #[cfg(target_os = "windows")]
@@ -1659,5 +1713,34 @@ mod tests {
         assert!(!clipboard_payload_within_cap(
             &"a".repeat(MAX_CLIPBOARD_BYTES + 1)
         ));
+    }
+
+    #[test]
+    fn view_only_policy_blocks_control_input_but_allows_monitor_queries() {
+        let mut handler = InputHandler::new().unwrap();
+        handler.set_policy(crate::config::SecurityConfig {
+            view_only: true,
+            ..Default::default()
+        });
+        assert!(handler
+            .process_json(r#"{"type":"mouse_move","x":1,"y":2}"#)
+            .is_err());
+        assert!(handler.process_json(r#"{"type":"list_monitors"}"#).is_ok());
+    }
+
+    #[test]
+    fn require_confirmation_blocks_until_control_is_confirmed() {
+        let mut handler = InputHandler::new().unwrap();
+        handler.set_policy(crate::config::SecurityConfig {
+            require_control_confirmation: true,
+            ..Default::default()
+        });
+        assert!(handler
+            .process_json(r#"{"type":"key_down","key":"A"}"#)
+            .is_err());
+        handler.confirm_control();
+        assert!(handler
+            .process_json(r#"{"type":"session_config","target_fps":30}"#)
+            .is_ok());
     }
 }

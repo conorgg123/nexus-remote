@@ -39,7 +39,7 @@ use webrtc::track::track_local::track_local_static_sample::TrackLocalStaticSampl
 use webrtc::track::track_local::TrackLocal;
 
 use crate::capture::{CaptureConfig, ScreenCapturer};
-use crate::config::{Config, SecurityMode};
+use crate::config::{Config, SecurityConfig, SecurityMode};
 use crate::dashboard::{format_sas_for_display, DashboardState};
 use crate::encoder::{VideoCodec, VideoEncoder};
 use crate::input::InputHandler;
@@ -106,6 +106,41 @@ struct HostSecureState {
     pairing_verified: bool,
 }
 
+struct SessionPolicyRuntime {
+    policy: SecurityConfig,
+    created_at: std::time::Instant,
+    last_activity_at: std::time::Instant,
+}
+
+impl SessionPolicyRuntime {
+    fn new(policy: SecurityConfig) -> Self {
+        let now = std::time::Instant::now();
+        Self {
+            policy,
+            created_at: now,
+            last_activity_at: now,
+        }
+    }
+
+    fn reject_reason_at(&self, now: std::time::Instant) -> Option<&'static str> {
+        if timeout_expired(self.created_at, now, self.policy.session_timeout_mins) {
+            return Some("absolute session timeout expired");
+        }
+        if timeout_expired(self.last_activity_at, now, self.policy.idle_timeout_mins) {
+            return Some("idle session timeout expired");
+        }
+        None
+    }
+
+    fn record_activity_at(&mut self, now: std::time::Instant) {
+        self.last_activity_at = now;
+    }
+}
+
+fn timeout_expired(start: std::time::Instant, now: std::time::Instant, minutes: u32) -> bool {
+    minutes > 0 && now.duration_since(start) >= std::time::Duration::from_secs(minutes as u64 * 60)
+}
+
 impl HostSecureState {
     fn new(handshake: NoiseHandshake) -> Self {
         Self {
@@ -131,6 +166,11 @@ pub async fn run_session_loop(
     dashboard: Option<Arc<RwLock<DashboardState>>>,
     signaling_token: String,
 ) -> Result<()> {
+    {
+        let mut handler = input.lock().await;
+        handler.set_policy(config.security.clone());
+    }
+
     let device_id = security.device_id().to_string();
     let signaling_url =
         build_signaling_url_with_token(&config.rendezvous_server, &device_id, &signaling_token)?;
@@ -417,6 +457,9 @@ async fn start_session(
     }));
 
     let video_cancel = Arc::new(AtomicBool::new(false));
+    let session_policy = Arc::new(StdMutex::new(SessionPolicyRuntime::new(
+        config.security.clone(),
+    )));
 
     let session_control = Arc::new(StdMutex::new(SessionControl::new(
         &capture_config,
@@ -438,6 +481,7 @@ async fn start_session(
         let dashboard_for_dc = dashboard_for_dc.clone();
         let secure_state_for_dc = secure_state_for_dc.clone();
         let dc_for_reply = dc.clone();
+        let session_policy = session_policy.clone();
         Box::pin(async move {
             if label == "input" || label.is_empty() {
                 // Register the input channel on the handler so the host can push
@@ -482,11 +526,13 @@ async fn start_session(
                 }));
 
                 let dashboard_for_message = dashboard_for_dc.clone();
+                let session_policy_for_message = session_policy.clone();
                 dc.on_message(Box::new(move |msg: DataChannelMessage| {
                     let input_for_dc = input_for_dc.clone();
                     let dc_for_reply = dc_for_reply.clone();
                     let dashboard_for_message = dashboard_for_message.clone();
                     let secure_state_for_message = secure_state_for_dc.clone();
+                    let session_policy = session_policy_for_message.clone();
                     Box::pin(async move {
                         match decode_input_payload(
                             security_mode_for_dc,
@@ -496,6 +542,15 @@ async fn start_session(
                         .await
                         {
                             Ok(text) => {
+                                let now = std::time::Instant::now();
+                                {
+                                    let mut policy = session_policy.lock().unwrap();
+                                    if let Some(reason) = policy.reject_reason_at(now) {
+                                        warn!("Input rejected: {reason}");
+                                        return;
+                                    }
+                                    policy.record_activity_at(now);
+                                }
                                 if let Some(dash) = &dashboard_for_message {
                                     if let Ok(value) =
                                         serde_json::from_str::<serde_json::Value>(&text)
@@ -2812,6 +2867,30 @@ mod tests {
     fn ice_restart_offer_is_handled_without_replacing_session() {
         assert!(is_ice_restart_offer("ice-restart-offer"));
         assert!(!is_ice_restart_offer("offer"));
+    }
+
+    #[test]
+    fn session_policy_timeout_predicate_honors_zero_disabled() {
+        let start = std::time::Instant::now();
+        let later = start + std::time::Duration::from_secs(3600);
+        assert!(!timeout_expired(start, later, 0));
+        assert!(timeout_expired(start, later, 1));
+    }
+
+    #[test]
+    fn session_policy_runtime_reports_idle_before_activity_refresh() {
+        let mut runtime = SessionPolicyRuntime::new(SecurityConfig {
+            idle_timeout_mins: 1,
+            ..Default::default()
+        });
+        let start = runtime.created_at;
+        let expired_at = start + std::time::Duration::from_secs(61);
+        assert_eq!(
+            runtime.reject_reason_at(expired_at),
+            Some("idle session timeout expired")
+        );
+        runtime.record_activity_at(expired_at);
+        assert_eq!(runtime.reject_reason_at(expired_at), None);
     }
 
     #[tokio::test]

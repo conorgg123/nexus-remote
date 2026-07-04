@@ -70,6 +70,18 @@ pub struct SecurityConfig {
     /// Session timeout in minutes (0 = no timeout)
     pub session_timeout_mins: u32,
 
+    /// Idle timeout in minutes (0 = no timeout)
+    #[serde(default)]
+    pub idle_timeout_mins: u32,
+
+    /// View-only sessions can receive video but cannot control host input.
+    #[serde(default)]
+    pub view_only: bool,
+
+    /// Require host-side confirmation before accepting control input.
+    #[serde(default)]
+    pub require_control_confirmation: bool,
+
     /// Allow unattended access
     pub allow_unattended: bool,
 }
@@ -155,6 +167,9 @@ impl Default for SecurityConfig {
             mode: SecurityMode::Enforced,
             require_pairing: true,
             session_timeout_mins: 0,
+            idle_timeout_mins: 0,
+            view_only: false,
+            require_control_confirmation: false,
             allow_unattended: false,
         }
     }
@@ -258,6 +273,15 @@ mod tests {
         let config = Config::default();
         assert_eq!(config.display.target_fps, 60);
         assert_eq!(config.security.require_pairing, true);
+    }
+
+    #[test]
+    fn session_policy_defaults_to_control_allowed_without_confirmation() {
+        let config = Config::default();
+        assert!(!config.security.view_only);
+        assert!(!config.security.require_control_confirmation);
+        assert_eq!(config.security.idle_timeout_mins, 0);
+        assert_eq!(config.security.session_timeout_mins, 0);
     }
 
     #[test]
