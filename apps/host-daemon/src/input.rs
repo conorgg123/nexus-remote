@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex as StdMutex};
 use tracing::{debug, warn};
 
+use crate::clipboard_sync::ClipboardSyncState;
 use crate::config::SecurityConfig;
 use crate::file_transfer::{FileChunkMessage, FileTransferManager};
 use crate::session_control::SessionControl;
@@ -296,6 +297,7 @@ pub struct InputHandler {
     policy: SecurityConfig,
     control_confirmed: bool,
     file_transfer: FileTransferManager,
+    clipboard_sync: ClipboardSyncState,
     session_control: Option<Arc<StdMutex<SessionControl>>>,
     /// The input data channel for the active session, used to push async
     /// host events (monitors list, host errors) back to the mobile client.
@@ -312,6 +314,7 @@ impl InputHandler {
             policy: SecurityConfig::default(),
             control_confirmed: false,
             file_transfer: FileTransferManager::new(FileTransferManager::default_root()),
+            clipboard_sync: ClipboardSyncState::default(),
             session_control: None,
             input_dc: None,
         })
@@ -399,9 +402,22 @@ impl InputHandler {
                     );
                 }
                 self.clipboard_set(&text)?;
+                let _ = self.clipboard_sync.update_from_remote(text)?;
             }
             InputEvent::ClipboardGet => {
-                return Ok(Some(self.clipboard_get()?));
+                let text = self.clipboard_get()?;
+                let message = self
+                    .clipboard_sync
+                    .update_from_host(text.clone())?
+                    .unwrap_or_else(|| self.clipboard_sync.current());
+                return Ok(Some(
+                    serde_json::json!({
+                        "type": "clipboard",
+                        "text": message.text,
+                        "version": message.version,
+                    })
+                    .to_string(),
+                ));
             }
         }
 

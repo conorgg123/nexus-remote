@@ -2,7 +2,7 @@
 
 ## Current Phase: TestFlight Internal Beta + Public Nexus Endpoint Bring-Up
 
-**Last Updated:** 2026-07-04 @ 12:40 AM CDT
+**Last Updated:** 2026-07-04 @ 12:55 AM CDT
 
 ---
 
@@ -32,6 +32,7 @@
 | P5.4 Signed + hashed auto-update | Code-side done | Added an update manifest verifier that rejects SHA-256 mismatches and bad signatures before an update candidate can be accepted. Targeted update tests cover happy path, tampered bytes, and bad signature; full host `cargo test` and clippy passed. Apply/rollback runner remains behind production update feed wiring. |
 | P5.5 File transfer channel | Code-side done | Added chunked file transfer manager and `file_chunk` input-channel route with safe file names, resumable offset writes, finalization, progress replies, and overflow rejection. Targeted file-transfer tests, full host `cargo test`, and host clippy passed. |
 | P5.6 Audio streaming | Code-side done | Added host audio module with WASAPI/CoreAudio/PipeWire backend selection, Opus-ready stream config validation, and encoded audio frame packaging. Targeted audio tests, full host `cargo test`, and host clippy passed. Live audio capture/phone playback remains production device QA. |
+| P5.7 Persistent bi-directional clipboard | Code-side done | Added host clipboard sync state with versioning, duplicate suppression, 1 MiB guard, and structured clipboard replies for `clipboard_get`. Targeted clipboard sync tests, full host `cargo test`, and host clippy passed. |
 
 ---
 

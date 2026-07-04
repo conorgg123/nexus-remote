@@ -1,5 +1,17 @@
 # Changes Summary
 
+## 2026-07-04 00:55 CDT - P5.7 Persistent bi-directional clipboard
+
+- Added host clipboard sync state with monotonic versions, duplicate suppression, and 1 MiB payload guard.
+- Changed host clipboard-get replies to structured `clipboard` messages with text and version.
+- Persisted remote clipboard-set updates through the same sync state.
+
+Verification:
+
+- `cd apps/host-daemon && cargo test clipboard_sync` -> passed, 2 tests.
+- `cd apps/host-daemon && cargo test` -> passed, 78 unit tests + 7 benchmark tests + 14 E2EE integration tests + 7 pairing integration tests.
+- `cd apps/host-daemon && cargo clippy -- -D warnings -A dead_code -A clippy::all` -> passed.
+
 ## 2026-07-04 00:40 CDT - P5.6 Audio streaming scaffolding
 
 - Added host audio module with platform backend selection for WASAPI/CoreAudio/PipeWire.
