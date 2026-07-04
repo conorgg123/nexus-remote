@@ -2,7 +2,7 @@
 
 ## Current Phase: TestFlight Internal Beta + Public Nexus Endpoint Bring-Up
 
-**Last Updated:** 2026-07-03 @ 7:02 PM CDT
+**Last Updated:** 2026-07-03 @ 7:49 PM CDT
 
 ---
 
@@ -13,7 +13,7 @@
 | P0 gate | Done | Loopback harness and CI gate landed on `feature/P0-1-loopback-harness`; latest PR run green. |
 | P1.1 E2EE envelope spec | Done | Added `shared/proto/e2ee.md`; imported required source docs into this branch; verified Noise primitives are not wired into live `session.rs` / `network.rs` and demo mode still defaults true. |
 | P1.2 Host Noise handshake wiring | Done | Host creates `nexus-secure`, drives Noise XX responder, verifies encrypted pairing proof, derives SAS, gates capture/input in Enforced mode, decrypts input payloads, encrypts host replies/fallback video frames, and suppresses unwrapped RTP in Enforced mode. |
-| P1.3 Mobile Noise initiator + envelope | Pending | Next task. |
+| P1.3 Mobile Noise initiator + envelope | Done | Mobile uses Rust `snow` via flutter_rust_bridge/native-assets as Noise XX initiator, pins host static key from pairing lookup, sends encrypted pairing proof, wraps enforced-mode input/video data, and surfaces SAS/E2EE diagnostics. `flutter pub get`, `flutter analyze`, `flutter test`, Rust tests, and `flutter build ios --debug --no-codesign` passed. Android compile blocked locally by missing Android SDK. Manual host/mobile interop not run in this environment. |
 
 ---
 

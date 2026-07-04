@@ -10,6 +10,7 @@ void main() {
         'platform': 'windows',
         'status': 'online',
         'public_key': 'test-key',
+        'pairing_code': 'ABC123',
       };
 
       final device = Device.fromJson(json);
@@ -19,6 +20,8 @@ void main() {
       expect(device.platform, DevicePlatform.windows);
       expect(device.status, DeviceStatus.online);
       expect(device.localIp, '');
+      expect(device.publicKey, 'test-key');
+      expect(device.pairingCode, 'ABC123');
     });
 
     test('Device toJson produces valid JSON', () {
@@ -29,6 +32,7 @@ void main() {
         status: DeviceStatus.online,
         localIp: '192.168.1.1',
         publicKey: 'key123',
+        pairingCode: 'XYZ789',
       );
 
       final json = device.toJson();
@@ -37,6 +41,8 @@ void main() {
       expect(json['name'], 'My PC');
       expect(json['platform'], 'windows');
       expect(json['local_ip'], '192.168.1.1');
+      expect(json['public_key'], 'key123');
+      expect(json['pairing_code'], 'XYZ789');
     });
 
     test('Device copyWith creates modified copy', () {
@@ -47,10 +53,14 @@ void main() {
         status: DeviceStatus.online,
       );
 
-      final updated = device.copyWith(status: DeviceStatus.offline);
+      final updated = device.copyWith(
+        status: DeviceStatus.offline,
+        pairingCode: '012DEF',
+      );
 
       expect(updated.id, device.id);
       expect(updated.status, DeviceStatus.offline);
+      expect(updated.pairingCode, '012DEF');
     });
 
     test('DeviceStatus enum values', () {

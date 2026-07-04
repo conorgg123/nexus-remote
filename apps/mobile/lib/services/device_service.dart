@@ -17,11 +17,13 @@ class DeviceService {
   final Dio _dio;
 
   DeviceService()
-      : _dio = Dio(BaseOptions(
+    : _dio = Dio(
+        BaseOptions(
           connectTimeout: ServerConfig.requestTimeout,
           receiveTimeout: ServerConfig.requestTimeout,
           headers: {'Content-Type': 'application/json'},
-        ));
+        ),
+      );
 
   Future<String> getOrCreateClientId() async {
     final prefs = await SharedPreferences.getInstance();
@@ -36,8 +38,9 @@ class DeviceService {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getStringList(_devicesStorageKey) ?? [];
     return raw
-        .map((entry) =>
-            Device.fromJson(jsonDecode(entry) as Map<String, dynamic>))
+        .map(
+          (entry) => Device.fromJson(jsonDecode(entry) as Map<String, dynamic>),
+        )
         .toList();
   }
 
@@ -126,10 +129,7 @@ class DeviceService {
     try {
       final response = await _dio.post(
         '${ServerConfig.relayBaseUrl}/relay/token',
-        data: {
-          'device_id': deviceId,
-          'public_key': publicKey,
-        },
+        data: {'device_id': deviceId, 'public_key': publicKey},
       );
 
       if (response.statusCode == 200) {
@@ -163,8 +163,8 @@ final deviceServiceProvider = Provider((ref) {
 
 final devicesProvider =
     StateNotifierProvider<DevicesNotifier, AsyncValue<List<Device>>>((ref) {
-  return DevicesNotifier(ref.watch(deviceServiceProvider));
-});
+      return DevicesNotifier(ref.watch(deviceServiceProvider));
+    });
 
 class DevicesNotifier extends StateNotifier<AsyncValue<List<Device>>> {
   final DeviceService _service;
@@ -172,8 +172,10 @@ class DevicesNotifier extends StateNotifier<AsyncValue<List<Device>>> {
 
   DevicesNotifier(this._service) : super(const AsyncValue.loading()) {
     _load();
-    _refreshTimer =
-        Timer.periodic(const Duration(seconds: 30), (_) => refreshDevices());
+    _refreshTimer = Timer.periodic(
+      const Duration(seconds: 30),
+      (_) => refreshDevices(),
+    );
   }
 
   @override
@@ -218,7 +220,15 @@ class DevicesNotifier extends StateNotifier<AsyncValue<List<Device>>> {
     final updatedDevices = <Device>[];
     for (final device in current) {
       final info = await _service.getDevice(device.id);
-      updatedDevices.add(info ?? device.copyWith(status: DeviceStatus.offline));
+      final refreshed = info?.copyWith(
+        publicKey: (info.publicKey?.isNotEmpty ?? false)
+            ? info.publicKey
+            : device.publicKey,
+        pairingCode: device.pairingCode,
+      );
+      updatedDevices.add(
+        refreshed ?? device.copyWith(status: DeviceStatus.offline),
+      );
     }
 
     state = AsyncValue.data(updatedDevices);

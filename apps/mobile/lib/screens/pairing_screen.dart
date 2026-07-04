@@ -20,8 +20,10 @@ class PairingScreen extends ConsumerStatefulWidget {
 class _PairingScreenState extends ConsumerState<PairingScreen> {
   int _tabIndex = 0;
   MobileScannerController? _scannerController;
-  final List<TextEditingController> _digitControllers =
-      List.generate(6, (_) => TextEditingController());
+  final List<TextEditingController> _digitControllers = List.generate(
+    6,
+    (_) => TextEditingController(),
+  );
   final List<FocusNode> _focusNodes = List.generate(6, (_) => FocusNode());
 
   _PairingPhase _phase = _PairingPhase.idle;
@@ -72,7 +74,8 @@ class _PairingScreenState extends ConsumerState<PairingScreen> {
         ),
         title: const Text('Join Network'),
       ),
-      body: _phase == _PairingPhase.pairing ||
+      body:
+          _phase == _PairingPhase.pairing ||
               _phase == _PairingPhase.handshake ||
               _phase == _PairingPhase.encrypting
           ? _buildProgress()
@@ -134,11 +137,13 @@ class _PairingScreenState extends ConsumerState<PairingScreen> {
             child: Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Icon(icon,
-                    size: 18,
-                    color: selected
-                        ? NexusTheme.primary
-                        : NexusTheme.textSecondary),
+                Icon(
+                  icon,
+                  size: 18,
+                  color: selected
+                      ? NexusTheme.primary
+                      : NexusTheme.textSecondary,
+                ),
                 const SizedBox(width: 8),
                 Text(
                   label,
@@ -166,7 +171,9 @@ class _PairingScreenState extends ConsumerState<PairingScreen> {
             color: NexusTheme.surface,
             borderRadius: BorderRadius.circular(16),
             border: Border.all(
-                color: NexusTheme.primary.withValues(alpha: 0.5), width: 2),
+              color: NexusTheme.primary.withValues(alpha: 0.5),
+              width: 2,
+            ),
           ),
           clipBehavior: Clip.hardEdge,
           child: Stack(
@@ -236,8 +243,10 @@ class _PairingScreenState extends ConsumerState<PairingScreen> {
             minimumSize: const Size(double.infinity, 52),
             backgroundColor: NexusTheme.primary,
           ),
-          child: const Text('Pair',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+          child: const Text(
+            'Pair',
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+          ),
         ),
       ],
     );
@@ -273,8 +282,12 @@ class _PairingScreenState extends ConsumerState<PairingScreen> {
         ),
         inputFormatters: [
           FilteringTextInputFormatter.allow(RegExp(r'[A-Za-z0-9]')),
-          TextInputFormatter.withFunction((old, neu) => TextEditingValue(
-              text: neu.text.toUpperCase(), selection: neu.selection)),
+          TextInputFormatter.withFunction(
+            (old, neu) => TextEditingValue(
+              text: neu.text.toUpperCase(),
+              selection: neu.selection,
+            ),
+          ),
         ],
         onChanged: (value) {
           if (value.isNotEmpty && index < 5) {
@@ -290,7 +303,8 @@ class _PairingScreenState extends ConsumerState<PairingScreen> {
   }
 
   Widget _buildSecurityCards() {
-    final noiseConnected = _phase == _PairingPhase.success ||
+    final noiseConnected =
+        _phase == _PairingPhase.success ||
         _phase == _PairingPhase.encrypting ||
         _phase == _PairingPhase.pairing ||
         _rendezvousOnline;
@@ -355,10 +369,13 @@ class _PairingScreenState extends ConsumerState<PairingScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(title,
-                    style: const TextStyle(
-                        fontWeight: FontWeight.w600,
-                        color: NexusTheme.textPrimary)),
+                Text(
+                  title,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w600,
+                    color: NexusTheme.textPrimary,
+                  ),
+                ),
                 Text(subtitle, style: TextStyle(fontSize: 13, color: color)),
               ],
             ),
@@ -447,7 +464,9 @@ class _PairingScreenState extends ConsumerState<PairingScreen> {
         return;
       }
 
-      await ref.read(devicesProvider.notifier).addDevice(device);
+      await ref
+          .read(devicesProvider.notifier)
+          .addDevice(device.copyWith(pairingCode: code.toUpperCase()));
       setState(() => _phase = _PairingPhase.success);
 
       if (!mounted) return;
