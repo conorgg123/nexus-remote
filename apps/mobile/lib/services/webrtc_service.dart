@@ -1143,13 +1143,19 @@ class WebRTCSession {
       responderMessage: payload,
     );
     final pinned = _pinnedHostPublicKey;
-    if (pinned == null ||
-        !NoiseService.hostStaticMatches(
-          pinnedHostPublicKey: pinned,
-          remoteHostStatic: ready.hostStaticPublicKey,
-        )) {
-      _sendSecureError('Host identity mismatch');
-      _abortSecureSession('Host identity mismatch');
+    if (pinned == null) {
+      _sendSecureError('Host identity missing for E2EE');
+      _abortSecureSession('Host identity missing for E2EE');
+      return;
+    }
+    try {
+      NoiseService.requireMatchingHostStatic(
+        pinnedHostPublicKey: pinned,
+        remoteHostStatic: ready.hostStaticPublicKey,
+      );
+    } on HostIdentityMismatchException catch (e) {
+      _sendSecureError(e.message);
+      _abortSecureSession(e.message);
       return;
     }
 

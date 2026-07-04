@@ -1,5 +1,19 @@
 # Changes Summary
 
+## 2026-07-03 20:00 CDT - P1.4 Static key binding / anti-MITM
+
+- Added rendezvous regression coverage proving pairing-code lookup returns the host `public_key` and does not leak `pairing_code`.
+- Added host-side `require_noise_remote_static` guard so Enforced-mode Noise auth rejects missing or empty remote static keys before transport readiness.
+- Added host negative test for swapped mobile static key: valid pairing proof plus attacker static claim is rejected and the secure state stays unauthenticated.
+- Added mobile `HostIdentityMismatchException` and `NoiseService.requireMatchingHostStatic`; `webrtc_service.dart` now uses it to abort with exact user-visible `Host identity mismatch`.
+- Added mobile negative test for swapped host static key pinning.
+
+Verification:
+
+- `cd apps/host-daemon && cargo build && cargo test` -> passed. Existing warnings remain in `tests/pairing_integration.rs` (`unused variable: code`, unused `name` field) plus upstream `block v0.1.6` future-incompat warning.
+- `cd apps/mobile && flutter analyze && flutter test` -> passed, no analyzer issues, 45 tests.
+- `cd servers/rendezvous && go test ./...` -> passed.
+
 ## 2026-07-03 19:49 CDT - P1.3 Mobile Noise initiator + encrypted envelope
 
 - Implemented mobile Noise XX initiator with a Rust `nexus_noise` crate using `snow` and `flutter_rust_bridge` native-assets.

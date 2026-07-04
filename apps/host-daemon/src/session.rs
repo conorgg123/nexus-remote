@@ -45,8 +45,8 @@ use crate::encoder::{VideoCodec, VideoEncoder};
 use crate::input::InputHandler;
 use crate::security::{
     decode_app_data_frame, decode_secure_frame, derive_sas, encode_app_data_frame,
-    encode_secure_frame, AppDataKind, NoiseHandshake, SecureFrameType, SecureTransport,
-    SecurityContext,
+    encode_secure_frame, require_noise_remote_static, AppDataKind, NoiseHandshake, SecureFrameType,
+    SecureTransport, SecurityContext,
 };
 use crate::session_control::{SessionControl, StreamRegion};
 
@@ -693,9 +693,8 @@ async fn handle_secure_channel_message(
             let response = handshake.process_message(&payload)?;
             if handshake.is_finished() {
                 let handshake_hash = handshake.handshake_hash();
-                let peer_static_key = handshake
-                    .get_remote_public_key()
-                    .context("Noise remote static missing in Enforced host responder")?;
+                let peer_static_key =
+                    require_noise_remote_static(handshake.get_remote_public_key())?;
                 let sas = derive_sas(&handshake_hash);
                 let handshake = state.handshake.take().unwrap();
                 state.transport = Some(handshake.into_transport()?);
@@ -2638,10 +2637,70 @@ pub fn build_signaling_url(rendezvous_base: &str, device_id: &str) -> Result<Url
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::security::{pairing_proof, SecurityContext};
 
     #[test]
     fn test_signaling_url() {
         let url = build_signaling_url("http://127.0.0.1:18080", "abc").unwrap();
         assert!(url.as_str().contains("/api/v1/signaling/abc"));
+    }
+
+    #[tokio::test]
+    async fn swapped_mobile_static_key_aborts_host_auth() {
+        let mut host = SecurityContext::new_for_test("host-device");
+        let mobile = SecurityContext::new_for_test("mobile-device");
+        let attacker = SecurityContext::new_for_test("attacker-device");
+        let pairing_code = host.generate_pairing_code().code.clone();
+
+        let secure_state = Arc::new(Mutex::new(HostSecureState::new(
+            host.create_responder_handshake().unwrap(),
+        )));
+        let mut initiator = mobile.create_initiator_handshake().unwrap();
+
+        let msg1 = initiator.start_handshake().unwrap();
+        let (_, msg2) = handle_secure_channel_message(
+            &host,
+            &secure_state,
+            &encode_secure_frame(SecureFrameType::Handshake, &msg1),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        let msg3 = initiator.process_message(&msg2).unwrap().unwrap();
+        assert!(handle_secure_channel_message(
+            &host,
+            &secure_state,
+            &encode_secure_frame(SecureFrameType::Handshake, &msg3),
+        )
+        .await
+        .unwrap()
+        .is_none());
+
+        let handshake_hash = initiator.handshake_hash();
+        let proof = pairing_proof(pairing_code.as_bytes(), &handshake_hash);
+        let mut initiator_transport = initiator.into_transport().unwrap();
+        let auth = serde_json::json!({
+            "version": 1,
+            "device_id": "mobile-device",
+            "pairing_proof": BASE64.encode(proof),
+            "mobile_static_public_key": attacker.public_key(),
+        });
+        let auth_ciphertext = initiator_transport
+            .encrypt(auth.to_string().as_bytes())
+            .unwrap();
+
+        let err = handle_secure_channel_message(
+            &host,
+            &secure_state,
+            &encode_secure_frame(SecureFrameType::Auth, &auth_ciphertext),
+        )
+        .await
+        .unwrap_err();
+
+        assert!(err
+            .to_string()
+            .contains("mobile static key does not match Noise remote static"));
+        assert!(!secure_state.lock().await.is_ready());
     }
 }

@@ -41,6 +41,27 @@ void main() {
       expect(decoded.kind, NexusAppDataKind.videoFrame);
       expect(decoded.ciphertext, [1, 2, 3, 4]);
     });
+
+    test('rejects swapped host static key with user-visible reason', () {
+      final pinnedHostKey = base64Encode(
+        Uint8List.fromList(List.filled(32, 1)),
+      );
+      final attackerStatic = Uint8List.fromList(List.filled(32, 2));
+
+      expect(
+        () => NoiseService.requireMatchingHostStatic(
+          pinnedHostPublicKey: pinnedHostKey,
+          remoteHostStatic: attackerStatic,
+        ),
+        throwsA(
+          isA<HostIdentityMismatchException>().having(
+            (e) => e.message,
+            'message',
+            'Host identity mismatch',
+          ),
+        ),
+      );
+    });
   });
 
   group('Noise native helpers', () {
