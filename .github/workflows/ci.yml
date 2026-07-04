@@ -101,6 +101,11 @@ jobs:
       - name: Build release
         run: cargo build --release
 
+      - name: Sign Windows binary when secrets are present
+        if: runner.os == 'Windows'
+        shell: bash
+        run: ../../scripts/sign-host.sh windows target/release/nexus-host-daemon.exe
+
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
@@ -135,6 +140,15 @@ jobs:
 
       - name: Build host packages
         run: scripts/package-host.sh ${{ matrix.platform }} dist/host-${{ matrix.platform }}
+
+      - name: Sign/notarize host packages when secrets are present
+        if: matrix.platform == 'macos'
+        run: |
+          for artifact in dist/host-${{ matrix.platform }}/NexusHost-macOS.pkg dist/host-${{ matrix.platform }}/NexusHost-macOS.dmg; do
+            if [ -f "$artifact" ]; then
+              scripts/sign-host.sh macos "$artifact"
+            fi
+          done
 
       - name: Upload host package artifacts
         uses: actions/upload-artifact@v4
