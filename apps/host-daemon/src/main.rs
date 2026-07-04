@@ -9,6 +9,7 @@ mod audio;
 mod capture;
 mod capture_linux;
 mod capture_macos;
+mod clipboard_sync;
 mod config;
 mod dashboard;
 mod encoder;
