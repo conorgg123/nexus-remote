@@ -100,8 +100,10 @@ async fn test_device_lookup() {
         name: "Test PC".to_string(),
     };
 
+    assert_eq!(code, "ABC123");
     assert!(!response.device_id.is_empty());
     assert!(!response.public_key.is_empty());
+    assert_eq!(response.name, "Test PC");
 }
 
 /// Test handshake after lookup

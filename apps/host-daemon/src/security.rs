@@ -740,4 +740,16 @@ mod tests {
         let key = vec![7u8; 32];
         assert_eq!(require_noise_remote_static(Some(key.clone())).unwrap(), key);
     }
+
+    #[test]
+    fn pairing_proof_rejects_expired_pairing_code() {
+        let mut host = SecurityContext::new_for_test("host-device");
+        let pairing_code = host.generate_pairing_code().code.clone();
+        host.pairing_code.as_mut().unwrap().created_at =
+            std::time::Instant::now() - std::time::Duration::from_secs(601);
+
+        let proof = pairing_proof(pairing_code.as_bytes(), b"handshake-hash");
+
+        assert!(!host.verify_pairing_proof(&proof, b"handshake-hash"));
+    }
 }
