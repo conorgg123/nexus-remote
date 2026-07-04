@@ -1,5 +1,17 @@
 # Changes Summary
 
+## 2026-07-04 00:25 CDT - P5.5 File transfer channel
+
+- Added host chunked file-transfer manager with safe file names, offset writes, finalization, and progress responses.
+- Added `file_chunk` input-channel JSON route so encrypted sessions can carry file chunks over the existing secure app-data path.
+- Added tests for successful chunked finalize and overflow rejection.
+
+Verification:
+
+- `cd apps/host-daemon && cargo test file_transfer` -> passed, 2 tests.
+- `cd apps/host-daemon && cargo test` -> passed, 73 unit tests + 7 benchmark tests + 14 E2EE integration tests + 7 pairing integration tests.
+- `cd apps/host-daemon && cargo clippy -- -D warnings -A dead_code -A clippy::all` -> passed.
+
 ## 2026-07-04 00:10 CDT - P5.4 Signed + hashed update verifier
 
 - Added `apps/host-daemon/src/update.rs` with update manifest verification.

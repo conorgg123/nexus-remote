@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use tracing::{debug, warn};
 
 use crate::config::SecurityConfig;
+use crate::file_transfer::{FileChunkMessage, FileTransferManager};
 use crate::session_control::SessionControl;
 
 /// Input event types
@@ -294,6 +295,7 @@ pub struct InputHandler {
     rate_limiter: InputRateLimiter,
     policy: SecurityConfig,
     control_confirmed: bool,
+    file_transfer: FileTransferManager,
     session_control: Option<Arc<StdMutex<SessionControl>>>,
     /// The input data channel for the active session, used to push async
     /// host events (monitors list, host errors) back to the mobile client.
@@ -309,6 +311,7 @@ impl InputHandler {
             rate_limiter: InputRateLimiter::default(),
             policy: SecurityConfig::default(),
             control_confirmed: false,
+            file_transfer: FileTransferManager::new(FileTransferManager::default_root()),
             session_control: None,
             input_dc: None,
         })
@@ -489,6 +492,22 @@ impl InputHandler {
                     crate::window_list::focus_window(hwnd as isize)?;
                 }
                 Ok(None)
+            }
+            "file_chunk" => {
+                let chunk: FileChunkMessage =
+                    serde_json::from_value(value).context("parse file chunk")?;
+                let progress = self.file_transfer.accept_chunk(chunk)?;
+                Ok(Some(
+                    serde_json::json!({
+                        "type": "file_transfer_progress",
+                        "transfer_id": progress.transfer_id,
+                        "received_bytes": progress.received_bytes,
+                        "total_size": progress.total_size,
+                        "complete": progress.complete,
+                        "path": progress.path,
+                    })
+                    .to_string(),
+                ))
             }
             _ => Ok(None),
         }
