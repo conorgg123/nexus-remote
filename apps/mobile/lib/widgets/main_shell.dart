@@ -12,6 +12,7 @@ class MainShell extends StatelessWidget {
   int _indexFromLocation(String location) {
     if (location.startsWith('/recent')) return 1;
     if (location.startsWith('/settings')) return 2;
+    if (location.startsWith('/trust')) return 3;
     return 0;
   }
 
@@ -35,6 +36,9 @@ class MainShell extends StatelessWidget {
             case 2:
               context.go('/settings');
               break;
+            case 3:
+              context.go('/trust');
+              break;
           }
         },
         destinations: const [
@@ -53,6 +57,11 @@ class MainShell extends StatelessWidget {
             selectedIcon: Icon(Icons.settings),
             label: 'Settings',
           ),
+          NavigationDestination(
+            icon: Icon(Icons.verified_user_outlined),
+            selectedIcon: Icon(Icons.verified_user),
+            label: 'Trust',
+          ),
         ],
       ),
     );
@@ -64,11 +73,7 @@ class NexusAppHeader extends StatelessWidget {
   final VoidCallback? onJoinNetwork;
   final VoidCallback? onNotifications;
 
-  const NexusAppHeader({
-    super.key,
-    this.onJoinNetwork,
-    this.onNotifications,
-  });
+  const NexusAppHeader({super.key, this.onJoinNetwork, this.onNotifications});
 
   @override
   Widget build(BuildContext context) {
@@ -82,8 +87,11 @@ class NexusAppHeader extends StatelessWidget {
               gradient: NexusTheme.primaryGradient,
               borderRadius: BorderRadius.circular(12),
             ),
-            child: const Icon(Icons.shield_outlined,
-                color: Colors.white, size: 22),
+            child: const Icon(
+              Icons.shield_outlined,
+              color: Colors.white,
+              size: 22,
+            ),
           ),
           const SizedBox(width: 12),
           Expanded(
@@ -133,8 +141,10 @@ class NexusAppHeader extends StatelessWidget {
               style: OutlinedButton.styleFrom(
                 foregroundColor: NexusTheme.primary,
                 side: const BorderSide(color: NexusTheme.primary),
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 8,
+                ),
               ),
             ),
         ],
