@@ -5,6 +5,7 @@
 
 #![allow(dead_code)]
 
+mod audio;
 mod capture;
 mod capture_linux;
 mod capture_macos;
