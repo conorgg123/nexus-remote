@@ -11,6 +11,7 @@ mod capture_linux;
 mod capture_macos;
 mod clipboard_sync;
 mod config;
+mod copilot;
 mod dashboard;
 mod encoder;
 mod file_transfer;

@@ -2,7 +2,7 @@
 
 ## Current Phase: TestFlight Internal Beta + Public Nexus Endpoint Bring-Up
 
-**Last Updated:** 2026-07-04 @ 1:45 AM CDT
+**Last Updated:** 2026-07-04 @ 2:05 AM CDT
 
 ---
 
@@ -43,6 +43,12 @@
 | P7.3 Path selection + relay routing | Code-side done | Added host path-selection helper choosing lowest-latency direct/relay candidate with direct tie-breaker. |
 | P7.4 No-code connect UX | Doc/API foundation | Fabric roster exposes named devices for code-free owned-device lists; mobile UI binding remains follow-up. |
 | P7.5 One-command self-host stack | Done | Added `docker-compose.fabric.yml` and `docs/FABRIC-SELF-HOST.md` for rendezvous + relay + fabric bring-up. |
+| P8.1 Host action API over secure channel | Code-side done | Added Copilot action model for focus, click, type, command, and screen-region read with permission/audit events. |
+| P8.2 Screen understanding | Foundation done | Added window-title screen summary helper. Vision model integration remains provider-specific follow-up. |
+| P8.3 Planner + preview/confirm gate | Foundation done | Added plan preview object that marks action plans as confirmation-required. |
+| P8.4 Guardrails + audit log | Code-side done | Added read-only policy, command allowlist, destructive action classifier, and audit event tests. |
+| P8.5 BYO/local model option | Deferred UI | Guardrail layer is provider-neutral; settings UI for hosted/local endpoints remains follow-up. |
+| P8.6 Voice intent | Deferred optional | No code change; optional item remains later mobile STT integration. |
 
 ---
 
