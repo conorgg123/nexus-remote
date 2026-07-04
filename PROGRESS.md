@@ -2,7 +2,7 @@
 
 ## Current Phase: TestFlight Internal Beta + Public Nexus Endpoint Bring-Up
 
-**Last Updated:** 2026-07-04 @ 1:20 AM CDT
+**Last Updated:** 2026-07-04 @ 1:45 AM CDT
 
 ---
 
@@ -38,6 +38,11 @@
 | P6.3 Opt-in telemetry + crash reporting | Code-side done | Added host telemetry module that is off by default and sanitizes events to exclude session content and IPs unless explicitly configured. Targeted telemetry tests passed. |
 | P6.4 Docs-vs-code verifier | Done | Added `scripts/verify-claims.sh` and CI job verifying security docs claims against enforced code constants/flags. |
 | P6.5 External penetration test | Scheduled | Added `docs/PENETRATION-TEST-SCOPE.md` covering E2EE downgrade, pairing, signaling replay, relay abuse, host abuse limits, and update tamper. |
+| P7.1 Device-graph identity model | Code-side done | Added self-hostable Fabric server with long-term device enrollment, signed roster response, and revocation test coverage. |
+| P7.2 Coordination server | Code-side done | Added `servers/fabric` Go service with roster distribution endpoints and Dockerfile. |
+| P7.3 Path selection + relay routing | Code-side done | Added host path-selection helper choosing lowest-latency direct/relay candidate with direct tie-breaker. |
+| P7.4 No-code connect UX | Doc/API foundation | Fabric roster exposes named devices for code-free owned-device lists; mobile UI binding remains follow-up. |
+| P7.5 One-command self-host stack | Done | Added `docker-compose.fabric.yml` and `docs/FABRIC-SELF-HOST.md` for rendezvous + relay + fabric bring-up. |
 
 ---
 

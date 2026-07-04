@@ -20,6 +20,7 @@ mod input_macos;
 #[cfg(target_os = "macos")]
 mod macos_permissions;
 mod network;
+mod path_selection;
 mod security;
 mod session;
 mod session_control;

@@ -1,5 +1,18 @@
 # Changes Summary
 
+## 2026-07-04 01:45 CDT - Phase 7 Fabric mesh foundation
+
+- Added `servers/fabric` self-hostable Go service for device enrollment, signed roster distribution, and revocation.
+- Added Fabric Dockerfile, `docker-compose.fabric.yml`, and self-host guide.
+- Added host path-selection helper for direct vs relay candidate choice.
+
+Verification:
+
+- `cd servers/fabric && go test ./...` -> passed.
+- `cd apps/host-daemon && cargo test path_selection` -> passed, 2 tests.
+- `cd apps/host-daemon && cargo test` -> passed, 82 unit tests + 7 benchmark tests + 14 E2EE integration tests + 7 pairing integration tests.
+- `cd apps/host-daemon && cargo clippy -- -D warnings -A dead_code -A clippy::all` -> passed.
+
 ## 2026-07-04 01:20 CDT - Phase 6 QA, observability, and docs truth
 
 - Added CI security-invariants checker for enforced defaults, mobile enforced default, release downgrade test presence, and integration regression wiring.
