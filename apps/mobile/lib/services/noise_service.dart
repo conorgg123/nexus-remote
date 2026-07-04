@@ -80,6 +80,17 @@ class NexusAppDataFrame {
   const NexusAppDataFrame({required this.kind, required this.ciphertext});
 }
 
+class HostIdentityMismatchException implements Exception {
+  final String message;
+
+  const HostIdentityMismatchException([
+    this.message = 'Host identity mismatch',
+  ]);
+
+  @override
+  String toString() => message;
+}
+
 class NoiseService {
   NoiseService._();
 
@@ -202,6 +213,21 @@ class NoiseService {
   }) {
     final pinned = base64Decode(pinnedHostPublicKey);
     return listEquals(pinned, remoteHostStatic);
+  }
+
+  static void requireMatchingHostStatic({
+    required String pinnedHostPublicKey,
+    required List<int> remoteHostStatic,
+  }) {
+    try {
+      if (hostStaticMatches(
+        pinnedHostPublicKey: pinnedHostPublicKey,
+        remoteHostStatic: remoteHostStatic,
+      )) {
+        return;
+      }
+    } catch (_) {}
+    throw const HostIdentityMismatchException();
   }
 
   @visibleForTesting

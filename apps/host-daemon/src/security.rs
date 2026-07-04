@@ -508,6 +508,16 @@ pub fn derive_sas(handshake_hash: &[u8]) -> String {
     format!("{number:06}")
 }
 
+/// Require a non-empty Noise remote static key before Enforced-mode auth can proceed.
+pub fn require_noise_remote_static(remote_static: Option<Vec<u8>>) -> Result<Vec<u8>> {
+    let key = remote_static.context("Noise remote static missing in Enforced host responder")?;
+    anyhow::ensure!(
+        !key.is_empty(),
+        "Noise remote static missing in Enforced host responder"
+    );
+    Ok(key)
+}
+
 pub fn encode_secure_frame(frame_type: SecureFrameType, payload: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(SECURE_FRAME_HEADER_LEN + payload.len());
     out.push(frame_type as u8);
@@ -720,5 +730,14 @@ mod tests {
         assert_ne!(ciphertext, br#"{"type":"mouse_move"}"#);
         let plaintext = responder_transport.decrypt(&ciphertext).unwrap();
         assert_eq!(plaintext, br#"{"type":"mouse_move"}"#);
+    }
+
+    #[test]
+    fn rejects_missing_or_empty_noise_remote_static_key() {
+        assert!(require_noise_remote_static(None).is_err());
+        assert!(require_noise_remote_static(Some(Vec::new())).is_err());
+
+        let key = vec![7u8; 32];
+        assert_eq!(require_noise_remote_static(Some(key.clone())).unwrap(), key);
     }
 }
