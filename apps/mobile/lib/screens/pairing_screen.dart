@@ -451,7 +451,11 @@ class _PairingScreenState extends ConsumerState<PairingScreen> {
 
     try {
       final service = ref.read(deviceServiceProvider);
-      final device = await service.lookupByPairingCode(code);
+      final clientId = await service.getOrCreateClientId();
+      final device = await service.lookupByPairingCode(
+        code,
+        clientId: clientId,
+      );
 
       if (!mounted) return;
 

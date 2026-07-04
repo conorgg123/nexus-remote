@@ -50,10 +50,13 @@ class DeviceService {
     await prefs.setStringList(_devicesStorageKey, encoded);
   }
 
-  Future<Device?> lookupByPairingCode(String code) async {
+  Future<Device?> lookupByPairingCode(String code, {String? clientId}) async {
     try {
+      final query = clientId == null || clientId.isEmpty
+          ? ''
+          : '?client_id=${Uri.encodeQueryComponent(clientId)}';
       final response = await _dio.get(
-        '${ServerConfig.rendezvousBaseUrl}/devices/lookup/${code.toUpperCase()}',
+        '${ServerConfig.rendezvousBaseUrl}/devices/lookup/${code.toUpperCase()}$query',
       );
 
       if (response.statusCode == 200) {
@@ -225,6 +228,9 @@ class DevicesNotifier extends StateNotifier<AsyncValue<List<Device>>> {
             ? info.publicKey
             : device.publicKey,
         pairingCode: device.pairingCode,
+        signalingToken: (info.signalingToken?.isNotEmpty ?? false)
+            ? info.signalingToken
+            : device.signalingToken,
       );
       updatedDevices.add(
         refreshed ?? device.copyWith(status: DeviceStatus.offline),

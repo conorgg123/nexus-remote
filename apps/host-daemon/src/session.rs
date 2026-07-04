@@ -129,16 +129,14 @@ pub async fn run_session_loop(
     capture_config: CaptureConfig,
     input: Arc<Mutex<InputHandler>>,
     dashboard: Option<Arc<RwLock<DashboardState>>>,
+    signaling_token: String,
 ) -> Result<()> {
     let device_id = security.device_id().to_string();
-    let base = config.rendezvous_server.trim_end_matches('/');
-    let ws_base = base
-        .replacen("https://", "wss://", 1)
-        .replacen("http://", "ws://", 1);
-    let signaling_url = format!("{ws_base}{SIGNALING_PATH}/{device_id}");
+    let signaling_url =
+        build_signaling_url_with_token(&config.rendezvous_server, &device_id, &signaling_token)?;
 
     info!("Connecting signaling WebSocket: {signaling_url}");
-    let (ws_stream, _) = connect_async(&signaling_url)
+    let (ws_stream, _) = connect_async(signaling_url.as_str())
         .await
         .context("Failed to connect signaling WebSocket")?;
     if let Some(dash) = &dashboard {
@@ -2670,13 +2668,23 @@ fn short_id(id: &str) -> String {
 }
 
 pub fn build_signaling_url(rendezvous_base: &str, device_id: &str) -> Result<Url> {
+    build_signaling_url_with_token(rendezvous_base, device_id, "")
+}
+
+pub fn build_signaling_url_with_token(
+    rendezvous_base: &str,
+    device_id: &str,
+    signaling_token: &str,
+) -> Result<Url> {
     let base = rendezvous_base.trim_end_matches('/');
     let ws_base = base
         .replacen("https://", "wss://", 1)
         .replacen("http://", "ws://", 1);
-    Ok(Url::parse(&format!(
-        "{ws_base}{SIGNALING_PATH}/{device_id}"
-    ))?)
+    let mut url = Url::parse(&format!("{ws_base}{SIGNALING_PATH}/{device_id}"))?;
+    if !signaling_token.is_empty() {
+        url.query_pairs_mut().append_pair("token", signaling_token);
+    }
+    Ok(url)
 }
 
 #[cfg(test)]
@@ -2688,6 +2696,16 @@ mod tests {
     fn test_signaling_url() {
         let url = build_signaling_url("http://127.0.0.1:18080", "abc").unwrap();
         assert!(url.as_str().contains("/api/v1/signaling/abc"));
+    }
+
+    #[test]
+    fn signaling_url_includes_auth_token() {
+        let url = build_signaling_url_with_token("http://127.0.0.1:18080", "abc", "signed token")
+            .unwrap();
+        assert_eq!(
+            url.query_pairs().find(|(key, _)| key == "token").unwrap().1,
+            "signed token"
+        );
     }
 
     #[tokio::test]

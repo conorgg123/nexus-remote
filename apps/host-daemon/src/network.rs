@@ -64,6 +64,7 @@ impl ConnectionState {
 pub struct RegistrationInfo {
     pub pairing_code: String,
     pub expires_in: u64,
+    pub signaling_token: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -71,6 +72,8 @@ struct RegisterResponse {
     success: bool,
     pairing_code: String,
     expires_in: u64,
+    #[serde(default)]
+    signaling_token: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -691,6 +694,7 @@ impl NetworkManager {
         Ok(RegistrationInfo {
             pairing_code: reg.pairing_code,
             expires_in: reg.expires_in as u64,
+            signaling_token: reg.signaling_token,
         })
     }
 }

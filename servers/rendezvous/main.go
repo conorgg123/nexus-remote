@@ -9,12 +9,16 @@
 package main
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -28,20 +32,22 @@ type Config struct {
 	Port            int           `json:"port"`
 	PairingCodeTTL  time.Duration `json:"pairing_code_ttl"`
 	CleanupInterval time.Duration `json:"cleanup_interval"`
+	SignalingSecret string        `json:"signaling_secret"`
 }
 
 // Device represents a registered device
 type Device struct {
-	ID          string    `json:"id"`
-	PublicKey   string    `json:"public_key"`
-	PairingCode string    `json:"pairing_code,omitempty"`
-	Name        string    `json:"name"`
-	Platform    string    `json:"platform"`
-	LocalIP     string    `json:"local_ip,omitempty"`
-	Status      string    `json:"status"`
-	RegisteredAt time.Time `json:"registered_at"`
-	LastSeen    time.Time `json:"last_seen"`
-	ExpiresAt   time.Time `json:"expires_at,omitempty"`
+	ID             string    `json:"id"`
+	PublicKey      string    `json:"public_key"`
+	PairingCode    string    `json:"pairing_code,omitempty"`
+	Name           string    `json:"name"`
+	Platform       string    `json:"platform"`
+	LocalIP        string    `json:"local_ip,omitempty"`
+	Status         string    `json:"status"`
+	SignalingToken string    `json:"signaling_token,omitempty"`
+	RegisteredAt   time.Time `json:"registered_at"`
+	LastSeen       time.Time `json:"last_seen"`
+	ExpiresAt      time.Time `json:"expires_at,omitempty"`
 }
 
 // SignalingMessage for WebRTC signaling
@@ -55,16 +61,19 @@ type SignalingMessage struct {
 
 // Server is the rendezvous server
 type Server struct {
-	config     Config
-	devices    map[string]*Device      // by device ID
-	byPairing  map[string]*Device      // by pairing code
-	conns      map[string]*websocket.Conn // WebSocket connections by device ID
-	mu         sync.RWMutex
-	upgrader   websocket.Upgrader
+	config    Config
+	devices   map[string]*Device         // by device ID
+	byPairing map[string]*Device         // by pairing code
+	conns     map[string]*websocket.Conn // WebSocket connections by device ID
+	mu        sync.RWMutex
+	upgrader  websocket.Upgrader
 }
 
 // NewServer creates a new rendezvous server
 func NewServer(config Config) *Server {
+	if config.SignalingSecret == "" {
+		config.SignalingSecret = "dev-signaling-secret-change-me"
+	}
 	return &Server{
 		config:    config,
 		devices:   make(map[string]*Device),
@@ -126,9 +135,10 @@ func (s *Server) RegisterDevice(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{
-		"success":      true,
-		"pairing_code": pairingCode,
-		"expires_in":   int(s.config.PairingCodeTTL.Seconds()),
+		"success":         true,
+		"pairing_code":    pairingCode,
+		"expires_in":      int(s.config.PairingCodeTTL.Seconds()),
+		"signaling_token": s.issueSignalingToken(req.DeviceID, time.Now().Add(s.config.PairingCodeTTL)),
 	})
 }
 
@@ -162,6 +172,9 @@ func (s *Server) LookupByPairingCode(w http.ResponseWriter, r *http.Request) {
 		LocalIP:   device.LocalIP,
 		Status:    device.Status,
 		LastSeen:  device.LastSeen,
+	}
+	if clientID := r.URL.Query().Get("client_id"); clientID != "" {
+		response.SignalingToken = s.issueSignalingToken(clientID, time.Now().Add(s.config.PairingCodeTTL))
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -216,6 +229,10 @@ func (s *Server) Heartbeat(w http.ResponseWriter, r *http.Request) {
 func (s *Server) SignalingWebSocket(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	deviceID := vars["id"]
+	if !s.validateSignalingToken(deviceID, r.URL.Query().Get("token"), time.Now()) {
+		http.Error(w, "signaling token invalid", http.StatusUnauthorized)
+		return
+	}
 
 	conn, err := s.upgrader.Upgrade(w, r, nil)
 	if err != nil {
@@ -274,6 +291,28 @@ func (s *Server) SignalingWebSocket(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (s *Server) issueSignalingToken(deviceID string, expiresAt time.Time) string {
+	expiry := expiresAt.Unix()
+	body := fmt.Sprintf("%d:%s", expiry, deviceID)
+	mac := hmac.New(sha256.New, []byte(s.config.SignalingSecret))
+	mac.Write([]byte(body))
+	sig := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	return fmt.Sprintf("%s:%s", body, sig)
+}
+
+func (s *Server) validateSignalingToken(deviceID, token string, now time.Time) bool {
+	parts := strings.Split(token, ":")
+	if len(parts) != 3 {
+		return false
+	}
+	expiry, err := strconv.ParseInt(parts[0], 10, 64)
+	if err != nil || now.Unix() > expiry || parts[1] != deviceID {
+		return false
+	}
+	expected := s.issueSignalingToken(deviceID, time.Unix(expiry, 0))
+	return hmac.Equal([]byte(expected), []byte(token))
+}
+
 // InfraStatus returns server status
 func (s *Server) InfraStatus(w http.ResponseWriter, r *http.Request) {
 	s.mu.RLock()
@@ -283,10 +322,10 @@ func (s *Server) InfraStatus(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{
-		"status":           "active",
+		"status":             "active",
 		"registered_devices": deviceCount,
 		"active_connections": connCount,
-		"uptime":           time.Since(startTime).String(),
+		"uptime":             time.Since(startTime).String(),
 	})
 }
 
@@ -335,6 +374,7 @@ func main() {
 		Port:            18080,
 		PairingCodeTTL:  10 * time.Minute,
 		CleanupInterval: 30 * time.Second,
+		SignalingSecret: os.Getenv("NEXUS_SIGNALING_SECRET"),
 	}
 
 	// Override port from environment
@@ -349,16 +389,16 @@ func main() {
 
 	// API routes
 	api := router.PathPrefix("/api/v1").Subrouter()
-	
+
 	// Device management (Tasks 019-021)
 	api.HandleFunc("/devices/register", server.RegisterDevice).Methods("POST")
 	api.HandleFunc("/devices/lookup/{code}", server.LookupByPairingCode).Methods("GET")
 	api.HandleFunc("/devices/{id}", server.GetDevice).Methods("GET")
 	api.HandleFunc("/devices/{id}/heartbeat", server.Heartbeat).Methods("POST")
-	
+
 	// WebRTC signaling
 	api.HandleFunc("/signaling/{id}", server.SignalingWebSocket)
-	
+
 	// Infrastructure status
 	api.HandleFunc("/infra/status", server.InfraStatus).Methods("GET")
 

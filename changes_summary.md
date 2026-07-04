@@ -1,5 +1,19 @@
 # Changes Summary
 
+## 2026-07-03 21:50 CDT - P2.8 Signaling authorization
+
+- Added HMAC-SHA256 signaling tokens to rendezvous registration and pairing lookup responses; tokens bind `device_id` + expiry to `NEXUS_SIGNALING_SECRET`.
+- Changed rendezvous signaling WebSocket to reject bare/invalid `device_id` connections with 401 before upgrade.
+- Plumbed host registration `signaling_token` into the host signaling WebSocket URL.
+- Plumbed mobile pairing lookup `client_id`, persisted `signaling_token` in saved devices, and appended it to mobile signaling WebSocket URLs.
+
+Verification:
+
+- `cd servers/rendezvous && go test ./...` -> passed.
+- `cd apps/host-daemon && cargo test` -> passed, 44 unit tests + 7 benchmark tests + 13 E2EE integration tests + 7 pairing integration tests.
+- `cd apps/mobile && flutter analyze --no-fatal-infos --no-fatal-warnings` -> passed, no issues.
+- `cd apps/mobile && flutter test` -> passed, 57 tests.
+
 ## 2026-07-03 21:25 CDT - P2.3 Client relay ICE / force-relay QA
 
 - Added mobile relay ICE parser coverage for standard `urls` TURN responses and `turn_*` token fields (`turn_udp_url`, `turn_tcp_url`, `turns_url`, `turn_username`, `turn_credential`).
