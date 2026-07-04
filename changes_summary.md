@@ -1,5 +1,17 @@
 # Changes Summary
 
+## 2026-07-04 00:10 CDT - P5.4 Signed + hashed update verifier
+
+- Added `apps/host-daemon/src/update.rs` with update manifest verification.
+- Verifier rejects artifact SHA-256 mismatch and signature mismatch before accepting an update candidate.
+- Added tests for valid update, tampered bytes, and bad signature.
+
+Verification:
+
+- `cd apps/host-daemon && cargo test update` -> passed, 3 tests.
+- `cd apps/host-daemon && cargo test` -> passed, 71 unit tests + 7 benchmark tests + 14 E2EE integration tests + 7 pairing integration tests.
+- `cd apps/host-daemon && cargo clippy -- -D warnings -A dead_code -A clippy::all` -> passed.
+
 ## 2026-07-03 23:55 CDT - P5.3 Code signing + notarization hooks
 
 - Added `scripts/sign-host.sh` for optional Windows Authenticode signing and macOS Developer ID signing/notarization/stapling.
