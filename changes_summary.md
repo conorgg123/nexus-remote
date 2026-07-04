@@ -1,5 +1,18 @@
 # Changes Summary
 
+## 2026-07-03 21:25 CDT - P2.3 Client relay ICE / force-relay QA
+
+- Added mobile relay ICE parser coverage for standard `urls` TURN responses and `turn_*` token fields (`turn_udp_url`, `turn_tcp_url`, `turns_url`, `turn_username`, `turn_credential`).
+- Filtered relay token data to `turn:` / `turns:` URLs only and require non-empty username + credential before adding relay ICE.
+- Added peer connection config helper that sets `iceTransportPolicy: relay` when the session is in relay-only / forced-relay QA mode.
+
+Verification:
+
+- `cd apps/mobile && flutter test test/relay_ice_config_test.dart` -> passed, 4 tests.
+- `cd apps/mobile && flutter analyze --no-fatal-infos --no-fatal-warnings` -> passed, no issues.
+- `cd apps/mobile && flutter test` -> passed, 55 tests.
+- Live forced-relay connectivity proof was not run locally; it requires host/phone network conditions or QA relay blocking.
+
 ## 2026-07-03 21:05 CDT - P1.9 Security regression suite / Phase 1 exit gate
 
 - Added host E2EE integration tests for encrypted input/video app-data frames, wrong and expired pairing-code rejection, swapped static-key detection, deterministic SAS vectors, and release-mode downgrade blocking.

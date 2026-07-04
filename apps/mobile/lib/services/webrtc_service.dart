@@ -345,6 +345,97 @@ class SessionConnectOptions {
   }
 }
 
+@visibleForTesting
+List<Map<String, dynamic>>? iceServersFromRelayTokenForTest(
+  Map<String, dynamic> tokenData,
+) => _iceServersFromRelayToken(tokenData);
+
+@visibleForTesting
+Map<String, dynamic> peerConnectionConfigForTest({
+  required List<Map<String, dynamic>> iceServers,
+  required bool forceRelayOnly,
+}) => _peerConnectionConfig(
+  iceServers: iceServers,
+  forceRelayOnly: forceRelayOnly,
+);
+
+Map<String, dynamic> _peerConnectionConfig({
+  required List<Map<String, dynamic>> iceServers,
+  required bool forceRelayOnly,
+}) {
+  final config = <String, dynamic>{
+    'iceServers': iceServers,
+    'sdpSemantics': 'unified-plan',
+  };
+  if (forceRelayOnly) {
+    config['iceTransportPolicy'] = 'relay';
+  }
+  return config;
+}
+
+List<Map<String, dynamic>>? _iceServersFromRelayToken(
+  Map<String, dynamic> tokenData,
+) {
+  final turnUrls = _relayTurnUrls(tokenData);
+  final username = _stringFromFirst(tokenData, const [
+    'username',
+    'turn_username',
+  ]);
+  final credential = _stringFromFirst(tokenData, const [
+    'credential',
+    'turn_credential',
+    'turn_password',
+    'password',
+  ]);
+
+  if (turnUrls.isEmpty || username == null || credential == null) return null;
+
+  return [
+    ...WebRTCSession._defaultIceServers(),
+    {'urls': turnUrls, 'username': username, 'credential': credential},
+  ];
+}
+
+List<String> _relayTurnUrls(Map<String, dynamic> tokenData) {
+  final urls = <String>[];
+  void addUrl(Object? value) {
+    if (value is String) {
+      final trimmed = value.trim();
+      if (trimmed.startsWith('turn:') || trimmed.startsWith('turns:')) {
+        urls.add(trimmed);
+      }
+    } else if (value is Iterable) {
+      for (final item in value) {
+        addUrl(item);
+      }
+    }
+  }
+
+  addUrl(tokenData['urls']);
+  addUrl(tokenData['turn_urls']);
+  for (final key in const [
+    'turn_url',
+    'turn_udp_url',
+    'turn_tcp_url',
+    'turn_tls_url',
+    'turns_url',
+  ]) {
+    addUrl(tokenData[key]);
+  }
+
+  return urls.toSet().toList(growable: false);
+}
+
+String? _stringFromFirst(Map<String, dynamic> data, List<String> keys) {
+  for (final key in keys) {
+    final value = data[key];
+    if (value is String && value.trim().isNotEmpty) {
+      return value.trim();
+    }
+  }
+  return null;
+}
+
 class WebRTCSession {
   final String hostDeviceId;
   final String clientId;
@@ -663,10 +754,12 @@ class WebRTCSession {
 
       _setState(SessionState.signaling);
 
-      _peerConnection = await createPeerConnection(<String, dynamic>{
-        'iceServers': _iceServers,
-        'sdpSemantics': 'unified-plan',
-      });
+      _peerConnection = await createPeerConnection(
+        _peerConnectionConfig(
+          iceServers: _iceServers,
+          forceRelayOnly: _forceRelayOnly,
+        ),
+      );
 
       _peerConnection!.onIceCandidate = (candidate) {
         if (candidate.candidate == null || candidate.candidate!.isEmpty) return;
@@ -898,28 +991,6 @@ class WebRTCSession {
     }
   }
 
-  List<Map<String, dynamic>>? _iceServersFromRelayToken(
-    Map<String, dynamic> tokenData,
-  ) {
-    final urls = tokenData['urls'];
-    if (urls is! List) return null;
-
-    final turnUrls = urls
-        .whereType<String>()
-        .where((url) => url.isNotEmpty)
-        .toList();
-    if (turnUrls.isEmpty) return null;
-
-    return [
-      ..._defaultIceServers(),
-      {
-        'urls': turnUrls,
-        'username': tokenData['username'],
-        'credential': tokenData['credential'],
-      },
-    ];
-  }
-
   Future<bool> _tryRelayFallback() async {
     if (_useRelay || _connectOptions.preferredTransport == 'p2p') return false;
 
@@ -937,6 +1008,9 @@ class WebRTCSession {
     await connect(afterRelay: true);
     return true;
   }
+
+  bool get _forceRelayOnly =>
+      _useRelay || _connectOptions.preferredTransport == 'relay';
 
   Future<void> _scheduleReconnect() async {
     if (_manualDisconnect) return;
