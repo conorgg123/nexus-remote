@@ -152,10 +152,15 @@ File _nativeNoiseDylib() {
   final matches = buildRoot
       .listSync(recursive: true)
       .whereType<File>()
-      .where((file) => file.path.endsWith('/libnexus_noise.dylib'))
+      .where(
+        (file) =>
+            file.path.endsWith('/libnexus_noise.dylib') ||
+            file.path.endsWith('/libnexus_noise.so') ||
+            file.path.endsWith('/nexus_noise.dll'),
+      )
       .toList();
   if (matches.isEmpty) {
-    throw StateError('native nexus_noise dylib was not built');
+    throw StateError('native nexus_noise library was not built');
   }
   matches.sort((a, b) => b.lastModifiedSync().compareTo(a.lastModifiedSync()));
   return matches.first;

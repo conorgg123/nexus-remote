@@ -328,6 +328,15 @@ impl SecurityContext {
         }
     }
 
+    #[cfg(test)]
+    pub fn expire_pairing_code_for_test(&mut self) {
+        if let Some(code) = &mut self.pairing_code {
+            code.created_at = std::time::Instant::now()
+                .checked_sub(std::time::Duration::from_secs(PAIRING_CODE_EXPIRY_SECS + 1))
+                .unwrap_or_else(std::time::Instant::now);
+        }
+    }
+
     /// Get config directory
     fn get_config_dir() -> Result<PathBuf> {
         let dirs = directories::ProjectDirs::from("com", "nexus", "host-daemon")
@@ -516,6 +525,21 @@ pub fn require_noise_remote_static(remote_static: Option<Vec<u8>>) -> Result<Vec
         "Noise remote static missing in Enforced host responder"
     );
     Ok(key)
+}
+
+/// Require the authenticated peer claim to match the Noise remote static key.
+pub fn require_matching_noise_remote_static(
+    claimed_static_public_key_b64: &str,
+    remote_static: &[u8],
+) -> Result<()> {
+    let claimed_static = BASE64
+        .decode(claimed_static_public_key_b64.as_bytes())
+        .context("mobile_static_public_key is not base64")?;
+    anyhow::ensure!(
+        claimed_static == remote_static,
+        "mobile static key does not match Noise remote static"
+    );
+    Ok(())
 }
 
 pub fn encode_secure_frame(frame_type: SecureFrameType, payload: &[u8]) -> Vec<u8> {
