@@ -1,5 +1,17 @@
 # Changes Summary
 
+## 2026-07-04 02:55 CDT - P7.4 Mobile Fabric roster mapping
+
+- Added mobile Fabric roster/device models and service.
+- Mapped non-revoked named Fabric devices into regular mobile `Device` entries for code-free owned-device lists.
+- Added test coverage for signed roster parsing, revocation filtering, platform mapping, and public-key preservation.
+
+Verification:
+
+- `cd apps/mobile && flutter test test/fabric_service_test.dart` -> passed, 1 test.
+- `cd apps/mobile && flutter analyze --no-fatal-infos --no-fatal-warnings` -> passed.
+- `cd apps/mobile && flutter test` -> passed, 59 tests.
+
 ## 2026-07-04 02:25 CDT - Phase 9/10 UX polish and launch readiness
 
 - Added mobile Trust Center route/tab showing E2EE, SAS, transport, host identity, and permissions.

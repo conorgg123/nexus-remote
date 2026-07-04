@@ -2,7 +2,7 @@
 
 ## Current Phase: TestFlight Internal Beta + Public Nexus Endpoint Bring-Up
 
-**Last Updated:** 2026-07-04 @ 2:25 AM CDT
+**Last Updated:** 2026-07-04 @ 2:55 AM CDT
 
 ---
 
@@ -41,7 +41,7 @@
 | P7.1 Device-graph identity model | Code-side done | Added self-hostable Fabric server with long-term device enrollment, signed roster response, and revocation test coverage. |
 | P7.2 Coordination server | Code-side done | Added `servers/fabric` Go service with roster distribution endpoints and Dockerfile. |
 | P7.3 Path selection + relay routing | Code-side done | Added host path-selection helper choosing lowest-latency direct/relay candidate with direct tie-breaker. |
-| P7.4 No-code connect UX | Doc/API foundation | Fabric roster exposes named devices for code-free owned-device lists; mobile UI binding remains follow-up. |
+| P7.4 No-code connect UX | Code-side done | Added mobile Fabric roster parser/service that maps signed active named devices into regular `Device` entries for code-free owned-device lists. `flutter test test/fabric_service_test.dart`, mobile analyze, and full mobile `flutter test` passed. |
 | P7.5 One-command self-host stack | Done | Added `docker-compose.fabric.yml` and `docs/FABRIC-SELF-HOST.md` for rendezvous + relay + fabric bring-up. |
 | P8.1 Host action API over secure channel | Code-side done | Added Copilot action model for focus, click, type, command, and screen-region read with permission/audit events. |
 | P8.2 Screen understanding | Foundation done | Added window-title screen summary helper. Vision model integration remains provider-specific follow-up. |
