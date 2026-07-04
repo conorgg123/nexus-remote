@@ -78,10 +78,10 @@ pub struct SecurityConfig {
 #[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum SecurityMode {
-    /// Plain WebRTC/DTLS app payloads for local development until P1.8.
-    #[default]
+    /// Plain WebRTC/DTLS app payloads for local development only.
     Demo,
     /// Noise-authenticated app payloads; capture/input wait for auth.
+    #[default]
     Enforced,
 }
 
@@ -152,7 +152,7 @@ impl Default for NetworkConfig {
 impl Default for SecurityConfig {
     fn default() -> Self {
         Self {
-            mode: SecurityMode::Demo,
+            mode: SecurityMode::Enforced,
             require_pairing: true,
             session_timeout_mins: 0,
             allow_unattended: false,
@@ -191,11 +191,25 @@ impl Config {
                 SecurityMode::Demo
             };
         }
+        self.security.mode =
+            Self::effective_security_mode_for_build(self.security.mode, !cfg!(debug_assertions));
     }
 
     /// Effective session security mode after env overrides are applied.
     pub fn security_mode(&self) -> SecurityMode {
-        self.security.mode
+        Self::effective_security_mode_for_build(self.security.mode, !cfg!(debug_assertions))
+    }
+
+    /// Release builds hard-disable plaintext demo transport.
+    pub fn effective_security_mode_for_build(
+        configured: SecurityMode,
+        release_build: bool,
+    ) -> SecurityMode {
+        if release_build {
+            SecurityMode::Enforced
+        } else {
+            configured
+        }
     }
 
     /// Load configuration from file
@@ -247,10 +261,22 @@ mod tests {
     }
 
     #[test]
-    fn security_mode_defaults_to_demo_until_p1_8() {
+    fn security_mode_defaults_to_enforced_after_p1_8() {
         std::env::remove_var("NEXUS_SECURITY_MODE");
         std::env::remove_var("NEXUS_DEMO_MODE");
         let config = Config::default();
-        assert_eq!(config.security_mode(), SecurityMode::Demo);
+        assert_eq!(config.security_mode(), SecurityMode::Enforced);
+    }
+
+    #[test]
+    fn demo_mode_env_is_local_dev_only() {
+        assert_eq!(
+            Config::effective_security_mode_for_build(SecurityMode::Demo, false),
+            SecurityMode::Demo
+        );
+        assert_eq!(
+            Config::effective_security_mode_for_build(SecurityMode::Demo, true),
+            SecurityMode::Enforced
+        );
     }
 }

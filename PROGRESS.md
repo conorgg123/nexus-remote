@@ -2,7 +2,7 @@
 
 ## Current Phase: TestFlight Internal Beta + Public Nexus Endpoint Bring-Up
 
-**Last Updated:** 2026-07-03 @ 8:20 PM CDT
+**Last Updated:** 2026-07-03 @ 8:30 PM CDT
 
 ---
 
@@ -18,6 +18,7 @@
 | P1.5 Pairing proof data-path gate | Done | Host Enforced mode requires encrypted auth proof before capture/input readiness, closes the peer on auth failure, drops sessions missing proof after the nexus-secure timeout, rejects expired pairing codes, and tests valid/wrong/expired/missing proof paths. `cargo build && cargo test && cargo clippy -- -D warnings` passed. |
 | P1.6 SAS UX | Done | Host dashboard/status API/logs expose the current 6-digit SAS as `### ###`; mobile shows the same format in the session UI and blocks outbound input behind one-tap `These match` confirmation for the current pinned host key. `cargo build`, `cargo test`, `flutter analyze`, and `flutter test` passed. Live phone/dashboard visual match skipped per user instruction to disregard human check for now. |
 | P1.7 Persistent trust store | Done | Mobile persists TOFU host static keys after SAS confirmation, skips the prompt for a matching known key, blocks/re-prompts with `Host identity changed` when the current key differs, and records trusted recent-device metadata only after confirmation. `cargo build`, `cargo test`, `flutter analyze`, and `flutter test` passed. Host-side known-client reconnect remains deferred because it was optional and no remember-device control exists yet. |
+| P1.8 Enforced default | Done | Host and mobile now default to Enforced; demo/plaintext mode is debug-local only and hard-disabled in release builds. Dashboard shows `E2EE pending` / `E2EE active`, SAS, and transport instead of demo wording. `cargo build --release`, `cargo test`, `flutter test`, and `flutter build ios --debug --no-codesign` passed. Fresh-install live encrypted session skipped per user instruction to disregard human checks for now. |
 
 ---
 

@@ -1,5 +1,25 @@
 # Changes Summary
 
+## 2026-07-03 20:30 CDT - P1.8 Enforced default / release plaintext hard-disable
+
+- Flipped host `SecurityMode` default to `Enforced`; plaintext `Demo` is now local-debug only and coerced to `Enforced` in release builds.
+- Flipped mobile security default to `Enforced`; demo mode is accepted only for local debug builds and is hard-disabled in release.
+- Updated dashboard security UI from demo-mode wording to `E2EE pending` / `E2EE active`, current SAS, and transport (`P2P` / `Relay`).
+- Mobile continues refusing outbound input until secure transport is active in Enforced mode.
+- Added tests for Enforced defaults, release demo hard-disable, and dashboard E2EE/transport status.
+
+Verification:
+
+- `cd apps/host-daemon && cargo test config::tests` -> passed, 3 tests.
+- `cd apps/host-daemon && cargo test dashboard::tests::dashboard_security_status_tracks_e2ee_session_state` -> passed, 1 test.
+- `cd apps/mobile && flutter test test/noise_service_test.dart --plain-name "mobile security mode"` -> passed, 1 test.
+- `cd apps/mobile && flutter test test/noise_service_test.dart --plain-name "mobile demo mode"` -> passed, 1 test.
+- `cd apps/host-daemon && cargo build --release` -> passed.
+- `cd apps/host-daemon && cargo test` -> passed, 43 unit tests + 7 benchmark tests + 7 pairing integration tests.
+- `cd apps/mobile && flutter test` -> passed, 51 tests.
+- `cd apps/mobile && flutter build ios --debug --no-codesign` -> passed, produced `build/ios/iphoneos/Runner.app`.
+- Fresh-install live encrypted session was not run locally because no live paired device session is attached; user said to disregard human checks for now.
+
 ## 2026-07-03 20:20 CDT - P1.7 Persistent trust store (TOFU / known devices)
 
 - Added a mobile `HostTrustStore` backed by `SharedPreferences`, storing `{hostDeviceId -> hostStaticPublicKey, trustedAt}` after SAS confirmation.

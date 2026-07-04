@@ -609,9 +609,12 @@ impl SecureTransport {
 
 /// Returns true when Noise E2EE is deferred (demo mode).
 pub fn demo_mode_enabled() -> bool {
+    if !cfg!(debug_assertions) {
+        return false;
+    }
     match std::env::var("NEXUS_DEMO_MODE") {
         Ok(v) => v != "0" && !v.eq_ignore_ascii_case("false"),
-        Err(_) => true,
+        Err(_) => false,
     }
 }
 
