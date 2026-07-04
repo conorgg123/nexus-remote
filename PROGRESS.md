@@ -2,7 +2,7 @@
 
 ## Current Phase: TestFlight Internal Beta + Public Nexus Endpoint Bring-Up
 
-**Last Updated:** 2026-07-03 @ 10:20 PM CDT
+**Last Updated:** 2026-07-03 @ 10:35 PM CDT
 
 ---
 
@@ -23,6 +23,7 @@
 | P2.3 Client relay ICE | Done | Mobile now accepts standard `urls` TURN tokens plus `turn_*` relay token fields, rejects non-TURN or credentialless relay responses, and sets `iceTransportPolicy: relay` for relay-only/forced-relay QA sessions. `flutter analyze --no-fatal-infos --no-fatal-warnings`, `flutter test test/relay_ice_config_test.dart`, and full `flutter test` passed. Live forced-relay connectivity proof remains a physical/network QA gate. |
 | P2.8 Signaling authorization | Done | Rendezvous issues HMAC-signed signaling tokens at host registration and mobile pairing lookup, rejects bare/invalid WebSocket device IDs, and host/mobile append the signed token to signaling URLs. `go test ./...`, host `cargo test`, mobile `flutter analyze --no-fatal-infos --no-fatal-warnings`, and mobile `flutter test` passed. |
 | P3.4/P3.7/P3.8 Media hardening | In progress | Added static-frame suppression so unchanged captures are not re-encoded every tick except periodic refresh, changed mobile disconnect recovery to attempt ICE restart before full reconnect, added host in-place `ice-restart-offer` handling, and documented automated perf guards in `docs/WINDOWS-COMPAT.md`. Host `cargo test` and mobile `flutter analyze --no-fatal-infos --no-fatal-warnings && flutter test` passed. Full Phase 3 exit gate still needs live Windows/phone latency, CPU, and relay video proof. |
+| P4.5 Tray/auto-start abstraction | Done | Host auto-start now delegates through an `AutoStartBackend` trait: Windows keeps registry Run-key behavior, macOS writes a launchd LaunchAgent, and Linux writes a systemd user service. Host `cargo test` passed. |
 
 ---
 
