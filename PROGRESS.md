@@ -2,7 +2,7 @@
 
 ## Current Phase: TestFlight Internal Beta + Public Nexus Endpoint Bring-Up
 
-**Last Updated:** 2026-07-03 @ 8:12 PM CDT
+**Last Updated:** 2026-07-03 @ 8:20 PM CDT
 
 ---
 
@@ -17,6 +17,7 @@
 | P1.4 Static key binding / anti-MITM | Done | Rendezvous lookup public-key behavior is covered by Go test, mobile rejects swapped host static keys with user-visible `Host identity mismatch`, and host rejects missing/empty Noise remote statics plus mismatched claimed mobile statics before auth readiness. `cargo build && cargo test`, `flutter analyze && flutter test`, and rendezvous `go test ./...` passed. |
 | P1.5 Pairing proof data-path gate | Done | Host Enforced mode requires encrypted auth proof before capture/input readiness, closes the peer on auth failure, drops sessions missing proof after the nexus-secure timeout, rejects expired pairing codes, and tests valid/wrong/expired/missing proof paths. `cargo build && cargo test && cargo clippy -- -D warnings` passed. |
 | P1.6 SAS UX | Done | Host dashboard/status API/logs expose the current 6-digit SAS as `### ###`; mobile shows the same format in the session UI and blocks outbound input behind one-tap `These match` confirmation for the current pinned host key. `cargo build`, `cargo test`, `flutter analyze`, and `flutter test` passed. Live phone/dashboard visual match skipped per user instruction to disregard human check for now. |
+| P1.7 Persistent trust store | Done | Mobile persists TOFU host static keys after SAS confirmation, skips the prompt for a matching known key, blocks/re-prompts with `Host identity changed` when the current key differs, and records trusted recent-device metadata only after confirmation. `cargo build`, `cargo test`, `flutter analyze`, and `flutter test` passed. Host-side known-client reconnect remains deferred because it was optional and no remember-device control exists yet. |
 
 ---
 

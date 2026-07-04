@@ -750,6 +750,7 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
   }
 
   Widget _buildSasVerificationOverlay(WebRTCSession session) {
+    final identityChanged = _diagnostics.e2eeHostIdentityChanged;
     return Positioned.fill(
       child: Material(
         color: Colors.black.withValues(alpha: 0.72),
@@ -783,10 +784,10 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
                     size: 30,
                   ),
                   const SizedBox(height: 12),
-                  const Text(
-                    'Verify SAS',
+                  Text(
+                    identityChanged ? 'Host identity changed' : 'Verify SAS',
                     textAlign: TextAlign.center,
-                    style: TextStyle(
+                    style: const TextStyle(
                       color: NexusTheme.textPrimary,
                       fontSize: 18,
                       fontWeight: FontWeight.w900,
@@ -805,10 +806,12 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
                     ),
                   ),
                   const SizedBox(height: 10),
-                  const Text(
-                    'Match this code with the host dashboard before input unlocks.',
+                  Text(
+                    identityChanged
+                        ? 'The saved host key changed. Match this code on the dashboard before trusting it.'
+                        : 'Match this code with the host dashboard before input unlocks.',
                     textAlign: TextAlign.center,
-                    style: TextStyle(
+                    style: const TextStyle(
                       color: NexusTheme.textSecondary,
                       fontSize: 13,
                       height: 1.35,
@@ -816,7 +819,7 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
                   ),
                   const SizedBox(height: 16),
                   FilledButton.icon(
-                    onPressed: session.confirmSasMatches,
+                    onPressed: () => unawaited(session.confirmSasMatches()),
                     icon: const Icon(Icons.check_circle_outline),
                     label: const Text('These match'),
                     style: FilledButton.styleFrom(

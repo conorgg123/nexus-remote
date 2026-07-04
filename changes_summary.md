@@ -1,5 +1,23 @@
 # Changes Summary
 
+## 2026-07-03 20:20 CDT - P1.7 Persistent trust store (TOFU / known devices)
+
+- Added a mobile `HostTrustStore` backed by `SharedPreferences`, storing `{hostDeviceId -> hostStaticPublicKey, trustedAt}` after SAS confirmation.
+- Changed mobile E2EE setup to fetch the freshest host public key when available, compare it against the stored TOFU key, and skip SAS confirmation only when the stored key matches the current pinned key.
+- Added changed-key handling: if a previously trusted host key differs, mobile blocks input, marks diagnostics as `identity_changed`, and shows a prominent "Host identity changed" SAS re-confirm prompt before trusting the new key.
+- Persisted trust back into recent-device metadata and stopped marking every connection as trusted before SAS confirmation.
+- Added tests for trust persistence, known-key skip, changed-key re-prompt, and diagnostics propagation.
+- Host-side known-client reconnect remains deferred because the prompt marks it optional and the current product has no "remember this device" control yet.
+
+Verification:
+
+- `cd apps/mobile && flutter test test/host_trust_store_test.dart` -> passed, 2 tests.
+- `cd apps/mobile && flutter test test/noise_service_test.dart --plain-name "SAS UX diagnostics carries SAS confirmation gate"` -> passed, 1 test.
+- `cd apps/mobile && flutter analyze` -> passed, no issues.
+- `cd apps/mobile && flutter test` -> passed, 49 tests.
+- `cd apps/host-daemon && cargo build` -> passed.
+- `cd apps/host-daemon && cargo test` -> passed, 41 unit tests + 7 benchmark tests + 7 pairing integration tests.
+
 ## 2026-07-03 20:12 CDT - P1.6 SAS UX on host dashboard + mobile session
 
 - Added host dashboard session SAS state, API snapshot field, security-page/dashboard rendering, and deduped activity-log entry `E2EE SAS ### ###`.
