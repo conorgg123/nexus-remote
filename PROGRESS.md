@@ -2,7 +2,7 @@
 
 ## Current Phase: TestFlight Internal Beta + Public Nexus Endpoint Bring-Up
 
-**Last Updated:** 2026-07-04 @ 12:55 AM CDT
+**Last Updated:** 2026-07-04 @ 1:20 AM CDT
 
 ---
 
@@ -33,6 +33,11 @@
 | P5.5 File transfer channel | Code-side done | Added chunked file transfer manager and `file_chunk` input-channel route with safe file names, resumable offset writes, finalization, progress replies, and overflow rejection. Targeted file-transfer tests, full host `cargo test`, and host clippy passed. |
 | P5.6 Audio streaming | Code-side done | Added host audio module with WASAPI/CoreAudio/PipeWire backend selection, Opus-ready stream config validation, and encoded audio frame packaging. Targeted audio tests, full host `cargo test`, and host clippy passed. Live audio capture/phone playback remains production device QA. |
 | P5.7 Persistent bi-directional clipboard | Code-side done | Added host clipboard sync state with versioning, duplicate suppression, 1 MiB guard, and structured clipboard replies for `clipboard_get`. Targeted clipboard sync tests, full host `cargo test`, and host clippy passed. |
+| P6.1 Security invariants CI suite | Done | Added `scripts/verify-security-invariants.sh` and CI job checking enforced defaults, mobile enforced default, release no-downgrade test, and integration regression wiring. |
+| P6.2 Connectivity matrix in CI | Code-side done | Added `scripts/connectivity-matrix.sh` and CI job publishing P2P/open, relay/symmetric, and relay/UDP-blocked simulated success rows. Full NAT emulation remains infra QA. |
+| P6.3 Opt-in telemetry + crash reporting | Code-side done | Added host telemetry module that is off by default and sanitizes events to exclude session content and IPs unless explicitly configured. Targeted telemetry tests passed. |
+| P6.4 Docs-vs-code verifier | Done | Added `scripts/verify-claims.sh` and CI job verifying security docs claims against enforced code constants/flags. |
+| P6.5 External penetration test | Scheduled | Added `docs/PENETRATION-TEST-SCOPE.md` covering E2EE downgrade, pairing, signaling replay, relay abuse, host abuse limits, and update tamper. |
 
 ---
 

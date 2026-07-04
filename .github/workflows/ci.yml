@@ -192,6 +192,27 @@ jobs:
       - name: Run loopback smoke test
         run: scripts/e2e-local.sh
 
+  security-invariants:
+    name: Security Invariants
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify security invariants
+        run: scripts/verify-security-invariants.sh
+
+      - name: Verify docs claims
+        run: scripts/verify-claims.sh
+
+  connectivity-matrix:
+    name: Connectivity Matrix
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run connectivity matrix
+        run: scripts/connectivity-matrix.sh
+
   flutter-check:
     name: Flutter Checks
     runs-on: ubuntu-latest
