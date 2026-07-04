@@ -21,6 +21,7 @@ mod security;
 mod session;
 mod session_control;
 mod tray;
+mod update;
 mod window_list;
 
 use anyhow::Result;
