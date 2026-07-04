@@ -382,6 +382,23 @@ Uri _buildSignalingUri({
   );
 }
 
+@visibleForTesting
+String connectionRecoveryActionForTest({
+  required bool hasPeerConnection,
+  required bool manualDisconnect,
+}) => _connectionRecoveryAction(
+  hasPeerConnection: hasPeerConnection,
+  manualDisconnect: manualDisconnect,
+);
+
+String _connectionRecoveryAction({
+  required bool hasPeerConnection,
+  required bool manualDisconnect,
+}) {
+  if (manualDisconnect) return 'none';
+  return hasPeerConnection ? 'ice-restart' : 'full-reconnect';
+}
+
 Map<String, dynamic> _peerConnectionConfig({
   required List<Map<String, dynamic>> iceServers,
   required bool forceRelayOnly,
@@ -833,19 +850,10 @@ class WebRTCSession {
           case RTCPeerConnectionState.RTCPeerConnectionStateDisconnected:
             const graceSeconds = 15;
             _logDebug(
-              'ICE disconnected — waiting ${graceSeconds}s before reconnect',
+              'ICE disconnected — attempting restart, then waiting ${graceSeconds}s',
             );
             _disconnectedRecoveryTimer?.cancel();
-            _disconnectedRecoveryTimer = Timer(
-              Duration(seconds: graceSeconds),
-              () {
-                if (_peerConnection?.connectionState ==
-                    RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
-                  return;
-                }
-                unawaited(_scheduleReconnect());
-              },
-            );
+            unawaited(_attemptIceRestart(graceSeconds: graceSeconds));
             break;
           case RTCPeerConnectionState.RTCPeerConnectionStateFailed:
             _disconnectedRecoveryTimer?.cancel();
@@ -927,6 +935,39 @@ class WebRTCSession {
           reason ??
           'Connection failed. Check network and rendezvous settings, then retry.',
     );
+  }
+
+  Future<void> _attemptIceRestart({required int graceSeconds}) async {
+    if (_connectionRecoveryAction(
+          hasPeerConnection: _peerConnection != null,
+          manualDisconnect: _manualDisconnect,
+        ) !=
+        'ice-restart') {
+      await _scheduleReconnect();
+      return;
+    }
+
+    try {
+      _setState(SessionState.reconnecting, reason: 'Restarting ICE…');
+      await _peerConnection!.restartIce();
+      final offer = await _peerConnection!.createOffer({'iceRestart': true});
+      await _peerConnection!.setLocalDescription(offer);
+      _sendSignalingMessage({
+        'type': 'ice-restart-offer',
+        'payload': offer.toMap(),
+      });
+    } catch (_) {
+      await _scheduleReconnect();
+      return;
+    }
+
+    _disconnectedRecoveryTimer = Timer(Duration(seconds: graceSeconds), () {
+      if (_peerConnection?.connectionState ==
+          RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
+        return;
+      }
+      unawaited(_handleConnectionFailure(reason: 'ICE restart timed out'));
+    });
   }
 
   Future<void> _attachRemoteTrack(RTCTrackEvent event) async {

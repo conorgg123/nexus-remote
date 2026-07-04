@@ -26,4 +26,14 @@ void main() {
     expect(uri.path, '/api/v1/signaling/mobile-1');
     expect(uri.queryParameters['token'], 'signed mobile token');
   });
+
+  test('disconnected peer prefers ICE restart over full reconnect', () {
+    expect(
+      connectionRecoveryActionForTest(
+        hasPeerConnection: true,
+        manualDisconnect: false,
+      ),
+      'ice-restart',
+    );
+  });
 }

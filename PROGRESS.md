@@ -2,7 +2,7 @@
 
 ## Current Phase: TestFlight Internal Beta + Public Nexus Endpoint Bring-Up
 
-**Last Updated:** 2026-07-03 @ 9:50 PM CDT
+**Last Updated:** 2026-07-03 @ 10:20 PM CDT
 
 ---
 
@@ -22,6 +22,7 @@
 | P1.9 Security regression suite | Done | Added host and mobile E2EE regression suites covering ciphertext framing, swapped static-key rejection, wrong/expired pairing rejection, deterministic SAS/proof vectors, and no runtime downgrade to plaintext. CI now runs the host E2EE integration test and mobile integration regression test. `cargo test`, `flutter test`, and `flutter test integration_test -d flutter-tester` passed; bare `flutter test integration_test` still requires a supported device target on this checkout. Phase 1 exit gate is satisfied in code/CI: fresh install is encrypted, pairing-authenticated, SAS-verified, key-pinned by default, and CI fails on downgrade. |
 | P2.3 Client relay ICE | Done | Mobile now accepts standard `urls` TURN tokens plus `turn_*` relay token fields, rejects non-TURN or credentialless relay responses, and sets `iceTransportPolicy: relay` for relay-only/forced-relay QA sessions. `flutter analyze --no-fatal-infos --no-fatal-warnings`, `flutter test test/relay_ice_config_test.dart`, and full `flutter test` passed. Live forced-relay connectivity proof remains a physical/network QA gate. |
 | P2.8 Signaling authorization | Done | Rendezvous issues HMAC-signed signaling tokens at host registration and mobile pairing lookup, rejects bare/invalid WebSocket device IDs, and host/mobile append the signed token to signaling URLs. `go test ./...`, host `cargo test`, mobile `flutter analyze --no-fatal-infos --no-fatal-warnings`, and mobile `flutter test` passed. |
+| P3.4/P3.7/P3.8 Media hardening | In progress | Added static-frame suppression so unchanged captures are not re-encoded every tick except periodic refresh, changed mobile disconnect recovery to attempt ICE restart before full reconnect, added host in-place `ice-restart-offer` handling, and documented automated perf guards in `docs/WINDOWS-COMPAT.md`. Host `cargo test` and mobile `flutter analyze --no-fatal-infos --no-fatal-warnings && flutter test` passed. Full Phase 3 exit gate still needs live Windows/phone latency, CPU, and relay video proof. |
 
 ---
 

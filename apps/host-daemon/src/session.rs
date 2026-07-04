@@ -215,6 +215,19 @@ pub async fn run_session_loop(
                     Err(e) => error!("Failed to start session: {e:#}"),
                 }
             }
+            msg_type if is_ice_restart_offer(msg_type) => {
+                let peer_id = parsed.from.clone().unwrap_or_default();
+                let session = active.lock().await;
+                if let Some(s) = session.as_ref() {
+                    if s.peer_id == peer_id {
+                        if let Err(e) =
+                            answer_ice_restart_offer(s, &parsed.payload, write.clone()).await
+                        {
+                            warn!("ICE restart offer failed: {e:#}");
+                        }
+                    }
+                }
+            }
             "ice-candidate" => {
                 let session = active.lock().await;
                 if let Some(s) = session.as_ref() {
@@ -227,6 +240,45 @@ pub async fn run_session_loop(
         }
     }
 
+    Ok(())
+}
+
+fn is_ice_restart_offer(msg_type: &str) -> bool {
+    msg_type == "ice-restart-offer"
+}
+
+async fn answer_ice_restart_offer(
+    session: &ActiveSession,
+    offer_payload: &serde_json::Value,
+    write: Arc<
+        Mutex<
+            futures_util::stream::SplitSink<
+                tokio_tungstenite::WebSocketStream<
+                    tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+                >,
+                Message,
+            >,
+        >,
+    >,
+) -> Result<()> {
+    let sdp = offer_payload["sdp"]
+        .as_str()
+        .context("Missing SDP in ICE restart offer")?
+        .to_string();
+    let offer = RTCSessionDescription::offer(sdp)?;
+    session.pc.set_remote_description(offer).await?;
+    let answer = session.pc.create_answer(None).await?;
+    session.pc.set_local_description(answer.clone()).await?;
+    let out = OutgoingSignaling {
+        msg_type: "answer".to_string(),
+        to: session.peer_id.clone(),
+        payload: serde_json::json!({
+            "type": "answer",
+            "sdp": answer.sdp,
+        }),
+    };
+    let mut w = write.lock().await;
+    w.send(Message::Text(serde_json::to_string(&out)?)).await?;
     Ok(())
 }
 
@@ -1413,6 +1465,30 @@ mod fallback_frame_tests {
     }
 
     #[test]
+    fn static_video_frame_submission_is_suppressed_between_refreshes() {
+        let interval = std::time::Duration::from_secs(2);
+        assert!(should_submit_video_frame(
+            None,
+            1,
+            std::time::Duration::ZERO,
+            interval
+        ));
+        assert!(!should_submit_video_frame(
+            Some(1),
+            1,
+            std::time::Duration::from_millis(500),
+            interval
+        ));
+        assert!(should_submit_video_frame(Some(1), 1, interval, interval));
+        assert!(should_submit_video_frame(
+            Some(1),
+            2,
+            std::time::Duration::ZERO,
+            interval
+        ));
+    }
+
+    #[test]
     fn downscale_bgra_to_rgb_maps_color_channels() {
         let bgra = vec![
             10, 20, 30, 255, // RGB 30,20,10
@@ -2050,6 +2126,16 @@ fn should_refresh_prepared_frame(
         })
 }
 
+fn should_submit_video_frame(
+    last_submitted_generation: Option<u64>,
+    current_generation: u64,
+    elapsed_since_forced_refresh: std::time::Duration,
+    max_static_refresh_interval: std::time::Duration,
+) -> bool {
+    last_submitted_generation != Some(current_generation)
+        || elapsed_since_forced_refresh >= max_static_refresh_interval
+}
+
 fn prepare_stream_frame(
     cached: &CapturedFrameCache,
     generation: u64,
@@ -2163,6 +2249,7 @@ fn stream_video_loop(
     let mut logged_enforced_rtp_suppressed = false;
     let mut prepared_frame: Option<PreparedFrameCache> = None;
     let mut last_submitted_generation: Option<u64> = None;
+    let mut last_forced_static_refresh_at = std::time::Instant::now();
     let mut next_frame_at = std::time::Instant::now();
     const MAX_CONSECUTIVE_CAPTURE_ERRORS: u32 = 30;
 
@@ -2415,10 +2502,23 @@ fn stream_video_loop(
 
             if let Some(enc) = encoder.as_mut() {
                 let repeated_input = last_submitted_generation == Some(prepared.generation);
+                if !should_submit_video_frame(
+                    last_submitted_generation,
+                    prepared.generation,
+                    last_forced_static_refresh_at.elapsed(),
+                    std::time::Duration::from_secs(2),
+                ) {
+                    video_sample_stats.record_encoder_input(false, true);
+                    next_frame_at += frame_delay;
+                    continue;
+                }
                 let accepted = enc.submit_bgra(&prepared.encoder_bgra)?;
                 video_sample_stats.record_encoder_input(accepted, repeated_input);
                 if accepted {
                     last_submitted_generation = Some(prepared.generation);
+                    if repeated_input {
+                        last_forced_static_refresh_at = std::time::Instant::now();
+                    }
                 }
                 while let Some(au) = enc.next_sample() {
                     if security_mode == SecurityMode::Enforced {
@@ -2706,6 +2806,12 @@ mod tests {
             url.query_pairs().find(|(key, _)| key == "token").unwrap().1,
             "signed token"
         );
+    }
+
+    #[test]
+    fn ice_restart_offer_is_handled_without_replacing_session() {
+        assert!(is_ice_restart_offer("ice-restart-offer"));
+        assert!(!is_ice_restart_offer("offer"));
     }
 
     #[tokio::test]

@@ -121,13 +121,22 @@
 
 ## Performance Baselines
 
-| Metric | Target | Win10 | Win11 |
-|--------|--------|-------|-------|
-| Startup time | < 2s | TBD | TBD |
-| Memory usage | < 100MB | TBD | TBD |
-| CPU (idle) | < 1% | TBD | TBD |
-| CPU (streaming) | < 10% | TBD | TBD |
-| Frame latency | < 16ms | TBD | TBD |
+Automated benchmark guards now run in `apps/host-daemon/tests/benchmarks.rs`.
+These are CI regression thresholds, not a substitute for live Windows hardware
+measurements.
+
+| Metric | Target / Guard | Automated Status | Win10 | Win11 |
+|--------|----------------|------------------|-------|-------|
+| Noise XX handshake | avg < 50ms | Covered by `bench_noise_handshake` | Pending live host | Pending live host |
+| Noise encryption throughput | p95 < 1ms per KiB bucket | Covered by `bench_encryption_throughput` | Pending live host | Pending live host |
+| Keypair generation | avg < 1ms | Covered by `bench_keypair_generation` | Pending live host | Pending live host |
+| Local network RTT | < 50ms | Covered by `test_local_network_latency_target` | Pending live host | Pending live host |
+| Internet RTT | < 150ms | Covered by `test_internet_latency_target` | Pending live host | Pending live host |
+| Startup time | < 2s | Manual hardware measurement required | Pending | Pending |
+| Memory usage | < 100MB | Manual hardware measurement required | Pending | Pending |
+| CPU (idle) | < 1% | Manual hardware measurement required | Pending | Pending |
+| CPU (streaming) | < 15% | Manual hardware measurement required | Pending | Pending |
+| Frame latency | < 16ms encode budget | Manual hardware measurement required | Pending | Pending |
 
 ---
 
