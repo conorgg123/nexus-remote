@@ -8,7 +8,7 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex as StdMutex};
-use tracing::debug;
+use tracing::{debug, warn};
 
 use crate::session_control::SessionControl;
 
@@ -215,10 +215,65 @@ pub enum KeyCode {
     Pause,
 }
 
+const INPUT_RATE_BURST: u32 = 240;
+const INPUT_RATE_REFILL_PER_SEC: f64 = 120.0;
+const MAX_CLIPBOARD_BYTES: usize = 1024 * 1024;
+
+#[derive(Debug, Clone)]
+struct InputRateLimiter {
+    capacity: u32,
+    refill_per_sec: f64,
+    tokens: f64,
+    last_refill: std::time::Instant,
+}
+
+impl Default for InputRateLimiter {
+    fn default() -> Self {
+        Self::new(INPUT_RATE_BURST, INPUT_RATE_REFILL_PER_SEC)
+    }
+}
+
+impl InputRateLimiter {
+    fn new(capacity: u32, refill_per_sec: f64) -> Self {
+        Self {
+            capacity,
+            refill_per_sec,
+            tokens: capacity as f64,
+            last_refill: std::time::Instant::now(),
+        }
+    }
+
+    fn allow(&mut self) -> bool {
+        self.allow_at(std::time::Instant::now())
+    }
+
+    fn allow_at(&mut self, now: std::time::Instant) -> bool {
+        let elapsed = now.saturating_duration_since(self.last_refill);
+        self.last_refill = now;
+        self.tokens =
+            (self.tokens + elapsed.as_secs_f64() * self.refill_per_sec).min(self.capacity as f64);
+        if self.tokens >= 1.0 {
+            self.tokens -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+fn should_rate_limit(event: &InputEvent) -> bool {
+    !matches!(event, InputEvent::ClipboardGet)
+}
+
+fn clipboard_payload_within_cap(text: &str) -> bool {
+    text.len() <= MAX_CLIPBOARD_BYTES
+}
+
 /// Input handler for injecting inputs
 pub struct InputHandler {
     #[cfg(target_os = "windows")]
     last_mouse_pos: (i32, i32),
+    rate_limiter: InputRateLimiter,
     session_control: Option<Arc<StdMutex<SessionControl>>>,
     /// The input data channel for the active session, used to push async
     /// host events (monitors list, host errors) back to the mobile client.
@@ -231,6 +286,7 @@ impl InputHandler {
         Ok(Self {
             #[cfg(target_os = "windows")]
             last_mouse_pos: (0, 0),
+            rate_limiter: InputRateLimiter::default(),
             session_control: None,
             input_dc: None,
         })
@@ -264,6 +320,11 @@ impl InputHandler {
 
     /// Process an input event
     pub fn process(&mut self, event: InputEvent) -> Result<Option<String>> {
+        if should_rate_limit(&event) && !self.rate_limiter.allow() {
+            warn!("Dropping input event flood: {:?}", event);
+            return Ok(None);
+        }
+
         match event {
             // Mouse events
             InputEvent::MouseMove { x, y, relative } => {
@@ -296,6 +357,13 @@ impl InputHandler {
 
             // Clipboard
             InputEvent::ClipboardSet { text } => {
+                if !clipboard_payload_within_cap(&text) {
+                    anyhow::bail!(
+                        "clipboard payload too large: {} bytes > {} bytes",
+                        text.len(),
+                        MAX_CLIPBOARD_BYTES
+                    );
+                }
                 self.clipboard_set(&text)?;
             }
             InputEvent::ClipboardGet => {
@@ -1563,5 +1631,33 @@ mod tests {
         };
         let json = serde_json::to_string(&event).unwrap();
         assert!(json.contains("MouseMove"));
+    }
+
+    #[test]
+    fn input_rate_limiter_drops_flood_after_burst() {
+        let start = std::time::Instant::now();
+        let mut limiter = InputRateLimiter::new(2, 1.0);
+        assert!(limiter.allow_at(start));
+        assert!(limiter.allow_at(start));
+        assert!(!limiter.allow_at(start));
+    }
+
+    #[test]
+    fn input_rate_limiter_refills_over_time() {
+        let start = std::time::Instant::now();
+        let mut limiter = InputRateLimiter::new(1, 2.0);
+        assert!(limiter.allow_at(start));
+        assert!(!limiter.allow_at(start));
+        assert!(limiter.allow_at(start + std::time::Duration::from_millis(500)));
+    }
+
+    #[test]
+    fn clipboard_payloads_are_capped() {
+        assert!(clipboard_payload_within_cap(
+            &"a".repeat(MAX_CLIPBOARD_BYTES)
+        ));
+        assert!(!clipboard_payload_within_cap(
+            &"a".repeat(MAX_CLIPBOARD_BYTES + 1)
+        ));
     }
 }

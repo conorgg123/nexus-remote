@@ -1,5 +1,19 @@
 # Changes Summary
 
+## 2026-07-03 23:20 CDT - P5.1 Input rate-limiting + clipboard caps
+
+- Added a per-session token bucket to the host input handler: 240-event burst, 120-event/sec refill.
+- Dropped and logged excess input events before OS injection so flood traffic does not pin the host.
+- Added a 1 MiB host-side cap for clipboard set payloads.
+- Added deterministic tests for burst exhaustion, refill, and clipboard size enforcement.
+
+Verification:
+
+- `cd apps/host-daemon && cargo test input_rate_limiter` -> passed, 2 tests.
+- `cd apps/host-daemon && cargo test clipboard_payloads` -> passed, 1 test.
+- `cd apps/host-daemon && cargo test` -> passed, 63 unit tests + 7 benchmark tests + 13 E2EE integration tests + 7 pairing integration tests.
+- `cd apps/host-daemon && cargo clippy -- -D warnings -A dead_code -A clippy::all` -> passed.
+
 ## 2026-07-03 23:05 CDT - P4 platform host + CI/package matrix
 
 - Added plan-named macOS capture/input modules with ScreenCaptureKit target validation, Screen Recording/Accessibility permission diagnostics, and CGEvent key-code mapping/posting.
