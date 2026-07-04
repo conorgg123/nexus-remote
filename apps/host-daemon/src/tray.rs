@@ -7,7 +7,8 @@
 //! - Auto-start on boot (Task 058)
 //! - Unattended access mode (Task 059)
 
-use anyhow::Result;
+use anyhow::{Context, Result};
+use std::path::PathBuf;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -177,8 +178,7 @@ impl Drop for WindowsTray {
 
 /// Auto-start manager (Task 058)
 pub struct AutoStart {
-    app_name: String,
-    app_path: String,
+    backend: Box<dyn AutoStartBackend + Send + Sync>,
 }
 
 impl AutoStart {
@@ -186,14 +186,49 @@ impl AutoStart {
         let app_path = std::env::current_exe()?.to_string_lossy().to_string();
 
         Ok(Self {
-            app_name: app_name.to_string(),
-            app_path,
+            backend: platform_autostart_backend(app_name.to_string(), app_path),
         })
     }
 
     /// Check if auto-start is enabled
-    #[cfg(target_os = "windows")]
     pub fn is_enabled(&self) -> bool {
+        self.backend.is_enabled()
+    }
+
+    /// Enable auto-start on boot
+    pub fn enable(&self) -> Result<()> {
+        self.backend.enable()
+    }
+
+    /// Disable auto-start
+    pub fn disable(&self) -> Result<()> {
+        self.backend.disable()
+    }
+}
+
+trait AutoStartBackend {
+    fn is_enabled(&self) -> bool;
+    fn enable(&self) -> Result<()>;
+    fn disable(&self) -> Result<()>;
+}
+
+#[cfg(target_os = "windows")]
+fn platform_autostart_backend(
+    app_name: String,
+    app_path: String,
+) -> Box<dyn AutoStartBackend + Send + Sync> {
+    Box::new(WindowsRegistryAutoStart { app_name, app_path })
+}
+
+#[cfg(target_os = "windows")]
+struct WindowsRegistryAutoStart {
+    app_name: String,
+    app_path: String,
+}
+
+#[cfg(target_os = "windows")]
+impl AutoStartBackend for WindowsRegistryAutoStart {
+    fn is_enabled(&self) -> bool {
         use winreg::enums::*;
         use winreg::RegKey;
 
@@ -206,14 +241,7 @@ impl AutoStart {
         false
     }
 
-    #[cfg(not(target_os = "windows"))]
-    pub fn is_enabled(&self) -> bool {
-        false
-    }
-
-    /// Enable auto-start on boot
-    #[cfg(target_os = "windows")]
-    pub fn enable(&self) -> Result<()> {
+    fn enable(&self) -> Result<()> {
         use winreg::enums::*;
         use winreg::RegKey;
 
@@ -227,15 +255,8 @@ impl AutoStart {
         Ok(())
     }
 
-    #[cfg(not(target_os = "windows"))]
-    pub fn enable(&self) -> Result<()> {
-        tracing::warn!("Auto-start not supported on this platform");
-        Ok(())
-    }
-
-    /// Disable auto-start
     #[cfg(target_os = "windows")]
-    pub fn disable(&self) -> Result<()> {
+    fn disable(&self) -> Result<()> {
         use winreg::enums::*;
         use winreg::RegKey;
 
@@ -250,11 +271,146 @@ impl AutoStart {
         info!("Auto-start disabled for: {}", self.app_name);
         Ok(())
     }
+}
 
-    #[cfg(not(target_os = "windows"))]
-    pub fn disable(&self) -> Result<()> {
+#[cfg(not(target_os = "windows"))]
+fn platform_autostart_backend(
+    app_name: String,
+    app_path: String,
+) -> Box<dyn AutoStartBackend + Send + Sync> {
+    Box::new(FileAutoStart { app_name, app_path })
+}
+
+#[cfg(not(target_os = "windows"))]
+struct FileAutoStart {
+    app_name: String,
+    app_path: String,
+}
+
+#[cfg(not(target_os = "windows"))]
+impl AutoStartBackend for FileAutoStart {
+    fn is_enabled(&self) -> bool {
+        self.autostart_file_path().is_some_and(|path| path.exists())
+    }
+
+    fn enable(&self) -> Result<()> {
+        let Some(path) = self.autostart_file_path() else {
+            tracing::warn!("Auto-start not supported on this platform");
+            return Ok(());
+        };
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("create auto-start dir {}", parent.display()))?;
+        }
+        let content = self.autostart_file_content();
+        std::fs::write(&path, content)
+            .with_context(|| format!("write auto-start file {}", path.display()))?;
+        info!(
+            "Auto-start enabled for {} via {}",
+            self.app_name,
+            path.display()
+        );
         Ok(())
     }
+
+    fn disable(&self) -> Result<()> {
+        if let Some(path) = self.autostart_file_path() {
+            match std::fs::remove_file(&path) {
+                Ok(()) => info!(
+                    "Auto-start disabled for {} via {}",
+                    self.app_name,
+                    path.display()
+                ),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    return Err(e)
+                        .with_context(|| format!("remove auto-start file {}", path.display()))
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+impl FileAutoStart {
+    #[cfg(not(target_os = "windows"))]
+    fn autostart_file_path(&self) -> Option<PathBuf> {
+        #[cfg(target_os = "macos")]
+        {
+            let home = std::env::var_os("HOME").map(PathBuf::from)?;
+            return Some(home.join("Library/LaunchAgents/com.nexus.remote.plist"));
+        }
+        #[cfg(all(not(target_os = "macos"), target_os = "linux"))]
+        {
+            let config_home = std::env::var_os("XDG_CONFIG_HOME")
+                .map(PathBuf::from)
+                .or_else(|| {
+                    std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config"))
+                })?;
+            return Some(config_home.join("systemd/user/nexus-remote.service"));
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            None
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn autostart_file_content(&self) -> String {
+        #[cfg(target_os = "macos")]
+        {
+            return launchd_plist_content("com.nexus.remote", &self.app_path);
+        }
+        #[cfg(all(not(target_os = "macos"), target_os = "linux"))]
+        {
+            return systemd_user_service_content(&self.app_name, &self.app_path);
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            String::new()
+        }
+    }
+}
+
+fn launchd_plist_content(label: &str, app_path: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>{label}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>{app_path}</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <false/>
+</dict>
+</plist>
+"#
+    )
+}
+
+fn systemd_user_service_content(description: &str, app_path: &str) -> String {
+    format!(
+        r#"[Unit]
+Description={description}
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart={app_path}
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+"#
+    )
 }
 
 #[cfg(test)]
@@ -272,5 +428,26 @@ mod tests {
         assert!(!tray.is_unattended());
         tray.set_unattended_mode(true);
         assert!(tray.is_unattended());
+    }
+
+    #[test]
+    fn macos_launchd_autostart_content_points_at_app() {
+        let content = launchd_plist_content(
+            "com.nexus.remote",
+            "/Applications/Nexus Host.app/Contents/MacOS/nexus-host-daemon",
+        );
+        assert!(content.contains("<key>Label</key>"));
+        assert!(content.contains("com.nexus.remote"));
+        assert!(content.contains("/Applications/Nexus Host.app/Contents/MacOS/nexus-host-daemon"));
+        assert!(content.contains("<key>RunAtLoad</key>"));
+    }
+
+    #[test]
+    fn linux_systemd_autostart_content_points_at_app() {
+        let content = systemd_user_service_content("Nexus Remote", "/usr/bin/nexus-host-daemon");
+        assert!(content.contains("[Unit]"));
+        assert!(content.contains("Description=Nexus Remote"));
+        assert!(content.contains("ExecStart=/usr/bin/nexus-host-daemon"));
+        assert!(content.contains("WantedBy=default.target"));
     }
 }

@@ -1,5 +1,17 @@
 # Changes Summary
 
+## 2026-07-03 22:35 CDT - P4.5 Tray / auto-start abstraction
+
+- Added an `AutoStartBackend` trait so the public auto-start API is platform-neutral.
+- Preserved Windows registry Run-key behavior behind a Windows backend.
+- Added macOS launchd LaunchAgent generation for `~/Library/LaunchAgents/com.nexus.remote.plist`.
+- Added Linux systemd user service generation for `XDG_CONFIG_HOME/systemd/user/nexus-remote.service` or `~/.config/systemd/user/nexus-remote.service`.
+
+Verification:
+
+- `cd apps/host-daemon && cargo test tray` -> passed, 4 tray/auto-start tests.
+- `cd apps/host-daemon && cargo test` -> passed, 48 unit tests + 7 benchmark tests + 13 E2EE integration tests + 7 pairing integration tests.
+
 ## 2026-07-03 22:20 CDT - P3 media hardening: static frames + ICE restart
 
 - Changed mobile reconnect behavior to attempt `restartIce()` and send an `ice-restart-offer` before falling back to a full reconnect.
