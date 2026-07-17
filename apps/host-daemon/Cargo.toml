@@ -27,6 +27,11 @@ futures-util = "0.3"
 url = "2"
 
 bytes = "1"
+hmac = "0.12"
+sha2 = "0.10"
+subtle = "2"
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+hex = "0.4"
 
 # Serialization
 serde = { version = "1.0", features = ["derive"] }
@@ -90,6 +95,7 @@ enigo = "0.2"
 # Testing
 tokio-test = "0.4"
 mockall = "0.12"
+tempfile = "3"
 
 [profile.release]
 lto = true

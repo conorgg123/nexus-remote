@@ -1,0 +1,14 @@
+PackageIdentifier: NexusRemote.Host
+PackageVersion: 0.1.0
+PackageLocale: en-US
+Publisher: Nexus Remote Contributors
+PackageName: Nexus Remote Host
+License: MIT
+ShortDescription: Secure Nexus Remote host daemon
+Installers:
+  - Architecture: x64
+    InstallerType: zip
+    InstallerUrl: https://github.com/conorgg123/nexus-remote/releases/download/v0.1.0/nexus-host-windows-x64-0.1.0.zip
+    InstallerSha256: TO_BE_FILLED_BY_RELEASE
+ManifestType: singleton
+ManifestVersion: 1.6.0

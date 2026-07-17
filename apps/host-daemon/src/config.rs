@@ -60,6 +60,10 @@ pub struct NetworkConfig {
 /// Security configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SecurityConfig {
+    /// E2EE enforcement mode. P0 defaults to Demo; P1.8 flips to Enforced.
+    #[serde(default)]
+    pub mode: SecurityMode,
+
     /// Require pairing for new connections
     pub require_pairing: bool,
 
@@ -68,6 +72,55 @@ pub struct SecurityConfig {
 
     /// Allow unattended access
     pub allow_unattended: bool,
+
+    /// Block all remote control/input mutation while still allowing viewing.
+    #[serde(default)]
+    pub view_only: bool,
+
+    /// Require an explicit per-session control confirmation before input is accepted.
+    #[serde(default)]
+    pub require_control_confirmation: bool,
+
+    /// Input token-bucket refill rate per session.
+    #[serde(default = "default_input_rate_limit_per_sec")]
+    pub input_rate_limit_per_sec: u32,
+
+    /// Input token-bucket burst capacity per session.
+    #[serde(default = "default_input_burst")]
+    pub input_burst: u32,
+
+    /// Max text clipboard payload accepted from a client.
+    #[serde(default = "default_max_clipboard_bytes")]
+    pub max_clipboard_bytes: usize,
+
+    /// Idle timeout in minutes (0 = disabled).
+    #[serde(default)]
+    pub idle_timeout_mins: u32,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SecurityMode {
+    #[default]
+    Demo,
+    Enforced,
+}
+
+impl SecurityMode {
+    pub fn from_env_value(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "demo" | "0" | "false" | "off" => Some(Self::Demo),
+            "enforced" | "enforce" | "1" | "true" | "on" => Some(Self::Enforced),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Demo => "demo",
+            Self::Enforced => "enforced",
+        }
+    }
 }
 
 impl Default for Config {
@@ -127,11 +180,30 @@ impl Default for NetworkConfig {
 impl Default for SecurityConfig {
     fn default() -> Self {
         Self {
+            mode: SecurityMode::Enforced,
             require_pairing: true,
             session_timeout_mins: 0,
             allow_unattended: false,
+            view_only: false,
+            require_control_confirmation: false,
+            input_rate_limit_per_sec: default_input_rate_limit_per_sec(),
+            input_burst: default_input_burst(),
+            max_clipboard_bytes: default_max_clipboard_bytes(),
+            idle_timeout_mins: 0,
         }
     }
+}
+
+fn default_input_rate_limit_per_sec() -> u32 {
+    120
+}
+
+fn default_input_burst() -> u32 {
+    240
+}
+
+fn default_max_clipboard_bytes() -> usize {
+    1024 * 1024
 }
 
 impl Config {
@@ -152,6 +224,51 @@ impl Config {
         if let Ok(v) = std::env::var("NEXUS_RELAY_URL") {
             if !v.is_empty() {
                 self.relay_server = Some(v);
+            }
+        }
+        if let Ok(v) = std::env::var("NEXUS_SECURITY_MODE") {
+            if let Some(mode) = SecurityMode::from_env_value(&v) {
+                self.security.mode = release_safe_security_mode(mode);
+            }
+        }
+        if let Ok(v) = std::env::var("NEXUS_DEMO_MODE") {
+            if let Some(mode) = SecurityMode::from_env_value(&v) {
+                self.security.mode = release_safe_security_mode(mode);
+            }
+        }
+        if let Ok(v) = std::env::var("NEXUS_VIEW_ONLY") {
+            if let Some(enabled) = parse_bool_env(&v) {
+                self.security.view_only = enabled;
+            }
+        }
+        if let Ok(v) = std::env::var("NEXUS_REQUIRE_CONTROL_CONFIRMATION") {
+            if let Some(enabled) = parse_bool_env(&v) {
+                self.security.require_control_confirmation = enabled;
+            }
+        }
+        if let Ok(v) = std::env::var("NEXUS_SESSION_TIMEOUT_MINS") {
+            if let Ok(mins) = v.parse::<u32>() {
+                self.security.session_timeout_mins = mins;
+            }
+        }
+        if let Ok(v) = std::env::var("NEXUS_IDLE_TIMEOUT_MINS") {
+            if let Ok(mins) = v.parse::<u32>() {
+                self.security.idle_timeout_mins = mins;
+            }
+        }
+        if let Ok(v) = std::env::var("NEXUS_INPUT_RATE_LIMIT_PER_SEC") {
+            if let Ok(rate) = v.parse::<u32>() {
+                self.security.input_rate_limit_per_sec = rate.max(1);
+            }
+        }
+        if let Ok(v) = std::env::var("NEXUS_INPUT_BURST") {
+            if let Ok(burst) = v.parse::<u32>() {
+                self.security.input_burst = burst.max(1);
+            }
+        }
+        if let Ok(v) = std::env::var("NEXUS_MAX_CLIPBOARD_BYTES") {
+            if let Ok(bytes) = v.parse::<usize>() {
+                self.security.max_clipboard_bytes = bytes;
             }
         }
     }
@@ -191,6 +308,26 @@ impl Config {
             .context("Failed to get project directories")?;
         Ok(dirs.config_dir().join("config.toml"))
     }
+
+    pub fn security_mode(&self) -> SecurityMode {
+        self.security.mode
+    }
+}
+
+fn release_safe_security_mode(mode: SecurityMode) -> SecurityMode {
+    if cfg!(debug_assertions) {
+        mode
+    } else {
+        SecurityMode::Enforced
+    }
+}
+
+fn parse_bool_env(value: &str) -> Option<bool> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Some(true),
+        "0" | "false" | "no" | "off" => Some(false),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -201,6 +338,20 @@ mod tests {
     fn test_default_config() {
         let config = Config::default();
         assert_eq!(config.display.target_fps, 60);
-        assert_eq!(config.security.require_pairing, true);
+        assert_eq!(config.security_mode(), SecurityMode::Enforced);
+        assert!(config.security.require_pairing);
+    }
+
+    #[test]
+    fn parses_security_mode_env_values() {
+        assert_eq!(
+            SecurityMode::from_env_value("enforced"),
+            Some(SecurityMode::Enforced)
+        );
+        assert_eq!(
+            SecurityMode::from_env_value("demo"),
+            Some(SecurityMode::Demo)
+        );
+        assert_eq!(SecurityMode::from_env_value("nonsense"), None);
     }
 }

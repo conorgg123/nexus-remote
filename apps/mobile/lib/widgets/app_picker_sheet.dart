@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import '../models/device.dart';
 import '../models/remote_window.dart';
 import '../services/webrtc_service.dart';
+import '../theme/nexus_motion.dart';
 import '../theme/nexus_theme.dart';
 
 /// Start/app shortcuts and live window list from the host.
@@ -162,13 +163,21 @@ class _AppPickerSheetState extends State<AppPickerSheet> {
                     ),
                     IconButton(
                       onPressed: _refreshing ? null : _refresh,
-                      icon: _refreshing
-                          ? const SizedBox(
-                              width: 20,
-                              height: 20,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.refresh),
+                      icon: AnimatedSwitcher(
+                        duration:
+                            NexusMotion.gentle(context, NexusMotion.color),
+                        switchInCurve: NexusMotion.easeOut,
+                        switchOutCurve: NexusMotion.easeOut,
+                        child: _refreshing
+                            ? const SizedBox(
+                                key: ValueKey('spinner'),
+                                width: 20,
+                                height: 20,
+                                child:
+                                    CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : const Icon(Icons.refresh, key: ValueKey('icon')),
+                      ),
                     ),
                   ],
                 ),

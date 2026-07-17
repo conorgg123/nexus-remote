@@ -47,10 +47,20 @@ class DeviceService {
     await prefs.setStringList(_devicesStorageKey, encoded);
   }
 
+  Future<Device?> loadSavedDevice(String deviceId) async {
+    final devices = await loadSavedDevices();
+    for (final device in devices) {
+      if (device.id == deviceId) return device;
+    }
+    return null;
+  }
+
   Future<Device?> lookupByPairingCode(String code) async {
     try {
+      final clientId = await getOrCreateClientId();
       final response = await _dio.get(
         '${ServerConfig.rendezvousBaseUrl}/devices/lookup/${code.toUpperCase()}',
+        queryParameters: {'client_id': clientId},
       );
 
       if (response.statusCode == 200) {
@@ -218,7 +228,12 @@ class DevicesNotifier extends StateNotifier<AsyncValue<List<Device>>> {
     final updatedDevices = <Device>[];
     for (final device in current) {
       final info = await _service.getDevice(device.id);
-      updatedDevices.add(info ?? device.copyWith(status: DeviceStatus.offline));
+      updatedDevices.add(info == null
+          ? device.copyWith(status: DeviceStatus.offline)
+          : info.copyWith(
+              pairingCode: device.pairingCode,
+              signalingToken: device.signalingToken,
+            ));
     }
 
     state = AsyncValue.data(updatedDevices);

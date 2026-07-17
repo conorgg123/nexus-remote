@@ -10,6 +10,7 @@ void main() {
         'platform': 'windows',
         'status': 'online',
         'public_key': 'test-key',
+        'pairing_code': 'ABC234',
       };
 
       final device = Device.fromJson(json);
@@ -19,6 +20,7 @@ void main() {
       expect(device.platform, DevicePlatform.windows);
       expect(device.status, DeviceStatus.online);
       expect(device.localIp, '');
+      expect(device.pairingCode, 'ABC234');
     });
 
     test('Device toJson produces valid JSON', () {
@@ -29,6 +31,7 @@ void main() {
         status: DeviceStatus.online,
         localIp: '192.168.1.1',
         publicKey: 'key123',
+        pairingCode: 'ABC234',
       );
 
       final json = device.toJson();
@@ -37,6 +40,7 @@ void main() {
       expect(json['name'], 'My PC');
       expect(json['platform'], 'windows');
       expect(json['local_ip'], '192.168.1.1');
+      expect(json['pairing_code'], 'ABC234');
     });
 
     test('Device copyWith creates modified copy', () {
@@ -61,7 +65,7 @@ void main() {
 
   group('Pairing Code Validation', () {
     test('Valid pairing code format', () {
-      const validCodes = ['ABC123', 'XYZ789', '012DEF'];
+      const validCodes = ['ABC234', 'XYZ789', '234DEF'];
 
       for (final code in validCodes) {
         expect(code.length, 6);

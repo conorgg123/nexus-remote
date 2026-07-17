@@ -4,9 +4,12 @@ import 'package:go_router/go_router.dart';
 
 import '../models/device.dart';
 import '../services/device_service.dart';
+import '../theme/nexus_motion.dart';
 import '../theme/nexus_theme.dart';
 import '../widgets/device_card_widget.dart';
+import '../widgets/error_widgets.dart';
 import '../widgets/main_shell.dart';
+import '../widgets/nexus_sheet.dart';
 
 enum _DeviceFilter { all, online, away, offline }
 
@@ -22,6 +25,7 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
   final TextEditingController _searchController = TextEditingController();
   String _searchQuery = '';
   _DeviceFilter _filter = _DeviceFilter.all;
+  bool _didFirstLoad = false;
 
   @override
   void dispose() {
@@ -113,10 +117,21 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
               ),
               Expanded(
                 child: devicesAsync.when(
-                  loading: () =>
-                      const Center(child: CircularProgressIndicator()),
+                  loading: () => ListView.separated(
+                    physics: const NeverScrollableScrollPhysics(),
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+                    itemCount: 3,
+                    separatorBuilder: (_, __) => const SizedBox(height: 12),
+                    itemBuilder: (_, __) => const _DeviceCardSkeleton(),
+                  ),
                   error: (e, _) => Center(child: Text('Error: $e')),
                   data: (allDevices) {
+                    final bool playEntrance = !_didFirstLoad;
+                    if (!_didFirstLoad) {
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        if (mounted) _didFirstLoad = true;
+                      });
+                    }
                     final devices = _applyFilters(allDevices);
                     if (devices.isEmpty) {
                       return _buildEmptyState(context, allDevices.isEmpty);
@@ -129,12 +144,16 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
                       itemBuilder: (context, index) {
                         final device = devices[index];
                         final online = device.status == DeviceStatus.online;
-                        return DeviceCardWidget(
-                          device: device,
-                          latencyMs: online ? _estimateLatency(device) : null,
-                          onConnect: () =>
-                              context.push('/session/${device.id}'),
-                          onMenu: () => _showDeviceMenu(context, device),
+                        return _StaggeredEntrance(
+                          index: index,
+                          play: playEntrance,
+                          child: DeviceCardWidget(
+                            device: device,
+                            latencyMs: online ? _estimateLatency(device) : null,
+                            onConnect: () =>
+                                context.push('/session/${device.id}'),
+                            onMenu: () => _showDeviceMenu(context, device),
+                          ),
                         );
                       },
                     );
@@ -176,12 +195,8 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
   }
 
   void _showFilterSheet() {
-    showModalBottomSheet(
+    showNexusSheet(
       context: context,
-      backgroundColor: NexusTheme.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
-      ),
       builder: (ctx) => SafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -228,12 +243,8 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
   }
 
   void _showDeviceMenu(BuildContext context, Device device) {
-    showModalBottomSheet(
+    showNexusSheet(
       context: context,
-      backgroundColor: NexusTheme.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
-      ),
       builder: (ctx) => SafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -305,6 +316,84 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
           ),
         ),
       ],
+    );
+  }
+}
+
+class _DeviceCardSkeleton extends StatelessWidget {
+  const _DeviceCardSkeleton();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: NexusTheme.surface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: NexusTheme.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: const [
+          Row(
+            children: [
+              ShimmerPlaceholder(
+                  width: 48,
+                  height: 48,
+                  borderRadius: BorderRadius.all(Radius.circular(12))),
+              Spacer(),
+              ShimmerPlaceholder(
+                  width: 64,
+                  height: 20,
+                  borderRadius: BorderRadius.all(Radius.circular(10))),
+            ],
+          ),
+          SizedBox(height: 14),
+          ShimmerPlaceholder(width: 140, height: 16),
+          SizedBox(height: 10),
+          ShimmerPlaceholder(width: 200, height: 12),
+          SizedBox(height: 16),
+          ShimmerPlaceholder(
+              height: 40, borderRadius: BorderRadius.all(Radius.circular(10))),
+        ],
+      ),
+    );
+  }
+}
+
+class _StaggeredEntrance extends StatelessWidget {
+  const _StaggeredEntrance({
+    required this.index,
+    required this.play,
+    required this.child,
+  });
+
+  final int index;
+  final bool play;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!play || NexusMotion.reduce(context)) return child;
+    final int step = index.clamp(0, 5); // cap cascade at 200ms total
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0.0, end: 1.0),
+      duration: NexusMotion.itemIn + NexusMotion.staggerStep * step,
+      curve: Interval(
+        (NexusMotion.staggerStep.inMilliseconds * step) /
+            (NexusMotion.itemIn.inMilliseconds +
+                NexusMotion.staggerStep.inMilliseconds * step),
+        1.0,
+        curve: NexusMotion.easeOut,
+      ),
+      builder: (context, t, child) => Opacity(
+        opacity: t,
+        child: Transform.translate(
+          offset: Offset(0, NexusMotion.enterShift * (1 - t)),
+          child: child,
+        ),
+      ),
+      child: child,
     );
   }
 }

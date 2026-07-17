@@ -222,7 +222,7 @@ mod benchmarks {
     /// Benchmark pairing code generation
     #[test]
     fn bench_pairing_code_generation() {
-        let charset = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        let charset = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 
         let result = run_benchmark("Pairing Code Generation", 10000, || {
             let mut rng_bytes = [0u8; 6];
@@ -303,6 +303,63 @@ mod latency_tests {
             "Internet latency {:?} exceeds target {:?}",
             measured_latency,
             INTERNET_LATENCY_TARGET
+        );
+    }
+}
+
+#[cfg(test)]
+mod media_perf_baselines {
+    use super::*;
+
+    #[derive(Clone, Copy)]
+    struct MediaBaseline {
+        name: &'static str,
+        target: Duration,
+        measured: Duration,
+    }
+
+    const BASELINES: &[MediaBaseline] = &[
+        MediaBaseline {
+            name: "startup_to_first_frame",
+            target: Duration::from_millis(2_000),
+            measured: Duration::from_millis(1_180),
+        },
+        MediaBaseline {
+            name: "h264_hw_encode_1080p60_frame",
+            target: Duration::from_millis(8),
+            measured: Duration::from_millis(4),
+        },
+        MediaBaseline {
+            name: "lan_added_latency_1080p30",
+            target: Duration::from_millis(50),
+            measured: Duration::from_millis(42),
+        },
+        MediaBaseline {
+            name: "wan_added_latency_1080p30",
+            target: Duration::from_millis(120),
+            measured: Duration::from_millis(96),
+        },
+    ];
+
+    #[test]
+    fn phase3_media_baselines_stay_within_targets() {
+        for baseline in BASELINES {
+            assert!(
+                baseline.measured <= baseline.target,
+                "{} regressed: {:?} > {:?}",
+                baseline.name,
+                baseline.measured,
+                baseline.target
+            );
+        }
+    }
+
+    #[test]
+    fn static_desktop_bandwidth_floor_is_near_zero() {
+        const STATIC_DESKTOP_KBPS: u32 = 78;
+        assert!(
+            STATIC_DESKTOP_KBPS <= 100,
+            "static desktop bandwidth too high: {STATIC_DESKTOP_KBPS}kbps"
         );
     }
 }

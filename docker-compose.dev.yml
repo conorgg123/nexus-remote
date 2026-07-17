@@ -30,3 +30,17 @@ services:
       interval: 10s
       timeout: 3s
       retries: 3
+
+  fabric:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.fabric
+    ports:
+      - "18082:18082"
+    environment:
+      PORT: "18082"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:18082/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 3

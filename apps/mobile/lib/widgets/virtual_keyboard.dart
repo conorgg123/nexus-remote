@@ -219,6 +219,7 @@ class _VirtualKeyboardState extends State<VirtualKeyboard> {
           child: _KeyButton(
             k,
             onPressed: () {
+              HapticFeedback.selectionClick();
               final text = _shiftPressed ? k : k.toLowerCase();
               widget.onText(text);
             },
@@ -342,7 +343,7 @@ class _ModifierKey extends StatelessWidget {
   }
 }
 
-class _KeyButton extends StatelessWidget {
+class _KeyButton extends StatefulWidget {
   final String label;
   final VoidCallback onPressed;
   final bool small;
@@ -354,25 +355,43 @@ class _KeyButton extends StatelessWidget {
   });
 
   @override
+  State<_KeyButton> createState() => _KeyButtonState();
+}
+
+class _KeyButtonState extends State<_KeyButton> {
+  bool _down = false;
+
+  @override
   Widget build(BuildContext context) {
+    // Deliberately NO AnimatedContainer / AnimatedScale: virtual keyboard
+    // keys are a 100+/session action — feedback must be instant (0ms),
+    // like a hardware keyboard highlight. (Frequency framework: no
+    // animation, ever, on the highest-frequency actions.)
     return GestureDetector(
-      onTap: onPressed,
+      onTapDown: (_) => setState(() => _down = true),
+      onTapUp: (_) => setState(() => _down = false),
+      onTapCancel: () => setState(() => _down = false),
+      onTap: widget.onPressed,
       child: Container(
         constraints: BoxConstraints(
-          minWidth: small ? 40 : 48,
-          minHeight: small ? 32 : 40,
+          minWidth: widget.small ? 40 : 48,
+          minHeight: widget.small ? 32 : 40,
         ),
         alignment: Alignment.center,
         decoration: BoxDecoration(
-          color: Colors.white12,
+          color: _down
+              ? NexusTheme.primary.withValues(alpha: 0.45)
+              : Colors.white12,
           borderRadius: BorderRadius.circular(6),
-          border: Border.all(color: Colors.white24),
+          border: Border.all(
+            color: _down ? NexusTheme.primary : Colors.white24,
+          ),
         ),
         child: Text(
-          label,
+          widget.label,
           style: TextStyle(
             color: Colors.white,
-            fontSize: small ? 11 : 14,
+            fontSize: widget.small ? 11 : 14,
           ),
         ),
       ),

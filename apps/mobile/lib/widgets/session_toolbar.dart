@@ -3,7 +3,10 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../providers/theme_provider.dart';
+import '../theme/nexus_motion.dart';
 import '../theme/nexus_theme.dart';
+import 'nexus_pressable.dart';
+import 'nexus_sheet.dart';
 
 class SessionToolbar extends ConsumerWidget {
   final VoidCallback onKeyboardToggle;
@@ -156,12 +159,8 @@ class SessionToolbar extends ConsumerWidget {
 
   void _showSessionSettings(BuildContext context, WidgetRef ref) {
     final settings = ref.read(settingsProvider);
-    showModalBottomSheet(
+    showNexusSheet(
       context: context,
-      backgroundColor: NexusTheme.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
       builder: (ctx) => SafeArea(
         child: Padding(
           padding: const EdgeInsets.all(20),
@@ -227,44 +226,48 @@ class _ToolbarButton extends StatelessWidget {
         ? NexusTheme.error
         : (isActive ? NexusTheme.primary : NexusTheme.textSecondary);
 
-    return InkWell(
-      onTap: () {
-        HapticFeedback.selectionClick();
-        onPressed();
-      },
-      borderRadius: BorderRadius.circular(10),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-        child: Container(
-          width: 64,
-          padding: const EdgeInsets.symmetric(vertical: 9),
-          decoration: BoxDecoration(
-            color: isActive
-                ? color.withValues(alpha: 0.17)
-                : Colors.white.withValues(alpha: 0.03),
-            borderRadius: BorderRadius.circular(13),
-            border: Border.all(
+    return NexusPressable(
+      child: InkWell(
+        onTap: () {
+          HapticFeedback.selectionClick();
+          onPressed();
+        },
+        borderRadius: BorderRadius.circular(10),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+          child: AnimatedContainer(
+            duration: NexusMotion.gentle(context, NexusMotion.color),
+            curve: NexusMotion.colorEase,
+            width: 64,
+            padding: const EdgeInsets.symmetric(vertical: 9),
+            decoration: BoxDecoration(
               color: isActive
-                  ? color.withValues(alpha: 0.72)
-                  : NexusTheme.border.withValues(alpha: 0.82),
-            ),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, color: color, size: 24),
-              const SizedBox(height: 6),
-              Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: color,
-                  fontSize: 10,
-                  fontWeight: FontWeight.w700,
-                ),
+                  ? color.withValues(alpha: 0.17)
+                  : Colors.white.withValues(alpha: 0.03),
+              borderRadius: BorderRadius.circular(13),
+              border: Border.all(
+                color: isActive
+                    ? color.withValues(alpha: 0.72)
+                    : NexusTheme.border.withValues(alpha: 0.82),
               ),
-            ],
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, color: color, size: 24),
+                const SizedBox(height: 6),
+                Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: color,
+                    fontSize: 10,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),

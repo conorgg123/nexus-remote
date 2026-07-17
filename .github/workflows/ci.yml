@@ -1,6 +1,9 @@
 name: CI
 
 on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 8 * * *"
   push:
     branches:
       - main
@@ -84,6 +87,60 @@ jobs:
           name: nexus-host-daemon-windows
           path: apps/host-daemon/target/release/nexus-host-daemon.exe
 
+  host-cross-platform:
+    name: Host Cross-Platform (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    defaults:
+      run:
+        working-directory: apps/host-daemon
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Install Linux capture/input packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libx11-dev libxrandr-dev libxtst-dev libxinerama-dev libxcursor-dev libxi-dev xclip xdotool
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Run host tests
+        run: cargo test --verbose
+
+      - name: Run host clippy
+        run: cargo clippy -- -D warnings
+
+      - name: Build host release
+        run: cargo build --release
+
+      - name: Package host
+        working-directory: ${{ github.workspace }}
+        shell: bash
+        env:
+          WINDOWS_SIGN_CERT_PFX_B64: ${{ secrets.WINDOWS_SIGN_CERT_PFX_B64 }}
+          WINDOWS_SIGN_CERT_PASSWORD: ${{ secrets.WINDOWS_SIGN_CERT_PASSWORD }}
+          APPLE_DEVELOPER_ID_APPLICATION: ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: scripts/package-host.sh
+
+      - name: Upload host package
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexus-host-${{ runner.os }}
+          path: dist/host/
+
   go-check:
     name: Go Checks
     runs-on: ubuntu-latest
@@ -120,6 +177,105 @@ jobs:
       - name: Run loopback smoke test
         run: scripts/e2e-local.sh
 
+  connectivity:
+    name: Connectivity Matrix
+    needs: go-check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.21'
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.44.0'
+          channel: 'stable'
+
+      - name: Run connectivity checks
+        run: scripts/connectivity-ci.sh
+
+  security-invariants:
+    name: Security Invariants
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/host-daemon
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Run E2EE invariant harness
+        run: cargo test --test e2ee_session
+
+      - name: Run loopback downgrade harness
+        run: cargo test --test loopback_session enforced_loopback_rejects_plaintext_input_before_noise_auth
+
+      - name: Verify docs match security claims
+        working-directory: ${{ github.workspace }}
+        run: scripts/verify-claims.sh
+
+  connectivity-nightly:
+    name: Connectivity Nightly Matrix
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.21'
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Run NAT matrix
+        run: scripts/connectivity-matrix.sh
+
+  rust-loopback:
+    name: Rust Loopback Harness
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/host-daemon
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Run loopback session harness
+        run: cargo test --test loopback_session
+
+      - name: Run E2EE session regression harness
+        run: cargo test --test e2ee_session
+
+  nexus-noise:
+    name: Nexus Noise FFI
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: shared/nexus-noise
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Test Noise bridge crate
+        run: cargo test
+
   flutter-check:
     name: Flutter Checks
     runs-on: ubuntu-latest
@@ -135,14 +291,59 @@ jobs:
           flutter-version: '3.44.0'
           channel: 'stable'
 
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
       - name: Get dependencies
         run: flutter pub get
+
+      - name: Build host Noise FFI library for Dart interop test
+        working-directory: shared/nexus-noise
+        run: cargo build --release
 
       - name: Analyze code
         run: flutter analyze --no-fatal-infos --no-fatal-warnings
 
       - name: Run tests
         run: flutter test
+        env:
+          NEXUS_NOISE_LIBRARY_PATH: ../../shared/nexus-noise/target/release/libnexus_noise.so
+
+      - name: Run integration scaffold
+        run: flutter test test/session_integration_scaffold_test.dart
+
+  flutter-e2ee-ios-sim:
+    name: Flutter E2EE Integration (iOS Simulator)
+    needs: flutter-check
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: apps/mobile
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.44.0'
+          channel: 'stable'
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Get dependencies
+        run: flutter pub get
+
+      - name: Build native Noise bridge for simulator
+        working-directory: ${{ github.workspace }}
+        run: scripts/build-nexus-noise-mobile.sh ios-sim
+
+      - name: Run E2EE integration test
+        run: |
+          DEVICE_ID="$(xcrun simctl list devices available 'iPhone 16' | awk -F'[()]' '/Shutdown|Booted/ { print $2; exit }')"
+          xcrun simctl boot "$DEVICE_ID" || true
+          xcrun simctl bootstatus "$DEVICE_ID" -b
+          flutter test integration_test/e2ee_test.dart -d "$DEVICE_ID"
 
   flutter-build-android:
     name: Flutter Build (Android)
@@ -166,8 +367,18 @@ jobs:
           flutter-version: '3.44.0'
           channel: 'stable'
 
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Android NDK
+        run: sdkmanager "ndk;27.0.12077973"
+
       - name: Get dependencies
         run: flutter pub get
+
+      - name: Build native Noise bridge
+        working-directory: ${{ github.workspace }}
+        run: scripts/build-nexus-noise-mobile.sh android
 
       - name: Build APK
         run: flutter build apk --release
@@ -194,8 +405,15 @@ jobs:
           flutter-version: '3.44.0'
           channel: 'stable'
 
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
       - name: Get dependencies
         run: flutter pub get
+
+      - name: Build native Noise bridge
+        working-directory: ${{ github.workspace }}
+        run: scripts/build-nexus-noise-mobile.sh ios-device
 
       - name: Install CocoaPods
         run: |

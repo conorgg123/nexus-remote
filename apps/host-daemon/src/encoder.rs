@@ -8,8 +8,8 @@ use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::thread::{self, JoinHandle};
 use tracing::{debug, info, warn};
 
-const FRAME_QUEUE: usize = 2;
-const AU_QUEUE: usize = 8;
+const FRAME_QUEUE: usize = 1;
+const AU_QUEUE: usize = 4;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VideoCodec {
@@ -80,8 +80,10 @@ pub struct H264Encoder {
     child: Child,
     frame_tx: Option<SyncSender<Vec<u8>>>,
     au_rx: Receiver<Vec<u8>>,
+    input_frame_bytes: usize,
     writer: Option<JoinHandle<()>>,
     reader: Option<JoinHandle<()>>,
+    stderr_reader: Option<JoinHandle<()>>,
 }
 
 impl H264Encoder {
@@ -103,168 +105,29 @@ impl H264Encoder {
         let fps = fps.clamp(1, 120);
         let bitrate_kbps = bitrate_kbps.max(500);
         let bufsize = (bitrate_kbps / 2).max(250);
-        let (output_width, output_height) = encoder_output_dimensions(width, height, max_width);
-        let use_videotoolbox_scale = chosen == "h264_videotoolbox"
-            && output_width != width
-            && env_bool("NEXUS_VIDEOTOOLBOX_SCALE", true);
+        let _ = max_width;
+        let input_frame_bytes = expected_bgra_len(width, height)?;
+        let args = h264_ffmpeg_args(&chosen, width, height, fps, bitrate_kbps, bufsize);
 
-        let mut args = vec![
-            "-hide_banner".to_string(),
-            "-loglevel".to_string(),
-            "warning".to_string(),
-        ];
-
-        if use_videotoolbox_scale {
-            args.extend([
-                "-init_hw_device".to_string(),
-                "videotoolbox=vt".to_string(),
-                "-filter_hw_device".to_string(),
-                "vt".to_string(),
-            ]);
-        }
-
-        args.extend([
-            "-f".to_string(),
-            "rawvideo".to_string(),
-            "-pixel_format".to_string(),
-            "bgra".to_string(),
-            "-video_size".to_string(),
-            format!("{width}x{height}"),
-            "-framerate".to_string(),
-            fps.to_string(),
-            "-i".to_string(),
-            "-".to_string(),
-        ]);
-
-        if output_width != width {
-            args.extend([
-                "-vf".to_string(),
-                encoder_scale_filter(output_width, output_height, use_videotoolbox_scale),
-            ]);
-        }
-
-        match chosen.as_str() {
-            "h264_videotoolbox" => args.extend(videotoolbox_args(fps, bitrate_kbps, bufsize)),
-            "h264_nvenc" => args.extend([
-                "-c:v".into(),
-                "h264_nvenc".into(),
-                "-preset".into(),
-                "p1".into(),
-                "-tune".into(),
-                "ll".into(),
-                "-profile:v".into(),
-                "baseline".into(),
-                "-level".into(),
-                "4.0".into(),
-                "-bf".into(),
-                "0".into(),
-                "-g".into(),
-                fps.to_string(),
-                "-rc".into(),
-                "cbr".into(),
-                "-b:v".into(),
-                format!("{bitrate_kbps}k"),
-                "-maxrate".into(),
-                format!("{bitrate_kbps}k"),
-                "-bufsize".into(),
-                format!("{bufsize}k"),
-                "-aud".into(),
-                "1".into(),
-            ]),
-            "h264_qsv" => args.extend([
-                "-c:v".into(),
-                "h264_qsv".into(),
-                "-preset".into(),
-                "veryfast".into(),
-                "-profile:v".into(),
-                "baseline".into(),
-                "-level".into(),
-                "4.0".into(),
-                "-bf".into(),
-                "0".into(),
-                "-g".into(),
-                fps.to_string(),
-                "-b:v".into(),
-                format!("{bitrate_kbps}k"),
-                "-maxrate".into(),
-                format!("{bitrate_kbps}k"),
-                "-bufsize".into(),
-                format!("{bufsize}k"),
-            ]),
-            "h264_amf" => args.extend([
-                "-c:v".into(),
-                "h264_amf".into(),
-                "-quality".into(),
-                "speed".into(),
-                "-profile:v".into(),
-                "baseline".into(),
-                "-level".into(),
-                "4.0".into(),
-                "-bf".into(),
-                "0".into(),
-                "-g".into(),
-                fps.to_string(),
-                "-rc".into(),
-                "cbr".into(),
-                "-b:v".into(),
-                format!("{bitrate_kbps}k"),
-                "-maxrate".into(),
-                format!("{bitrate_kbps}k"),
-                "-bufsize".into(),
-                format!("{bufsize}k"),
-            ]),
-            _ => args.extend([
-                "-c:v".into(),
-                "libx264".into(),
-                "-preset".into(),
-                "ultrafast".into(),
-                "-tune".into(),
-                "zerolatency".into(),
-                "-profile:v".into(),
-                "baseline".into(),
-                "-level".into(),
-                "4.0".into(),
-                "-bf".into(),
-                "0".into(),
-                "-g".into(),
-                fps.to_string(),
-                "-b:v".into(),
-                format!("{bitrate_kbps}k"),
-                "-maxrate".into(),
-                format!("{bitrate_kbps}k"),
-                "-bufsize".into(),
-                format!("{bufsize}k"),
-                "-x264-params".into(),
-                "aud=1".into(),
-                "-pix_fmt".into(),
-                "yuv420p".into(),
-            ]),
-        }
-
-        args.extend([
-            "-bsf:v".into(),
-            "h264_metadata=aud=insert".into(),
-            "-f".into(),
-            "h264".into(),
-            "-".into(),
-        ]);
-
-        let mut child = Command::new("ffmpeg")
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .context("failed to spawn ffmpeg; install ffmpeg and ensure it is on PATH")?;
+        let mut child = spawn_ffmpeg(&args)?;
 
         let mut stdin = child.stdin.take().context("ffmpeg stdin unavailable")?;
         let mut stdout = child.stdout.take().context("ffmpeg stdout unavailable")?;
+        let stderr = child.stderr.take().context("ffmpeg stderr unavailable")?;
 
         let (frame_tx, frame_rx) = mpsc::sync_channel::<Vec<u8>>(FRAME_QUEUE);
         let (au_tx, au_rx) = mpsc::sync_channel::<Vec<u8>>(AU_QUEUE);
 
         let writer = thread::spawn(move || {
             while let Ok(frame) = frame_rx.recv() {
+                if frame.len() != input_frame_bytes {
+                    warn!(
+                        "ffmpeg stdin frame rejected: got={} expected={}",
+                        frame.len(),
+                        input_frame_bytes
+                    );
+                    continue;
+                }
                 if let Err(e) = stdin.write_all(&frame) {
                     warn!("ffmpeg stdin write failed: {e}");
                     break;
@@ -276,13 +139,14 @@ impl H264Encoder {
             let mut pending = Vec::with_capacity(256 * 1024);
             let mut current_au = Vec::with_capacity(256 * 1024);
             let mut scratch = [0u8; 32 * 1024];
+            let mut sample_seq = 0u64;
 
             loop {
                 match stdout.read(&mut scratch) {
                     Ok(0) => break,
                     Ok(n) => {
                         pending.extend_from_slice(&scratch[..n]);
-                        drain_annex_b(&mut pending, &mut current_au, &au_tx);
+                        drain_annex_b(&mut pending, &mut current_au, &au_tx, &mut sample_seq);
                     }
                     Err(e) => {
                         warn!("ffmpeg stdout read failed: {e}");
@@ -291,23 +155,34 @@ impl H264Encoder {
                 }
             }
 
-            drain_last_annex_b(&mut pending, &mut current_au, &au_tx);
+            drain_last_annex_b(&mut pending, &mut current_au, &au_tx, &mut sample_seq);
             if !current_au.is_empty() {
+                log_h264_sample(sample_seq, &current_au, 0);
                 let _ = au_tx.try_send(current_au);
             }
         });
+
+        let stderr_reader = drain_ffmpeg_stderr(stderr);
 
         Ok(Self {
             child,
             frame_tx: Some(frame_tx),
             au_rx,
+            input_frame_bytes,
             writer: Some(writer),
             reader: Some(reader),
+            stderr_reader: Some(stderr_reader),
         })
     }
 
-    /// Feed one raw BGRA frame to ffmpeg stdin.
+    /// Feed one exact tightly packed raw BGRA frame to ffmpeg stdin.
     pub fn submit_bgra(&mut self, bgra: &[u8]) -> Result<bool> {
+        anyhow::ensure!(
+            bgra.len() == self.input_frame_bytes,
+            "ffmpeg stdin frame size mismatch: got={} expected={}",
+            bgra.len(),
+            self.input_frame_bytes
+        );
         let Some(frame_tx) = &self.frame_tx else {
             anyhow::bail!("ffmpeg input thread disconnected");
         };
@@ -327,6 +202,179 @@ impl H264Encoder {
     pub fn next_access_unit(&mut self) -> Option<Vec<u8>> {
         self.au_rx.try_recv().ok()
     }
+}
+
+fn h264_ffmpeg_args(
+    chosen: &str,
+    width: u32,
+    height: u32,
+    fps: u32,
+    bitrate_kbps: u32,
+    bufsize: u32,
+) -> Vec<String> {
+    let mut args = vec![
+        "-hide_banner".to_string(),
+        "-loglevel".to_string(),
+        "warning".to_string(),
+        "-f".to_string(),
+        "rawvideo".to_string(),
+        "-pix_fmt".to_string(),
+        "bgra".to_string(),
+        "-s:v".to_string(),
+        format!("{width}x{height}"),
+        "-r".to_string(),
+        fps.to_string(),
+        "-i".to_string(),
+        "pipe:0".to_string(),
+        "-an".to_string(),
+    ];
+
+    match chosen {
+        "h264_videotoolbox" => args.extend(videotoolbox_args(fps, bitrate_kbps, bufsize)),
+        "h264_nvenc" => args.extend([
+            "-c:v".into(),
+            "h264_nvenc".into(),
+            "-preset".into(),
+            "p1".into(),
+            "-tune".into(),
+            "ll".into(),
+            "-profile:v".into(),
+            "baseline".into(),
+            "-level".into(),
+            "4.0".into(),
+            "-bf".into(),
+            "0".into(),
+            "-g".into(),
+            fps.to_string(),
+            "-rc".into(),
+            "cbr".into(),
+            "-b:v".into(),
+            format!("{bitrate_kbps}k"),
+            "-maxrate".into(),
+            format!("{bitrate_kbps}k"),
+            "-bufsize".into(),
+            format!("{bufsize}k"),
+            "-aud".into(),
+            "1".into(),
+        ]),
+        "h264_qsv" => args.extend([
+            "-c:v".into(),
+            "h264_qsv".into(),
+            "-preset".into(),
+            "veryfast".into(),
+            "-profile:v".into(),
+            "baseline".into(),
+            "-level".into(),
+            "4.0".into(),
+            "-bf".into(),
+            "0".into(),
+            "-g".into(),
+            fps.to_string(),
+            "-b:v".into(),
+            format!("{bitrate_kbps}k"),
+            "-maxrate".into(),
+            format!("{bitrate_kbps}k"),
+            "-bufsize".into(),
+            format!("{bufsize}k"),
+        ]),
+        "h264_amf" => args.extend([
+            "-c:v".into(),
+            "h264_amf".into(),
+            "-quality".into(),
+            "speed".into(),
+            "-profile:v".into(),
+            "baseline".into(),
+            "-level".into(),
+            "4.0".into(),
+            "-bf".into(),
+            "0".into(),
+            "-g".into(),
+            fps.to_string(),
+            "-rc".into(),
+            "cbr".into(),
+            "-b:v".into(),
+            format!("{bitrate_kbps}k"),
+            "-maxrate".into(),
+            format!("{bitrate_kbps}k"),
+            "-bufsize".into(),
+            format!("{bufsize}k"),
+        ]),
+        _ => args.extend([
+            "-c:v".into(),
+            "libx264".into(),
+            "-preset".into(),
+            "ultrafast".into(),
+            "-tune".into(),
+            "zerolatency".into(),
+            "-profile:v".into(),
+            "baseline".into(),
+            "-level".into(),
+            "4.0".into(),
+            "-bf".into(),
+            "0".into(),
+            "-g".into(),
+            fps.to_string(),
+            "-b:v".into(),
+            format!("{bitrate_kbps}k"),
+            "-maxrate".into(),
+            format!("{bitrate_kbps}k"),
+            "-bufsize".into(),
+            format!("{bufsize}k"),
+            "-x264-params".into(),
+            "aud=1".into(),
+            "-pix_fmt".into(),
+            "yuv420p".into(),
+        ]),
+    }
+
+    args.extend([
+        "-bsf:v".into(),
+        "h264_metadata=aud=insert".into(),
+        "-f".into(),
+        "h264".into(),
+        "pipe:1".into(),
+    ]);
+    args
+}
+
+fn expected_bgra_len(width: u32, height: u32) -> Result<usize> {
+    let pixels = (width as usize)
+        .checked_mul(height as usize)
+        .context("BGRA frame pixel count overflow")?;
+    pixels
+        .checked_mul(4)
+        .context("BGRA frame byte count overflow")
+}
+
+fn spawn_ffmpeg(args: &[String]) -> Result<Child> {
+    Command::new("ffmpeg")
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("failed to spawn ffmpeg; install ffmpeg and ensure it is on PATH")
+}
+
+fn drain_ffmpeg_stderr(mut stderr: impl Read + Send + 'static) -> JoinHandle<()> {
+    thread::spawn(move || {
+        let mut scratch = [0u8; 8 * 1024];
+        loop {
+            match stderr.read(&mut scratch) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let text = String::from_utf8_lossy(&scratch[..n]);
+                    for line in text.lines().filter(|line| !line.trim().is_empty()) {
+                        debug!("ffmpeg stderr: {line}");
+                    }
+                }
+                Err(e) => {
+                    warn!("ffmpeg stderr read failed: {e}");
+                    break;
+                }
+            }
+        }
+    })
 }
 
 fn videotoolbox_args(fps: u32, bitrate_kbps: u32, bufsize: u32) -> Vec<String> {
@@ -369,28 +417,17 @@ fn videotoolbox_args_with_mode(
     fps: u32,
     bitrate_kbps: u32,
     bufsize: u32,
-    gpu_performance: bool,
+    _gpu_performance: bool,
     allow_sw: bool,
 ) -> Vec<String> {
-    let power_efficient = if gpu_performance { "0" } else { "1" };
-    let prio_speed = if gpu_performance { "1" } else { "0" };
-
     vec![
         "-c:v".into(),
         "h264_videotoolbox".into(),
         "-profile:v".into(),
-        "constrained_baseline".into(),
-        "-level".into(),
-        "4.0".into(),
+        "baseline".into(),
         "-realtime".into(),
         "1".into(),
-        "-prio_speed".into(),
-        prio_speed.into(),
-        "-power_efficient".into(),
-        power_efficient.into(),
         "-constant_bit_rate".into(),
-        "1".into(),
-        "-max_ref_frames".into(),
         "1".into(),
         "-b:v".into(),
         format!("{bitrate_kbps}k"),
@@ -399,6 +436,8 @@ fn videotoolbox_args_with_mode(
         "-bufsize".into(),
         format!("{bufsize}k"),
         "-g".into(),
+        fps.to_string(),
+        "-keyint_min".into(),
         fps.to_string(),
         "-bf".into(),
         "0".into(),
@@ -443,8 +482,10 @@ pub struct Vp8Encoder {
     child: Child,
     frame_tx: Option<SyncSender<Vec<u8>>>,
     frame_rx: Receiver<Vec<u8>>,
+    input_frame_bytes: usize,
     writer: Option<JoinHandle<()>>,
     reader: Option<JoinHandle<()>>,
+    stderr_reader: Option<JoinHandle<()>>,
 }
 
 impl Vp8Encoder {
@@ -458,7 +499,8 @@ impl Vp8Encoder {
         let fps = fps.clamp(1, 120);
         let bitrate_kbps = bitrate_kbps.max(500);
         let bufsize = (bitrate_kbps / 2).max(250);
-        let (output_width, output_height) = encoder_output_dimensions(width, height, max_width);
+        let _ = max_width;
+        let input_frame_bytes = expected_bgra_len(width, height)?;
 
         let args = vec![
             "-hide_banner".to_string(),
@@ -466,14 +508,14 @@ impl Vp8Encoder {
             "warning".to_string(),
             "-f".to_string(),
             "rawvideo".to_string(),
-            "-pixel_format".to_string(),
+            "-pix_fmt".to_string(),
             "bgra".to_string(),
-            "-video_size".to_string(),
+            "-s:v".to_string(),
             format!("{width}x{height}"),
-            "-framerate".to_string(),
+            "-r".to_string(),
             fps.to_string(),
             "-i".to_string(),
-            "-".to_string(),
+            "pipe:0".to_string(),
             "-c:v".to_string(),
             "libvpx".to_string(),
             "-deadline".to_string(),
@@ -496,39 +538,29 @@ impl Vp8Encoder {
             format!("{bufsize}k"),
             "-f".to_string(),
             "ivf".to_string(),
-            "-".to_string(),
+            "pipe:1".to_string(),
         ];
-        let args = if output_width == width {
-            args
-        } else {
-            let mut with_scale = args;
-            with_scale.splice(
-                13..13,
-                [
-                    "-vf".to_string(),
-                    encoder_scale_filter(output_width, output_height, false),
-                ],
-            );
-            with_scale
-        };
 
         info!("ffmpeg encoder: libvpx-vp8");
-        let mut child = Command::new("ffmpeg")
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .context("failed to spawn ffmpeg; install ffmpeg and ensure it is on PATH")?;
+        let mut child = spawn_ffmpeg(&args)?;
 
         let mut stdin = child.stdin.take().context("ffmpeg stdin unavailable")?;
         let mut stdout = child.stdout.take().context("ffmpeg stdout unavailable")?;
+        let stderr = child.stderr.take().context("ffmpeg stderr unavailable")?;
 
         let (frame_tx, input_rx) = mpsc::sync_channel::<Vec<u8>>(FRAME_QUEUE);
         let (sample_tx, frame_rx) = mpsc::sync_channel::<Vec<u8>>(AU_QUEUE);
 
         let writer = thread::spawn(move || {
             while let Ok(frame) = input_rx.recv() {
+                if frame.len() != input_frame_bytes {
+                    warn!(
+                        "ffmpeg stdin frame rejected: got={} expected={}",
+                        frame.len(),
+                        input_frame_bytes
+                    );
+                    continue;
+                }
                 if let Err(e) = stdin.write_all(&frame) {
                     warn!("ffmpeg stdin write failed: {e}");
                     break;
@@ -555,17 +587,26 @@ impl Vp8Encoder {
                 }
             }
         });
+        let stderr_reader = drain_ffmpeg_stderr(stderr);
 
         Ok(Self {
             child,
             frame_tx: Some(frame_tx),
             frame_rx,
+            input_frame_bytes,
             writer: Some(writer),
             reader: Some(reader),
+            stderr_reader: Some(stderr_reader),
         })
     }
 
     pub fn submit_bgra(&mut self, bgra: &[u8]) -> Result<bool> {
+        anyhow::ensure!(
+            bgra.len() == self.input_frame_bytes,
+            "ffmpeg stdin frame size mismatch: got={} expected={}",
+            bgra.len(),
+            self.input_frame_bytes
+        );
         let Some(frame_tx) = &self.frame_tx else {
             anyhow::bail!("ffmpeg input thread disconnected");
         };
@@ -597,6 +638,9 @@ impl Drop for Vp8Encoder {
         if let Some(reader) = self.reader.take() {
             let _ = reader.join();
         }
+        if let Some(stderr_reader) = self.stderr_reader.take() {
+            let _ = stderr_reader.join();
+        }
     }
 }
 
@@ -610,6 +654,9 @@ impl Drop for H264Encoder {
         }
         if let Some(reader) = self.reader.take() {
             let _ = reader.join();
+        }
+        if let Some(stderr_reader) = self.stderr_reader.take() {
+            let _ = stderr_reader.join();
         }
     }
 }
@@ -643,7 +690,12 @@ fn encoder_preferences() -> &'static [&'static str] {
     &["h264_nvenc", "h264_qsv", "h264_amf", "libx264"]
 }
 
-fn drain_annex_b(pending: &mut Vec<u8>, current_au: &mut Vec<u8>, au_tx: &SyncSender<Vec<u8>>) {
+fn drain_annex_b(
+    pending: &mut Vec<u8>,
+    current_au: &mut Vec<u8>,
+    au_tx: &SyncSender<Vec<u8>>,
+    sample_seq: &mut u64,
+) {
     loop {
         let Some((first, first_len)) = find_start_code(pending, 0) else {
             let keep = pending.len().min(3);
@@ -663,7 +715,7 @@ fn drain_annex_b(pending: &mut Vec<u8>, current_au: &mut Vec<u8>, au_tx: &SyncSe
 
         let nal = pending[..second].to_vec();
         pending.drain(..second);
-        push_nal(nal, current_au, au_tx);
+        push_nal(nal, current_au, au_tx, sample_seq);
     }
 }
 
@@ -671,18 +723,24 @@ fn drain_last_annex_b(
     pending: &mut Vec<u8>,
     current_au: &mut Vec<u8>,
     au_tx: &SyncSender<Vec<u8>>,
+    sample_seq: &mut u64,
 ) {
     if let Some((first, _)) = find_start_code(pending, 0) {
         if first > 0 {
             pending.drain(..first);
         }
         if !pending.is_empty() {
-            push_nal(std::mem::take(pending), current_au, au_tx);
+            push_nal(std::mem::take(pending), current_au, au_tx, sample_seq);
         }
     }
 }
 
-fn push_nal(nal: Vec<u8>, current_au: &mut Vec<u8>, au_tx: &SyncSender<Vec<u8>>) {
+fn push_nal(
+    nal: Vec<u8>,
+    current_au: &mut Vec<u8>,
+    au_tx: &SyncSender<Vec<u8>>,
+    sample_seq: &mut u64,
+) {
     let Some(header_index) = nal_header_index(&nal) else {
         return;
     };
@@ -691,10 +749,36 @@ fn push_nal(nal: Vec<u8>, current_au: &mut Vec<u8>, au_tx: &SyncSender<Vec<u8>>)
         || ((nal_type == 7 || nal_type == 5) && has_vcl(current_au) && !has_aud(current_au));
     if starts_new_au && !current_au.is_empty() {
         let completed = std::mem::replace(current_au, nal);
+        log_h264_sample(*sample_seq, &completed, 0);
+        *sample_seq += 1;
         let _ = au_tx.try_send(completed);
     } else {
         current_au.extend_from_slice(&nal);
     }
+}
+
+fn log_h264_sample(seq: u64, sample: &[u8], queue_depth: usize) {
+    debug!(
+        "h264 parser: sample seq={} bytes={} keyframe={} nal_count={} queue_depth={}",
+        seq,
+        sample.len(),
+        has_nal_type(sample, |nal_type| nal_type == 5),
+        nal_count(sample),
+        queue_depth
+    );
+}
+
+fn nal_count(au: &[u8]) -> usize {
+    let mut count = 0;
+    let mut from = 0;
+    while let Some((index, len)) = find_start_code(au, from) {
+        let header = index + len;
+        if header < au.len() {
+            count += 1;
+        }
+        from = header.saturating_add(1);
+    }
+    count
 }
 
 fn has_aud(au: &[u8]) -> bool {
@@ -787,10 +871,7 @@ mod tests {
 
         assert_eq!(option_value(&args, "-c:v"), Some("h264_videotoolbox"));
         assert_eq!(option_value(&args, "-realtime"), Some("1"));
-        assert_eq!(option_value(&args, "-prio_speed"), Some("1"));
-        assert_eq!(option_value(&args, "-power_efficient"), Some("0"));
         assert_eq!(option_value(&args, "-constant_bit_rate"), Some("1"));
-        assert_eq!(option_value(&args, "-max_ref_frames"), Some("1"));
         assert_eq!(option_value(&args, "-allow_sw"), Some("0"));
     }
 
@@ -812,5 +893,49 @@ mod tests {
             encoder_scale_filter(960, 540, false),
             "scale=960:540:flags=fast_bilinear"
         );
+    }
+
+    #[test]
+    fn h264_rawvideo_args_match_normalized_input_dimensions() {
+        let args = h264_ffmpeg_args("h264_videotoolbox", 960, 540, 60, 8_000, 4_000);
+
+        assert_eq!(option_value(&args, "-f"), Some("rawvideo"));
+        assert_eq!(option_value(&args, "-pix_fmt"), Some("bgra"));
+        assert_eq!(option_value(&args, "-s:v"), Some("960x540"));
+        assert_eq!(option_value(&args, "-r"), Some("60"));
+        assert!(args.windows(2).any(|pair| pair == ["-i", "pipe:0"]));
+        assert!(!args.iter().any(|arg| arg == "-re"));
+        assert!(!args.iter().any(|arg| arg == "-vf"));
+    }
+
+    #[test]
+    fn h264_parser_handles_start_codes_split_across_stdout_chunks() {
+        let chunks = vec![
+            vec![0x00, 0x00],
+            vec![0x00, 0x01, 0x67],
+            vec![0x11, 0x22, 0x00],
+            vec![0x00, 0x00],
+            vec![0x01, 0x68, 0x33],
+            vec![0x00, 0x00, 0x00, 0x01, 0x65, 0x44, 0x55],
+        ];
+        let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(8);
+        let mut pending = Vec::new();
+        let mut current_au = Vec::new();
+        let mut seq = 0;
+
+        for chunk in chunks {
+            pending.extend_from_slice(&chunk);
+            drain_annex_b(&mut pending, &mut current_au, &tx, &mut seq);
+        }
+        drain_last_annex_b(&mut pending, &mut current_au, &tx, &mut seq);
+        if !current_au.is_empty() {
+            tx.try_send(current_au).unwrap();
+        }
+
+        let samples: Vec<Vec<u8>> = rx.try_iter().collect();
+        assert!(!samples.is_empty());
+        assert!(samples
+            .iter()
+            .any(|s| has_nal_type(s, |nal_type| nal_type == 5)));
     }
 }

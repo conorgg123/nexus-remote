@@ -16,14 +16,14 @@ void main() {
           ),
         ),
       );
-      
+
       expect(find.text('Test Error'), findsOneWidget);
       expect(find.text('Test error message'), findsOneWidget);
     });
-    
+
     testWidgets('shows retry button when callback provided', (tester) async {
       bool retried = false;
-      
+
       await tester.pumpWidget(
         MaterialApp(
           home: ErrorScreen(
@@ -33,13 +33,13 @@ void main() {
           ),
         ),
       );
-      
+
       expect(find.text('Try Again'), findsOneWidget);
-      
+
       await tester.tap(find.text('Try Again'));
       expect(retried, isTrue);
     });
-    
+
     testWidgets('hides retry when no callback', (tester) async {
       await tester.pumpWidget(
         const MaterialApp(
@@ -49,11 +49,11 @@ void main() {
           ),
         ),
       );
-      
+
       expect(find.text('Try Again'), findsNothing);
     });
   });
-  
+
   group('LoadingOverlay Widget Tests', () {
     testWidgets('displays message', (tester) async {
       await tester.pumpWidget(
@@ -63,10 +63,10 @@ void main() {
           ),
         ),
       );
-      
+
       expect(find.text('Loading data...'), findsOneWidget);
     });
-    
+
     testWidgets('shows progress when provided', (tester) async {
       await tester.pumpWidget(
         const MaterialApp(
@@ -78,11 +78,11 @@ void main() {
           ),
         ),
       );
-      
+
       expect(find.text('50%'), findsOneWidget);
     });
   });
-  
+
   group('EmptyState Widget Tests', () {
     testWidgets('displays icon, title, and message', (tester) async {
       await tester.pumpWidget(
@@ -96,12 +96,12 @@ void main() {
           ),
         ),
       );
-      
+
       expect(find.text('No Devices'), findsOneWidget);
       expect(find.text('Add a device to get started'), findsOneWidget);
       expect(find.byIcon(Icons.devices), findsOneWidget);
     });
-    
+
     testWidgets('shows action button when provided', (tester) async {
       await tester.pumpWidget(
         MaterialApp(
@@ -118,7 +118,7 @@ void main() {
           ),
         ),
       );
-      
+
       expect(find.text('Add Item'), findsOneWidget);
     });
   });

@@ -18,7 +18,9 @@ use tracing::info;
 use sysinfo::{ProcessesToUpdate, System};
 
 use crate::config::Config;
+use crate::config::SecurityMode;
 use crate::tray::AutoStart;
+use crate::update::UpdateStatus;
 
 const DASHBOARD_HTML: &str = include_str!("../assets/dashboard.html");
 
@@ -62,6 +64,7 @@ pub struct DashboardSnapshot {
     pub relay_active: bool,
     pub e2ee_secure: bool,
     pub demo_mode: bool,
+    pub security_mode: String,
     pub uptime_secs: u64,
     pub uptime_label: String,
     pub auto_start: bool,
@@ -73,6 +76,7 @@ pub struct DashboardSnapshot {
     pub key_exchange: String,
     pub authentication: String,
     pub security_status: String,
+    pub security_sas: String,
     pub public_key_fingerprint: String,
     pub public_key_preview: String,
     pub target_fps: u32,
@@ -146,6 +150,8 @@ pub struct DashboardState {
     pub max_bitrate_kbps: u32,
     pub enable_relay: bool,
     pub require_pairing: bool,
+    pub security_mode: SecurityMode,
+    pub security_sas: String,
     pub latest_version: String,
     pub update_available: bool,
     pub latest_frame: Option<LatestFrame>,
@@ -181,6 +187,8 @@ impl DashboardState {
             max_bitrate_kbps: 8000,
             enable_relay: true,
             require_pairing: true,
+            security_mode: SecurityMode::Demo,
+            security_sas: String::new(),
             latest_version: version,
             update_available: false,
             latest_frame: None,
@@ -252,6 +260,11 @@ impl DashboardState {
         self.max_bitrate_kbps = config.display.max_bitrate_kbps;
         self.enable_relay = config.network.enable_relay;
         self.require_pairing = config.security.require_pairing;
+        self.security_mode = config.security_mode();
+    }
+
+    pub fn set_security_sas(&mut self, sas: impl Into<String>) {
+        self.security_sas = sas.into();
     }
 
     pub fn set_pairing_code(&mut self, code: String, ttl_secs: u64) {
@@ -327,7 +340,8 @@ impl DashboardState {
             input_ready: self.input_ready,
             relay_active: self.relay_active,
             e2ee_secure: true,
-            demo_mode: crate::security::demo_mode_enabled(),
+            demo_mode: self.security_mode == SecurityMode::Demo,
+            security_mode: self.security_mode.as_str().to_string(),
             uptime_secs: secs,
             uptime_label: format_uptime(secs),
             auto_start: self.auto_start,
@@ -338,11 +352,12 @@ impl DashboardState {
             encryption: "AES-256-GCM".to_string(),
             key_exchange: "X25519 (Noise XX)".to_string(),
             authentication: "Ed25519".to_string(),
-            security_status: if self.demo_mode_flag() {
+            security_status: if self.security_mode == SecurityMode::Demo {
                 "Secure (demo mode)".to_string()
             } else {
                 "Secure".to_string()
             },
+            security_sas: self.security_sas.clone(),
             public_key_fingerprint: self.public_key_fingerprint.clone(),
             public_key_preview: self.public_key_preview.clone(),
             target_fps: self.target_fps,
@@ -364,10 +379,6 @@ impl DashboardState {
             logs: self.logs.clone(),
         }
     }
-
-    fn demo_mode_flag(&self) -> bool {
-        crate::security::demo_mode_enabled()
-    }
 }
 
 pub struct DashboardContext {
@@ -385,6 +396,7 @@ pub fn spawn_dashboard(ctx: Arc<DashboardContext>) {
             .route("/api/latest-frame.jpg", get(api_latest_frame))
             .route("/api/settings", post(api_settings))
             .route("/api/infra", get(api_infra))
+            .route("/api/updates/status", get(api_update_status))
             .route("/api/updates/check", post(api_check_updates))
             .with_state(ctx);
 
@@ -463,6 +475,20 @@ async fn api_infra(State(ctx): State<Arc<DashboardContext>>) -> impl IntoRespons
     };
 
     Json(InfraProbe { rendezvous, relay })
+}
+
+async fn api_update_status(State(ctx): State<Arc<DashboardContext>>) -> impl IntoResponse {
+    let state = ctx.state.read().await;
+    Json(UpdateStatus {
+        enabled: std::env::var("NEXUS_UPDATE_FEED_URL").is_ok(),
+        current_version: env!("CARGO_PKG_VERSION").to_string(),
+        feed_url: std::env::var("NEXUS_UPDATE_FEED_URL").ok(),
+        last_error: if state.update_available {
+            None
+        } else {
+            Some(format!("latest known {}", state.latest_version))
+        },
+    })
 }
 
 async fn probe_url(client: &reqwest::Client, url: &str) -> ServiceProbe {

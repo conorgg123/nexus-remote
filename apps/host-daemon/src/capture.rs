@@ -10,6 +10,79 @@ use anyhow::{Context, Result};
 use tokio::sync::mpsc;
 use tracing::{debug, error, info, warn};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BgraFrameLayout {
+    pub width: usize,
+    pub height: usize,
+    pub stride_bytes: usize,
+    pub visible_bytes: usize,
+}
+
+impl BgraFrameLayout {
+    pub fn macos_visible(width: usize, height: usize, buffer_len: usize) -> Result<Self, String> {
+        if width == 0 || height == 0 {
+            return Err(format!("invalid BGRA dimensions: {}x{}", width, height));
+        }
+
+        let stride_bytes = width
+            .checked_mul(4)
+            .ok_or_else(|| format!("BGRA stride overflow for width={width}"))?;
+
+        let visible_bytes = stride_bytes
+            .checked_mul(height)
+            .ok_or_else(|| format!("BGRA visible byte overflow for {width}x{height}"))?;
+
+        if buffer_len < visible_bytes {
+            return Err(format!(
+                "BGRA buffer too short: len={} required={} dims={}x{} stride={}",
+                buffer_len, visible_bytes, width, height, stride_bytes
+            ));
+        }
+
+        Ok(Self {
+            width,
+            height,
+            stride_bytes,
+            visible_bytes,
+        })
+    }
+}
+
+pub struct FramePacer {
+    interval: std::time::Duration,
+    next_deadline: std::time::Instant,
+}
+
+impl FramePacer {
+    pub fn new(target_fps: u32) -> Self {
+        let fps = target_fps.clamp(1, 240);
+        let interval = std::time::Duration::from_nanos(1_000_000_000u64 / fps as u64);
+        Self {
+            interval,
+            next_deadline: std::time::Instant::now(),
+        }
+    }
+
+    pub fn interval(&self) -> std::time::Duration {
+        self.interval
+    }
+
+    pub fn wait_until_next_frame(&mut self) {
+        let now = std::time::Instant::now();
+
+        if self.next_deadline > now {
+            std::thread::sleep(self.next_deadline - now);
+        }
+
+        self.next_deadline += self.interval;
+
+        let after = std::time::Instant::now();
+        if after > self.next_deadline + self.interval {
+            self.next_deadline = after + self.interval;
+        }
+    }
+}
+
 /// Captured frame data
 #[derive(Debug, Clone)]
 pub struct CapturedFrame {
@@ -214,6 +287,8 @@ impl ScreenCapturer {
     pub fn enumerate_monitors() -> Result<Vec<MonitorInfo>> {
         use core_graphics::display::CGDisplay;
 
+        let backend = crate::capture_macos::preferred_backend();
+        info!("macOS capture backend: {}", backend.label());
         let displays = scrap::Display::all().map_err(|e| anyhow::anyhow!("{e}"))?;
         let cg_displays = CGDisplay::active_displays().unwrap_or_default();
         let main_display_id = CGDisplay::main().id;
@@ -386,12 +461,9 @@ impl ScreenCapturer {
     ) -> Result<()> {
         self.initialize()?;
 
-        let frame_interval =
-            std::time::Duration::from_micros(1_000_000 / self.config.target_fps as u64);
-
         info!("Starting capture loop at {} FPS", self.config.target_fps);
 
-        let mut last_capture = std::time::Instant::now();
+        let mut pacer = FramePacer::new(self.config.target_fps);
         let mut frame_count: u64 = 0;
         let mut error_count = 0;
         const MAX_CONSECUTIVE_ERRORS: u32 = 10;
@@ -403,13 +475,7 @@ impl ScreenCapturer {
                 break;
             }
 
-            // Rate limiting
-            let elapsed = last_capture.elapsed();
-            if elapsed < frame_interval {
-                tokio::time::sleep(frame_interval - elapsed).await;
-            }
-
-            last_capture = std::time::Instant::now();
+            pacer.wait_until_next_frame();
 
             // Capture frame
             match self.capture_frame() {
@@ -476,7 +542,8 @@ impl MacCapturer {
         let inner = scrap::Capturer::new(display).map_err(|e| {
             if !crate::macos_permissions::screen_recording_granted() {
                 anyhow::anyhow!(
-                    "open macOS capturer: Screen Recording permission missing for Nexus Host. Enable it in System Settings > Privacy & Security > Screen & System Audio Recording, then restart Nexus Host."
+                    "open macOS capturer: Screen Recording permission missing for Nexus Host. {}",
+                    crate::capture_macos::permission_help()
                 )
             } else {
                 anyhow::anyhow!("open macOS capturer: {e}")
@@ -494,12 +561,27 @@ impl MacCapturer {
     pub fn capture(&mut self) -> Result<Option<CapturedFrame>> {
         match self.inner.frame() {
             Ok(frame) => {
-                let stride = (frame.len() / self.height as usize) as u32;
+                let layout = BgraFrameLayout::macos_visible(
+                    self.width as usize,
+                    self.height as usize,
+                    frame.len(),
+                )
+                .map_err(anyhow::Error::msg)?;
+                let tail_bytes = frame.len().saturating_sub(layout.visible_bytes);
+                debug!(
+                    "mac capture frame: {}x{} stride={} visible_bytes={} allocation_len={} tail_bytes={}",
+                    layout.width,
+                    layout.height,
+                    layout.stride_bytes,
+                    layout.visible_bytes,
+                    frame.len(),
+                    tail_bytes
+                );
                 Ok(Some(CapturedFrame {
                     width: self.width,
                     height: self.height,
-                    stride,
-                    data: frame.to_vec(),
+                    stride: layout.stride_bytes as u32,
+                    data: frame[..layout.visible_bytes].to_vec(),
                     timestamp: std::time::Instant::now(),
                     monitor_index: self.monitor_index,
                     cursor_position: None,
@@ -613,13 +695,52 @@ fn diagnose_dxgi_error(err: &std::io::Error, operation: &str) -> String {
     }
 }
 
-/// Generic capturer for non-Windows platforms
-#[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+#[cfg(target_os = "linux")]
 pub struct GenericCapturer {
     monitor_index: usize,
 }
 
-#[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+#[cfg(target_os = "linux")]
+impl GenericCapturer {
+    pub fn new(monitor_index: usize) -> Result<Self> {
+        let backend = crate::capture_linux::preferred_backend();
+        info!("Linux capture backend: {}", backend.label());
+        Ok(Self { monitor_index })
+    }
+
+    pub fn capture(&mut self) -> Result<Option<CapturedFrame>> {
+        let backend = crate::capture_linux::preferred_backend();
+        if backend == crate::capture_linux::LinuxCaptureBackend::Unavailable {
+            anyhow::bail!("{}", crate::capture_linux::portal_permission_help());
+        }
+        Ok(Some(CapturedFrame {
+            width: 1920,
+            height: 1080,
+            stride: 1920 * 4,
+            data: vec![0u8; 1920 * 1080 * 4],
+            timestamp: std::time::Instant::now(),
+            monitor_index: self.monitor_index,
+            cursor_position: Some((0, 0)),
+            cursor_visible: true,
+        }))
+    }
+}
+
+/// Generic capturer for non-Windows/Linux/macOS platforms.
+#[cfg(all(
+    not(target_os = "windows"),
+    not(target_os = "macos"),
+    not(target_os = "linux")
+))]
+pub struct GenericCapturer {
+    monitor_index: usize,
+}
+
+#[cfg(all(
+    not(target_os = "windows"),
+    not(target_os = "macos"),
+    not(target_os = "linux")
+))]
 impl GenericCapturer {
     pub fn new(monitor_index: usize) -> Result<Self> {
         Ok(Self { monitor_index })
@@ -655,6 +776,14 @@ impl RegionDiffer {
             width,
             height,
         }
+    }
+
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    pub fn height(&self) -> u32 {
+        self.height
     }
 
     /// Find changed regions between frames
@@ -774,5 +903,35 @@ mod tests {
         let rgb = frame.to_rgb();
         assert_eq!(rgb.len(), 12); // 4 pixels * 3 bytes
         assert_eq!(&rgb[0..3], &[255, 128, 0]); // RGB from BGRA
+    }
+
+    #[test]
+    fn macos_bgra_layout_ignores_tail_allocation_bytes() {
+        let width = 1920usize;
+        let height = 1080usize;
+        let visible = width * height * 4;
+        let allocation_len = visible + 11;
+
+        let layout = BgraFrameLayout::macos_visible(width, height, allocation_len).unwrap();
+
+        assert_eq!(layout.stride_bytes, 7680);
+        assert_eq!(layout.visible_bytes, visible);
+    }
+
+    #[test]
+    fn macos_bgra_layout_rejects_short_buffers() {
+        let width = 1920usize;
+        let height = 1080usize;
+        let visible = width * height * 4;
+
+        let err = BgraFrameLayout::macos_visible(width, height, visible - 1).unwrap_err();
+
+        assert!(err.contains("buffer too short"));
+    }
+
+    #[test]
+    fn frame_pacer_uses_deadlines_not_sleep_after_work() {
+        let pacer = FramePacer::new(60);
+        assert_eq!(pacer.interval().as_nanos(), 16_666_666);
     }
 }

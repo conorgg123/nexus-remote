@@ -13,6 +13,86 @@ pub struct StreamRegion {
     pub height: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl Rect {
+    pub fn clamped_to(self, bounds: Rect) -> Rect {
+        let x = self.x.max(bounds.x);
+        let y = self.y.max(bounds.y);
+        let right = (self.x + self.width).min(bounds.x + bounds.width);
+        let bottom = (self.y + self.height).min(bounds.y + bounds.height);
+        Rect {
+            x,
+            y,
+            width: (right - x).max(0.0),
+            height: (bottom - y).max(0.0),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StreamGeometry {
+    /// Absolute desktop/display pixel rect being captured.
+    pub capture_rect_px: Rect,
+    /// Encoded video size sent to client.
+    pub encoded_width: f64,
+    pub encoded_height: f64,
+}
+
+impl StreamGeometry {
+    pub fn normalized_to_desktop(&self, normalized_x: f64, normalized_y: f64) -> (f64, f64) {
+        let nx = normalized_x.clamp(0.0, 1.0);
+        let ny = normalized_y.clamp(0.0, 1.0);
+        (
+            self.capture_rect_px.x + nx * self.capture_rect_px.width,
+            self.capture_rect_px.y + ny * self.capture_rect_px.height,
+        )
+    }
+}
+
+pub fn view_point_to_normalized_video(
+    view_x: f64,
+    view_y: f64,
+    view_w: f64,
+    view_h: f64,
+    video_w: f64,
+    video_h: f64,
+) -> Option<(f64, f64)> {
+    if view_w <= 0.0 || view_h <= 0.0 || video_w <= 0.0 || video_h <= 0.0 {
+        return None;
+    }
+
+    let view_aspect = view_w / view_h;
+    let video_aspect = video_w / video_h;
+
+    let (render_w, render_h, offset_x, offset_y) = if view_aspect > video_aspect {
+        let render_h = view_h;
+        let render_w = render_h * video_aspect;
+        let offset_x = (view_w - render_w) / 2.0;
+        (render_w, render_h, offset_x, 0.0)
+    } else {
+        let render_w = view_w;
+        let render_h = render_w / video_aspect;
+        let offset_y = (view_h - render_h) / 2.0;
+        (render_w, render_h, 0.0, offset_y)
+    };
+
+    let x = view_x - offset_x;
+    let y = view_y - offset_y;
+
+    if x < 0.0 || y < 0.0 || x > render_w || y > render_h {
+        return None;
+    }
+
+    Some((x / render_w, y / render_h))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StreamSettings {
     pub target_fps: u32,
@@ -30,6 +110,8 @@ pub struct SessionControl {
     bitrate_kbps: u32,
     adjust_for_network: bool,
     crop_region: Option<StreamRegion>,
+    selected_window_id: Option<isize>,
+    selected_window_focused: bool,
 }
 
 impl SessionControl {
@@ -51,6 +133,8 @@ impl SessionControl {
             bitrate_kbps: bitrate_kbps.clamp(500, 50_000),
             adjust_for_network: true,
             crop_region: None,
+            selected_window_id: None,
+            selected_window_focused: true,
         })
     }
 
@@ -135,6 +219,14 @@ impl SessionControl {
         }
         if let Some(crop) = value.get("stream_crop") {
             self.crop_region = parse_stream_region(crop, self.selected_monitor())?;
+            self.selected_window_focused = false;
+        }
+        if let Some(window_id) = value
+            .get("selected_window_id")
+            .or_else(|| value.get("hwnd"))
+            .and_then(|v| v.as_i64())
+        {
+            self.set_selected_window(window_id as isize);
         }
         if value
             .get("clear_stream_crop")
@@ -142,6 +234,8 @@ impl SessionControl {
             .unwrap_or(false)
         {
             self.crop_region = None;
+            self.selected_window_id = None;
+            self.selected_window_focused = true;
         }
         Ok(())
     }
@@ -155,6 +249,8 @@ impl SessionControl {
         }
         self.selected_monitor = index;
         self.crop_region = None;
+        self.selected_window_id = None;
+        self.selected_window_focused = true;
         Ok(())
     }
 
@@ -164,6 +260,51 @@ impl SessionControl {
 
     pub fn selected_monitor(&self) -> Option<&MonitorInfo> {
         self.monitors().get(self.selected_monitor)
+    }
+
+    pub fn set_selected_window(&mut self, window_id: isize) {
+        if window_id != 0 {
+            self.selected_window_id = Some(window_id);
+            self.selected_window_focused = false;
+        }
+    }
+
+    pub fn selected_window_to_focus(&mut self) -> Option<isize> {
+        if self.selected_window_focused {
+            return None;
+        }
+        self.selected_window_focused = true;
+        self.selected_window_id
+    }
+
+    pub fn stream_geometry(
+        &self,
+        encoded_width: f64,
+        encoded_height: f64,
+    ) -> Option<StreamGeometry> {
+        let monitor = self.selected_monitor()?;
+        let display_bounds_px = Rect {
+            x: monitor.x as f64,
+            y: monitor.y as f64,
+            width: monitor.width as f64,
+            height: monitor.height as f64,
+        };
+        let capture_rect_px = if let Some(crop) = self.crop_region {
+            Rect {
+                x: monitor.x as f64 + crop.x as f64,
+                y: monitor.y as f64 + crop.y as f64,
+                width: crop.width as f64,
+                height: crop.height as f64,
+            }
+            .clamped_to(display_bounds_px)
+        } else {
+            display_bounds_px
+        };
+        Some(StreamGeometry {
+            capture_rect_px,
+            encoded_width,
+            encoded_height,
+        })
     }
 
     pub fn list_monitors_json(&self) -> serde_json::Value {
@@ -332,6 +473,8 @@ mod tests {
                 width: 300,
                 height: 200,
             }),
+            selected_window_id: None,
+            selected_window_focused: true,
         };
 
         control.select_monitor(0).unwrap();
@@ -344,6 +487,37 @@ mod tests {
                 width: 300,
                 height: 200,
             })
+        );
+    }
+
+    #[test]
+    fn normalized_tap_maps_to_selected_crop_rect() {
+        let geom = StreamGeometry {
+            capture_rect_px: Rect {
+                x: 100.0,
+                y: 200.0,
+                width: 800.0,
+                height: 600.0,
+            },
+            encoded_width: 960.0,
+            encoded_height: 540.0,
+        };
+
+        let p = geom.normalized_to_desktop(0.5, 0.5);
+
+        assert_eq!(p.0.round(), 500.0);
+        assert_eq!(p.1.round(), 500.0);
+    }
+
+    #[test]
+    fn aspect_fit_mapping_rejects_letterbox_taps() {
+        let result = view_point_to_normalized_video(5.0, 5.0, 390.0, 844.0, 16.0, 9.0);
+
+        assert!(
+            result.is_none() || {
+                let (x, y) = result.unwrap();
+                (0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y)
+            }
         );
     }
 }

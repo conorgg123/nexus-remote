@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
 import '../providers/server_config_provider.dart';
 import '../providers/theme_provider.dart';
 import '../theme/nexus_theme.dart';
+import '../widgets/nexus_sheet.dart';
 
 /// Full settings screen matching mockup with persisted controls
 class SettingsScreen extends ConsumerWidget {
@@ -90,6 +92,21 @@ class SettingsScreen extends ConsumerWidget {
                   onChanged: (v) =>
                       ref.read(settingsProvider.notifier).setMapCtrlAltDel(v),
                 ),
+                _toggleTile(
+                  label: 'View only',
+                  subtitle: 'Watch without sending control input.',
+                  value: settings.hostViewOnly,
+                  onChanged: (v) =>
+                      ref.read(settingsProvider.notifier).setHostViewOnly(v),
+                ),
+                _toggleTile(
+                  label: 'Confirm before control',
+                  subtitle: 'Require explicit approval before input starts.',
+                  value: settings.requireControlConfirmation,
+                  onChanged: (v) => ref
+                      .read(settingsProvider.notifier)
+                      .setRequireControlConfirmation(v),
+                ),
               ],
             ),
             _section(
@@ -132,6 +149,11 @@ class SettingsScreen extends ConsumerWidget {
               icon: Icons.shield_outlined,
               title: 'SECURITY',
               children: [
+                _navTile(
+                  label: 'Trust Center',
+                  value: 'E2EE, identity, transport',
+                  onTap: () => context.push('/trust'),
+                ),
                 _toggleTile(
                   label: 'Biometric unlock',
                   subtitle: 'Use fingerprint or face to unlock the app.',
@@ -157,6 +179,37 @@ class SettingsScreen extends ConsumerWidget {
                   value: settings.auditLogging,
                   onChanged: (v) =>
                       ref.read(settingsProvider.notifier).setAuditLogging(v),
+                ),
+                _toggleTile(
+                  label: 'File transfer',
+                  subtitle: 'Send and receive files over the secure channel.',
+                  value: settings.fileTransferEnabled,
+                  onChanged: (v) => ref
+                      .read(settingsProvider.notifier)
+                      .setFileTransferEnabled(v),
+                ),
+                _toggleTile(
+                  label: 'Host audio',
+                  subtitle: 'Stream host system audio with video.',
+                  value: settings.audioStreamingEnabled,
+                  onChanged: (v) => ref
+                      .read(settingsProvider.notifier)
+                      .setAudioStreamingEnabled(v),
+                ),
+                _toggleTile(
+                  label: 'Telemetry',
+                  subtitle: 'Share privacy-safe diagnostics only.',
+                  value: settings.telemetryEnabled,
+                  onChanged: (v) => ref
+                      .read(settingsProvider.notifier)
+                      .setTelemetryEnabled(v),
+                ),
+                _navTile(
+                  label: 'Copilot model',
+                  value: settings.copilotModelEndpoint.isEmpty
+                      ? 'Device default'
+                      : _endpointHostLabel(settings.copilotModelEndpoint),
+                  onTap: () => _editCopilotEndpoint(context, ref, settings),
                 ),
               ],
             ),
@@ -519,13 +572,9 @@ class SettingsScreen extends ConsumerWidget {
         TextEditingController(text: endpoints.rendezvousUrl);
     final relayController = TextEditingController(text: endpoints.relayUrl);
 
-    showModalBottomSheet<void>(
+    showNexusSheet<void>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: NexusTheme.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
-      ),
       builder: (sheetContext) {
         return Padding(
           padding: EdgeInsets.only(
@@ -641,6 +690,66 @@ class SettingsScreen extends ConsumerWidget {
         uri.hasPort;
   }
 
+  void _editCopilotEndpoint(
+    BuildContext context,
+    WidgetRef ref,
+    AppSettings settings,
+  ) {
+    final controller =
+        TextEditingController(text: settings.copilotModelEndpoint);
+    showNexusSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (sheetContext) => Padding(
+        padding: EdgeInsets.only(
+          left: 16,
+          right: 16,
+          top: 16,
+          bottom: MediaQuery.of(sheetContext).viewInsets.bottom + 16,
+        ),
+        child: SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text(
+                'Copilot model endpoint',
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                  color: NexusTheme.textPrimary,
+                ),
+              ),
+              const SizedBox(height: 16),
+              TextField(
+                controller: controller,
+                keyboardType: TextInputType.url,
+                autocorrect: false,
+                enableSuggestions: false,
+                style: const TextStyle(color: NexusTheme.textPrimary),
+                decoration: const InputDecoration(
+                  labelText: 'Local or hosted endpoint',
+                  hintText: 'http://127.0.0.1:11434',
+                ),
+              ),
+              const SizedBox(height: 16),
+              FilledButton.icon(
+                icon: const Icon(Icons.save),
+                label: const Text('Save'),
+                onPressed: () async {
+                  await ref
+                      .read(settingsProvider.notifier)
+                      .setCopilotModelEndpoint(controller.text.trim());
+                  if (sheetContext.mounted) Navigator.pop(sheetContext);
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    ).whenComplete(controller.dispose);
+  }
+
   void _showPicker(
     BuildContext context,
     String title,
@@ -648,12 +757,8 @@ class SettingsScreen extends ConsumerWidget {
     String current,
     ValueChanged<String> onSelect,
   ) {
-    showModalBottomSheet(
+    showNexusSheet(
       context: context,
-      backgroundColor: NexusTheme.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
-      ),
       builder: (ctx) => SafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,

@@ -16,11 +16,14 @@ import '../providers/recent_devices_provider.dart';
 import '../providers/theme_provider.dart';
 import '../services/device_service.dart';
 import '../services/webrtc_service.dart';
+import '../theme/nexus_motion.dart';
 import '../theme/nexus_theme.dart';
 import '../utils/relative_move_accumulator.dart';
 import '../utils/remote_coordinate_mapper.dart';
 import '../widgets/app_picker_sheet.dart';
+import '../widgets/fade_reveal.dart';
 import '../widgets/fallback_frame_view.dart';
+import '../widgets/nexus_sheet.dart';
 import '../widgets/quality_indicator.dart';
 import '../widgets/session_text_input_bar.dart';
 import '../widgets/session_toolbar.dart';
@@ -73,6 +76,14 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
   Rect? _activeStreamCrop;
   String? _focusedWindowTitle;
   Offset? _remoteCursor;
+  int? _focusedHwnd;
+  bool _sasPromptShown = false;
+  bool _trustedThisSession = false;
+  Timer? _windowFollowTimer;
+  Timer? _clipboardSyncTimer;
+  StreamSubscription<List<RemoteWindow>>? _followWindowsSub;
+  String? _lastLocalClipboardText;
+  String? _lastHostClipboardText;
 
   bool get _isMacHost => _device?.platform == DevicePlatform.macos;
 
@@ -108,6 +119,8 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
 
     _clipboardSub = session.hostClipboardStream.listen((text) async {
       if (!ref.read(settingsProvider).clipboardSync) return;
+      _lastHostClipboardText = text;
+      _lastLocalClipboardText = text;
       await Clipboard.setData(ClipboardData(text: text));
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -136,6 +149,14 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
     _diagnosticsSub = session.diagnosticsStream.listen((diagnostics) {
       if (!mounted) return;
       setState(() => _diagnostics = diagnostics);
+      if (diagnostics.e2eeActive && !_sasPromptShown && !_trustedThisSession) {
+        _sasPromptShown = true;
+        if (_isKnownTrustedDevice()) {
+          _trustedThisSession = true;
+        } else {
+          unawaited(_confirmSasTrust(diagnostics.securitySas));
+        }
+      }
     });
 
     await session.initialize();
@@ -154,9 +175,62 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
         ref.read(settingsProvider),
       ),
     );
+    _startPersistentClipboardSync(session);
+  }
 
-    if (_device != null) {
+  void _startPersistentClipboardSync(WebRTCSession session) {
+    _clipboardSyncTimer?.cancel();
+    _clipboardSyncTimer = Timer.periodic(const Duration(seconds: 2), (_) async {
+      if (!mounted || !ref.read(settingsProvider).clipboardSync) return;
+      final data = await Clipboard.getData(Clipboard.kTextPlain);
+      final text = data?.text;
+      if (text == null || text.isEmpty || text == _lastLocalClipboardText) {
+        session.pullHostClipboard();
+        return;
+      }
+      if (text.length > 1024 * 1024) return;
+      _lastLocalClipboardText = text;
+      if (text != _lastHostClipboardText) {
+        session.pushHostClipboard(text);
+      }
+      session.pullHostClipboard();
+    });
+  }
+
+  bool _isKnownTrustedDevice() {
+    final device = _device;
+    if (device == null) return false;
+    return ref
+        .read(recentDevicesProvider)
+        .any((entry) => entry.deviceId == device.id && entry.trustedAt != null);
+  }
+
+  Future<void> _confirmSasTrust(String sas) async {
+    if (!mounted) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => AlertDialog(
+        title: const Text('Verify secure session'),
+        content: Text('Confirm this code matches the host dashboard:\n\n$sas'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Disconnect'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Confirm'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted) return;
+    if (confirmed == true && _device != null) {
+      _trustedThisSession = true;
       await ref.read(recentDevicesProvider.notifier).recordConnection(_device!);
+    } else {
+      await _session?.disconnect();
     }
   }
 
@@ -168,6 +242,8 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
     _debugLogSub?.cancel();
     _diagnosticsSub?.cancel();
     _hostFrameSub?.cancel();
+    _clipboardSyncTimer?.cancel();
+    _stopWindowFollow();
     final renderer = _session?.remoteRenderer;
     final rendererListener = _rendererListener;
     if (renderer != null && rendererListener != null) {
@@ -219,9 +295,8 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
     final settings = ref.read(settingsProvider);
     if (!settings.clipboardSync) return;
 
-    final action = await showModalBottomSheet<String>(
+    final action = await showNexusSheet<String>(
       context: context,
-      backgroundColor: NexusTheme.surface,
       builder: (ctx) => SafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -304,13 +379,9 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
   void _showAppPicker() {
     final session = _session;
     if (session == null) return;
-    showModalBottomSheet<void>(
+    showNexusSheet<void>(
       context: context,
-      backgroundColor: NexusTheme.surface,
       isScrollControlled: true,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
       builder: (ctx) => AppPickerSheet(
         session: session,
         platform: _device?.platform ?? DevicePlatform.windows,
@@ -366,14 +437,18 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
       _panStart = Offset.zero;
       _scaleFocalStart = Offset.zero;
       _remoteCursor = null;
+      _focusedHwnd = window.hwnd;
     });
+    _startWindowFollow();
   }
 
   void _exitWindowFocusMode() {
+    _stopWindowFollow();
     _session?.clearStreamCrop();
     unawaited(ref.read(settingsProvider.notifier).setScalingMode('fit'));
     setState(() {
       _activeStreamCrop = null;
+      _focusedHwnd = null;
       _focusedWindowTitle = null;
       _showToolbar = true;
       _currentScale = 1.0;
@@ -383,6 +458,76 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
       _scaleFocalStart = Offset.zero;
       _remoteCursor = null;
     });
+  }
+
+  // --- Live window follow ---------------------------------------------------
+  // While an app/window is focused, poll its bounds and re-crop so the stream
+  // tracks the window as it moves or resizes. Cadence is conservative because
+  // the macOS window list is AppleScript-backed; tune on device.
+  static const Duration _windowFollowInterval = Duration(milliseconds: 700);
+
+  void _startWindowFollow() {
+    _stopWindowFollow();
+    final session = _session;
+    if (session == null) return;
+    _followWindowsSub = session.windowsStream.listen(_onFollowWindows);
+    _windowFollowTimer = Timer.periodic(
+      _windowFollowInterval,
+      (_) => _session?.requestWindows(),
+    );
+    session.requestWindows();
+  }
+
+  void _stopWindowFollow() {
+    _windowFollowTimer?.cancel();
+    _windowFollowTimer = null;
+    _followWindowsSub?.cancel();
+    _followWindowsSub = null;
+  }
+
+  void _onFollowWindows(List<RemoteWindow> windows) {
+    final hwnd = _focusedHwnd;
+    final session = _session;
+    if (hwnd == null || session == null) return;
+    RemoteWindow? match;
+    for (final w in windows) {
+      if (w.hwnd == hwnd) {
+        match = w;
+        break;
+      }
+    }
+    if (match == null) return; // window absent from this poll; keep last crop
+    final target = _cropTargetForWindow(match, session);
+    if (target == null) return;
+    final current = _activeStreamCrop;
+    if (current != null && _rectApproxEquals(current, target, 2.0)) return;
+    session.setStreamCrop(target);
+    setState(() {
+      _activeStreamCrop = target;
+      _remoteCursor = null;
+    });
+  }
+
+  /// Crop rect (full-desktop remote pixels) for [window], or null if it has no
+  /// usable bounds. Mirrors the target math in [_focusWindowFromPicker].
+  Rect? _cropTargetForWindow(RemoteWindow window, WebRTCSession session) {
+    final remoteSize = _fullRemoteDesktopSize(session);
+    if (remoteSize.width <= 0 || remoteSize.height <= 0) return null;
+    final selectedMonitor = _selectedMonitor(session);
+    final targetBounds = selectedMonitor == null
+        ? window.bounds
+        : window.boundsInRemotePixels(selectedMonitor);
+    if (targetBounds == null) return null;
+    final target = targetBounds.inflate(4).intersect(Offset.zero & remoteSize);
+    if (target.width <= 20 || target.height <= 20) return null;
+    return target;
+  }
+
+  bool _rectApproxEquals(Rect a, Rect b, double tol) {
+    return (a.left - b.left).abs() <= tol &&
+        (a.top - b.top).abs() <= tol &&
+        (a.right - b.right).abs() <= tol &&
+        (a.bottom - b.bottom).abs() <= tol;
   }
 
   @override
@@ -500,6 +645,9 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
           appPickerLabel: _isMacHost ? 'Mac Apps' : 'Apps',
           altTabLabel: _isMacHost ? 'Cmd+Tab' : 'Alt+Tab',
         ),
+        // Portrait keyboard is a hard show/hide on purpose: it participates
+        // in Column layout, and animating layout (height) violates the
+        // transform/opacity-only rule. The fullscreen overlay variant fades.
         if (_showKeyboard) ...[
           const SizedBox(height: 8),
           SessionTextInputBar(
@@ -544,14 +692,23 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
               child: _buildCursorOverlay(session, scalingMode),
             ),
           ),
-        sessionState.when(
-          data: (state) => state == SessionState.connected
-              ? const SizedBox.shrink()
-              : _buildConnectingOverlay(state),
-          loading: () => _buildConnectingOverlay(SessionState.connecting),
-          error: (e, _) => _buildErrorOverlay(e.toString()),
+        Builder(builder: (context) {
+          final SessionState? state = sessionState.valueOrNull;
+          final bool connected = state == SessionState.connected;
+          final bool failed = sessionState.hasError;
+          return FadeReveal(
+            visible: !connected && !failed,
+            duration: NexusMotion.chromeIn,
+            exitDuration: NexusMotion.reveal,
+            child: _buildConnectingOverlay(state ?? SessionState.connecting),
+          );
+        }),
+        if (sessionState.hasError)
+          _buildErrorOverlay(sessionState.error.toString()),
+        FadeReveal(
+          visible: waitingForVideo,
+          child: _buildWaitingForVideoOverlay(),
         ),
-        if (waitingForVideo) _buildWaitingForVideoOverlay(),
         Positioned(
           top: MediaQuery.paddingOf(context).top + 8,
           left: 12,
@@ -595,18 +752,23 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
           ),
         ),
         if (_showDebugLog) _buildDebugLogPanel(),
-        if (_showToolbar)
-          Positioned(
-            top: 0,
-            left: 0,
-            right: 0,
+        Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          child: FadeReveal(
+            visible: _showToolbar,
+            slideFrom: const Offset(0, -0.15),
             child: _buildSessionHeader(settings),
           ),
-        if (_showToolbar)
-          Positioned(
-            bottom: isLandscape ? 12 : 32,
-            left: 0,
-            right: 0,
+        ),
+        Positioned(
+          bottom: isLandscape ? 12 : 32,
+          left: 0,
+          right: 0,
+          child: FadeReveal(
+            visible: _showToolbar,
+            slideFrom: const Offset(0, 0.25),
             child: SessionToolbar(
               keyboardVisible: _showKeyboard,
               trackpadActive: settings.trackpadMode,
@@ -629,18 +791,23 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
               altTabLabel: _isMacHost ? 'Cmd+Tab' : 'Alt+Tab',
             ),
           ),
-        if (_showKeyboard && session != null) ...[
+        ),
+        if (session != null) ...[
           Positioned(
             bottom: isLandscape ? 88 : 122,
             left: 0,
             right: 0,
-            child: SessionTextInputBar(
-              onText: session.sendText,
-              onBackspace: () =>
-                  _sendVirtualKey(session, 'Backspace', const <String, bool>{}),
-              onEnter: () =>
-                  _sendVirtualKey(session, 'Enter', const <String, bool>{}),
-              onDismiss: () => setState(() => _showKeyboard = false),
+            child: FadeReveal(
+              visible: _showKeyboard,
+              slideFrom: const Offset(0, 0.20),
+              child: SessionTextInputBar(
+                onText: session.sendText,
+                onBackspace: () => _sendVirtualKey(
+                    session, 'Backspace', const <String, bool>{}),
+                onEnter: () =>
+                    _sendVirtualKey(session, 'Enter', const <String, bool>{}),
+                onDismiss: () => setState(() => _showKeyboard = false),
+              ),
             ),
           ),
         ],
@@ -670,14 +837,23 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
             child: _buildCursorOverlay(session, scalingMode),
           ),
         ),
-        sessionState.when(
-          data: (state) => state == SessionState.connected
-              ? const SizedBox.shrink()
-              : _buildConnectingOverlay(state),
-          loading: () => _buildConnectingOverlay(SessionState.connecting),
-          error: (e, _) => _buildErrorOverlay(e.toString()),
+        Builder(builder: (context) {
+          final SessionState? state = sessionState.valueOrNull;
+          final bool connected = state == SessionState.connected;
+          final bool failed = sessionState.hasError;
+          return FadeReveal(
+            visible: !connected && !failed,
+            duration: NexusMotion.chromeIn,
+            exitDuration: NexusMotion.reveal,
+            child: _buildConnectingOverlay(state ?? SessionState.connecting),
+          );
+        }),
+        if (sessionState.hasError)
+          _buildErrorOverlay(sessionState.error.toString()),
+        FadeReveal(
+          visible: waitingForVideo,
+          child: _buildWaitingForVideoOverlay(),
         ),
-        if (waitingForVideo) _buildWaitingForVideoOverlay(),
         Positioned(top: 10, left: 10, child: _buildInputModeHint(settings)),
         if (_focusedWindowTitle != null)
           Positioned(
@@ -858,6 +1034,7 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
   Widget _buildDiagnosticsSummary() {
     final d = _diagnostics;
     final rows = [
+      'e2ee=${d.e2eeActive ? 'active' : 'pending'} sas=${d.securitySas.isEmpty ? '—' : d.securitySas}',
       'view=${d.videoRenderMode} last_msg=${d.lastDataMessageType} dc_rx=${d.dataMessagesReceived} frame_rx=${d.hostFrameMessagesReceived} dbg_rx=${d.hostDebugMessagesReceived}',
       'pc=${d.peerConnectionState} ice=${d.iceConnectionState} dc=${d.dataChannelState}',
       'track=${d.remoteTrackAttached ? 'yes' : 'no'} render=${d.renderVideo ? 'yes' : 'no'} renderer=${d.rendererWidth}x${d.rendererHeight}',
@@ -925,122 +1102,110 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
   Widget _buildSessionHeader(AppSettings settings) {
     return SafeArea(
       bottom: false,
-      child: AnimatedOpacity(
-        opacity: _showToolbar ? 1 : 0,
-        duration: const Duration(milliseconds: 200),
-        child: Container(
-          margin: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              colors: [
-                NexusTheme.surfaceElevated.withValues(alpha: 0.95),
-                Colors.black.withValues(alpha: 0.82),
-              ],
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-            ),
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: NexusTheme.border.withValues(alpha: 0.8)),
+      child: Container(
+        margin: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            colors: [
+              NexusTheme.surfaceElevated.withValues(alpha: 0.95),
+              Colors.black.withValues(alpha: 0.82),
+            ],
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
           ),
-          child: Row(
-            children: [
-              Container(
-                width: 48,
-                height: 48,
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    colors: [
-                      NexusTheme.primary.withValues(alpha: 0.22),
-                      NexusTheme.surface,
-                    ],
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                  ),
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(
-                    color: NexusTheme.primary.withValues(alpha: 0.42),
-                  ),
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: NexusTheme.border.withValues(alpha: 0.8)),
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 48,
+              height: 48,
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  colors: [
+                    NexusTheme.primary.withValues(alpha: 0.22),
+                    NexusTheme.surface,
+                  ],
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
                 ),
-                child: const Icon(
-                  Icons.desktop_windows_outlined,
-                  color: NexusTheme.primary,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: NexusTheme.primary.withValues(alpha: 0.42),
                 ),
               ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      'Nexus Remote',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w800,
-                        color: NexusTheme.textPrimary,
-                      ),
+              child: const Icon(
+                Icons.desktop_windows_outlined,
+                color: NexusTheme.primary,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Nexus Remote',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w800,
+                      color: NexusTheme.textPrimary,
                     ),
-                    Row(
-                      children: [
-                        Icon(
-                          Icons.circle,
-                          size: 10,
-                          color: _session?.state == SessionState.connected
-                              ? NexusTheme.success
-                              : NexusTheme.warning,
-                        ),
-                        const SizedBox(width: 6),
-                        Flexible(
-                          child: Text(
-                            _device?.name ?? 'Connecting to host',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 12,
-                              color: NexusTheme.textSecondary,
-                            ),
+                  ),
+                  Row(
+                    children: [
+                      _StatusDot(
+                        connected: _session?.state == SessionState.connected,
+                      ),
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          _device?.name ?? 'Connecting to host',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: NexusTheme.textSecondary,
                           ),
                         ),
-                      ],
-                    ),
-                  ],
-                ),
+                      ),
+                    ],
+                  ),
+                ],
               ),
-              if (settings.showLatency) ...[
-                QualityIndicator(deviceId: widget.deviceId),
-                const SizedBox(width: 8),
-              ],
-              const _SessionStatusChip(
-                icon: Icons.lock_outline,
-                label: 'WebRTC',
-                color: NexusTheme.success,
-              ),
-              const SizedBox(width: 6),
-              IconButton(
-                icon: const Icon(Icons.keyboard_arrow_down),
-                color: NexusTheme.textPrimary,
-                style: IconButton.styleFrom(
-                  backgroundColor: Colors.white.withValues(alpha: 0.04),
-                  side: const BorderSide(color: NexusTheme.border),
-                ),
-                onPressed: _showSessionQuickMenu,
-              ),
+            ),
+            if (settings.showLatency) ...[
+              QualityIndicator(deviceId: widget.deviceId),
+              const SizedBox(width: 8),
             ],
-          ),
+            const _SessionStatusChip(
+              icon: Icons.lock_outline,
+              label: 'WebRTC',
+              color: NexusTheme.success,
+            ),
+            const SizedBox(width: 6),
+            IconButton(
+              icon: const Icon(Icons.keyboard_arrow_down),
+              color: NexusTheme.textPrimary,
+              style: IconButton.styleFrom(
+                backgroundColor: Colors.white.withValues(alpha: 0.04),
+                side: const BorderSide(color: NexusTheme.border),
+              ),
+              onPressed: _showSessionQuickMenu,
+            ),
+          ],
         ),
       ),
     );
   }
 
   void _showSessionQuickMenu() {
-    showModalBottomSheet<void>(
+    showNexusSheet<void>(
       context: context,
-      backgroundColor: NexusTheme.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
       builder: (ctx) => SafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -1231,7 +1396,13 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
       'packets_lost': _diagnostics.packetsLost,
       'host_samples': _diagnostics.hostSamplesSent,
       'host_raw': _diagnostics.hostRawFramesSubmitted,
+      'host_drop': _diagnostics.hostRawFramesDropped,
       'host_repeat': _diagnostics.hostRepeatedInputFrames,
+      'host_sample_fps': _diagnostics.hostSampleFps,
+      'host_raw_fps': _diagnostics.hostRawFps,
+      'host_drop_fps': _diagnostics.hostDropFps,
+      'host_repeat_fps': _diagnostics.hostRepeatFps,
+      'host_bitrate_kbps': _diagnostics.hostEncodeBitrateKbps,
       'host_ice': _diagnostics.hostIcePath,
       'render_video': _diagnostics.renderVideo,
       'stream_crop': _activeStreamCrop == null
@@ -1559,10 +1730,16 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
             children: [
               const CircularProgressIndicator(color: NexusTheme.primary),
               const SizedBox(height: 24),
-              Text(
-                message,
-                style: const TextStyle(color: Colors.white, fontSize: 18),
-                textAlign: TextAlign.center,
+              AnimatedSwitcher(
+                duration: NexusMotion.gentle(context, NexusMotion.swap),
+                switchInCurve: NexusMotion.easeOut,
+                switchOutCurve: NexusMotion.easeOut,
+                child: Text(
+                  message,
+                  key: ValueKey<String>(message),
+                  style: const TextStyle(color: Colors.white, fontSize: 18),
+                  textAlign: TextAlign.center,
+                ),
               ),
               if (detail != null && detail.isNotEmpty) ...[
                 const SizedBox(height: 12),
@@ -1680,9 +1857,8 @@ class _SessionScreenState extends ConsumerState<SessionScreen> {
   }
 
   void _showMonitorPicker() {
-    showModalBottomSheet<void>(
+    showNexusSheet<void>(
       context: context,
-      backgroundColor: NexusTheme.surface,
       builder: (ctx) => SafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -1778,6 +1954,70 @@ class _SessionStatusChip extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _StatusDot extends StatefulWidget {
+  final bool connected;
+  const _StatusDot({required this.connected});
+
+  @override
+  State<_StatusDot> createState() => _StatusDotState();
+}
+
+class _StatusDotState extends State<_StatusDot>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _pulse = AnimationController(
+    vsync: this,
+    duration: NexusMotion.pulse,
+  );
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncPulse();
+  }
+
+  @override
+  void didUpdateWidget(_StatusDot oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _syncPulse();
+  }
+
+  void _syncPulse() {
+    final bool shouldPulse = !widget.connected && !NexusMotion.reduce(context);
+    if (shouldPulse && !_pulse.isAnimating) {
+      _pulse.repeat(reverse: true);
+    } else if (!shouldPulse && _pulse.isAnimating) {
+      _pulse.stop();
+      _pulse.value = 0;
+    }
+  }
+
+  @override
+  void dispose() {
+    _pulse.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FadeTransition(
+      opacity: _pulse.drive(
+        Tween<double>(begin: 1.0, end: 0.45)
+            .chain(CurveTween(curve: Curves.easeInOut)),
+      ),
+      child: AnimatedContainer(
+        duration: NexusMotion.gentle(context, NexusMotion.color),
+        curve: NexusMotion.colorEase,
+        width: 10,
+        height: 10,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: widget.connected ? NexusTheme.success : NexusTheme.warning,
+        ),
       ),
     );
   }

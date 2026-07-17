@@ -5,18 +5,31 @@
 
 #![allow(dead_code)]
 
+mod action_api;
+mod audio;
 mod capture;
+#[cfg(target_os = "linux")]
+mod capture_linux;
+#[cfg(target_os = "macos")]
+mod capture_macos;
 mod config;
 mod dashboard;
 mod encoder;
+mod file_transfer;
 mod input;
+#[cfg(target_os = "linux")]
+mod input_linux;
+#[cfg(target_os = "macos")]
+mod input_macos;
 #[cfg(target_os = "macos")]
 mod macos_permissions;
 mod network;
 mod security;
 mod session;
 mod session_control;
+mod telemetry;
 mod tray;
+mod update;
 mod window_list;
 
 use anyhow::Result;
@@ -32,7 +45,7 @@ use crate::capture::{CaptureConfig, ScreenCapturer};
 use crate::config::Config;
 use crate::dashboard::{DashboardContext, DashboardState};
 use crate::encoder::{H264Encoder, VideoCodec};
-use crate::input::InputHandler;
+use crate::input::{InputHandler, InputPolicy};
 use crate::security::SecurityContext;
 use crate::tray::{AutoStart, SystemTray, TrayStatus};
 
@@ -183,7 +196,13 @@ async fn main() -> Result<()> {
         }
     }
 
-    let input = Arc::new(Mutex::new(InputHandler::new()?));
+    let input_policy = {
+        let cfg = config.read().await;
+        InputPolicy::from_security(&cfg.security)
+    };
+    let mut input_handler = InputHandler::new()?;
+    input_handler.set_policy(input_policy);
+    let input = Arc::new(Mutex::new(input_handler));
     info!("Input handler initialized");
 
     let cfg = config.read().await.clone();
@@ -202,6 +221,7 @@ async fn main() -> Result<()> {
             network::RegistrationInfo {
                 pairing_code: "------".to_string(),
                 expires_in: 0,
+                signaling_token: None,
             }
         }
     };
@@ -231,6 +251,7 @@ async fn main() -> Result<()> {
     let security_for_session = security.clone();
     let capture_for_session = capture_config.clone();
     let input_for_session = input.clone();
+    let signaling_token_for_session = registration.signaling_token.clone();
     tokio::spawn(async move {
         let mut reconnect_delay = std::time::Duration::from_secs(1);
         loop {
@@ -241,6 +262,7 @@ async fn main() -> Result<()> {
                 capture_for_session.clone(),
                 input_for_session.clone(),
                 Some(dash_for_session.clone()),
+                signaling_token_for_session.clone(),
             )
             .await
             {

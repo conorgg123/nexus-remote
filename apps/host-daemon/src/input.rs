@@ -8,9 +8,83 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex as StdMutex};
-use tracing::debug;
+use std::time::Instant;
+use tracing::{debug, warn};
 
-use crate::session_control::SessionControl;
+use crate::session_control::{view_point_to_normalized_video, SessionControl};
+
+#[derive(Debug, Clone, Copy)]
+pub struct InputPolicy {
+    pub view_only: bool,
+    pub require_control_confirmation: bool,
+    pub input_rate_limit_per_sec: u32,
+    pub input_burst: u32,
+    pub max_clipboard_bytes: usize,
+}
+
+impl Default for InputPolicy {
+    fn default() -> Self {
+        Self {
+            view_only: false,
+            require_control_confirmation: false,
+            input_rate_limit_per_sec: 120,
+            input_burst: 240,
+            max_clipboard_bytes: 1024 * 1024,
+        }
+    }
+}
+
+impl InputPolicy {
+    pub fn from_security(security: &crate::config::SecurityConfig) -> Self {
+        Self {
+            view_only: security.view_only,
+            require_control_confirmation: security.require_control_confirmation,
+            input_rate_limit_per_sec: security.input_rate_limit_per_sec.max(1),
+            input_burst: security.input_burst.max(1),
+            max_clipboard_bytes: security.max_clipboard_bytes,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct InputRateLimiter {
+    capacity: f64,
+    tokens: f64,
+    refill_per_sec: f64,
+    last_refill: Instant,
+}
+
+impl InputRateLimiter {
+    fn new(rate_per_sec: u32, burst: u32) -> Self {
+        let capacity = burst.max(1) as f64;
+        Self {
+            capacity,
+            tokens: capacity,
+            refill_per_sec: rate_per_sec.max(1) as f64,
+            last_refill: Instant::now(),
+        }
+    }
+
+    fn reconfigure(&mut self, rate_per_sec: u32, burst: u32) {
+        self.capacity = burst.max(1) as f64;
+        self.refill_per_sec = rate_per_sec.max(1) as f64;
+        self.tokens = self.tokens.min(self.capacity);
+        self.last_refill = Instant::now();
+    }
+
+    fn allow(&mut self) -> bool {
+        let now = Instant::now();
+        let elapsed = now.duration_since(self.last_refill).as_secs_f64();
+        self.last_refill = now;
+        self.tokens = (self.tokens + elapsed * self.refill_per_sec).min(self.capacity);
+        if self.tokens >= 1.0 {
+            self.tokens -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
+}
 
 /// Input event types
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -223,6 +297,10 @@ pub struct InputHandler {
     /// The input data channel for the active session, used to push async
     /// host events (monitors list, host errors) back to the mobile client.
     input_dc: Option<Arc<webrtc::data_channel::RTCDataChannel>>,
+    policy: InputPolicy,
+    rate_limiter: InputRateLimiter,
+    control_confirmed: bool,
+    last_activity: Instant,
 }
 
 impl InputHandler {
@@ -233,7 +311,42 @@ impl InputHandler {
             last_mouse_pos: (0, 0),
             session_control: None,
             input_dc: None,
+            policy: InputPolicy::default(),
+            rate_limiter: InputRateLimiter::new(
+                InputPolicy::default().input_rate_limit_per_sec,
+                InputPolicy::default().input_burst,
+            ),
+            control_confirmed: false,
+            last_activity: Instant::now(),
         })
+    }
+
+    pub fn set_policy(&mut self, policy: InputPolicy) {
+        self.policy = policy;
+        self.rate_limiter
+            .reconfigure(policy.input_rate_limit_per_sec, policy.input_burst);
+        self.control_confirmed = !policy.require_control_confirmation;
+    }
+
+    pub fn apply_session_policy(
+        &mut self,
+        view_only: Option<bool>,
+        require_confirmation: Option<bool>,
+    ) {
+        if let Some(view_only) = view_only {
+            self.policy.view_only = self.policy.view_only || view_only;
+        }
+        if let Some(require_confirmation) = require_confirmation {
+            self.policy.require_control_confirmation =
+                self.policy.require_control_confirmation || require_confirmation;
+            if self.policy.require_control_confirmation {
+                self.control_confirmed = false;
+            }
+        }
+    }
+
+    pub fn last_activity(&self) -> Instant {
+        self.last_activity
     }
 
     pub fn set_session_control(&mut self, control: Arc<StdMutex<SessionControl>>) {
@@ -264,12 +377,21 @@ impl InputHandler {
 
     /// Process an input event
     pub fn process(&mut self, event: InputEvent) -> Result<Option<String>> {
+        let is_mutating = !matches!(event, InputEvent::ClipboardGet);
+        if is_mutating {
+            self.enforce_policy("input")?;
+        }
+        if let InputEvent::ClipboardSet { text } = &event {
+            self.enforce_clipboard_limit(text)?;
+        }
+        self.last_activity = Instant::now();
         match event {
             // Mouse events
             InputEvent::MouseMove { x, y, relative } => {
                 self.mouse_move(x, y, relative)?;
             }
             InputEvent::MouseDown { button } => {
+                self.focus_selected_window_once();
                 self.mouse_down(button)?;
             }
             InputEvent::MouseUp { button } => {
@@ -281,16 +403,19 @@ impl InputHandler {
 
             // Keyboard events
             InputEvent::KeyDown { key, modifiers } => {
+                self.focus_selected_window_once();
                 self.key_down(key, modifiers)?;
             }
             InputEvent::KeyUp { key, modifiers } => {
                 self.key_up(key, modifiers)?;
             }
             InputEvent::KeyPress { key, modifiers } => {
+                self.focus_selected_window_once();
                 self.key_down(key, modifiers)?;
                 self.key_up(key, modifiers)?;
             }
             InputEvent::TypeText { text } => {
+                self.focus_selected_window_once();
                 self.type_text(&text)?;
             }
 
@@ -299,7 +424,13 @@ impl InputHandler {
                 self.clipboard_set(&text)?;
             }
             InputEvent::ClipboardGet => {
-                return Ok(Some(self.clipboard_get()?));
+                return Ok(Some(
+                    serde_json::json!({
+                        "type": "clipboard",
+                        "text": self.clipboard_get()?,
+                    })
+                    .to_string(),
+                ));
             }
         }
 
@@ -312,11 +443,78 @@ impl InputHandler {
         let event_type = value["type"].as_str().unwrap_or("");
 
         match event_type {
-            "mouse_move" => self.process(InputEvent::MouseMove {
-                x: value["x"].as_i64().unwrap_or(0) as i32,
-                y: value["y"].as_i64().unwrap_or(0) as i32,
-                relative: value["relative"].as_bool().unwrap_or(false),
-            }),
+            "control_confirmed" => {
+                if !self.policy.view_only {
+                    self.control_confirmed = true;
+                    self.last_activity = Instant::now();
+                }
+                Ok(Some(
+                    serde_json::json!({
+                        "type": "host_policy",
+                        "control_confirmed": self.control_confirmed,
+                        "view_only": self.policy.view_only,
+                    })
+                    .to_string(),
+                ))
+            }
+            "host_policy" => {
+                self.apply_session_policy(
+                    value["view_only"].as_bool(),
+                    value["require_confirmation"].as_bool(),
+                );
+                Ok(Some(
+                    serde_json::json!({
+                        "type": "host_policy",
+                        "view_only": self.policy.view_only,
+                        "require_confirmation": self.policy.require_control_confirmation,
+                        "control_confirmed": self.control_confirmed,
+                    })
+                    .to_string(),
+                ))
+            }
+            "action_api" => {
+                let action_value = value
+                    .get("action")
+                    .cloned()
+                    .unwrap_or_else(|| serde_json::json!({"type":"read_window_list"}));
+                let action: crate::action_api::HostAction =
+                    serde_json::from_value(action_value).context("Invalid action_api action")?;
+                let confirmed = value["confirmed"].as_bool().unwrap_or(false);
+                let requires_confirmation =
+                    crate::action_api::action_requires_confirmation(&action);
+                if requires_confirmation && !confirmed {
+                    let audit = crate::action_api::audit_entry(&action, false);
+                    return Ok(Some(
+                        serde_json::json!({
+                            "type": "action_preview_required",
+                            "audit": audit,
+                        })
+                        .to_string(),
+                    ));
+                }
+                let reply = crate::action_api::execute_action(self, action.clone())?;
+                let audit = crate::action_api::audit_entry(&action, true);
+                Ok(Some(
+                    serde_json::json!({
+                        "type": "action_result",
+                        "audit": audit,
+                        "reply": reply,
+                    })
+                    .to_string(),
+                ))
+            }
+            "mouse_move" => {
+                let relative = value["relative"].as_bool().unwrap_or(false);
+                let (x, y) = if relative {
+                    (
+                        value["x"].as_i64().unwrap_or(0) as i32,
+                        value["y"].as_i64().unwrap_or(0) as i32,
+                    )
+                } else {
+                    self.pointer_coordinates_from_json(&value)
+                };
+                self.process(InputEvent::MouseMove { x, y, relative })
+            }
             "mouse_down" => self.process(InputEvent::MouseDown {
                 button: parse_mouse_button(value["button"].as_str().unwrap_or("left")),
             }),
@@ -339,6 +537,10 @@ impl InputHandler {
                 text: value["text"].as_str().unwrap_or("").to_string(),
             }),
             "session_config" => {
+                self.apply_session_policy(
+                    value["view_only"].as_bool(),
+                    value["require_confirmation"].as_bool(),
+                );
                 if let Some(control) = &self.session_control {
                     let mut guard = control.lock().unwrap();
                     guard.apply_session_config(&value)?;
@@ -378,11 +580,45 @@ impl InputHandler {
                 let hwnd = value["hwnd"].as_i64().unwrap_or(0);
                 if hwnd != 0 {
                     crate::window_list::focus_window(hwnd as isize)?;
+                    if let Some(control) = &self.session_control {
+                        if let Ok(mut guard) = control.lock() {
+                            guard.set_selected_window(hwnd as isize);
+                            let _ = guard.selected_window_to_focus();
+                        }
+                    }
                 }
                 Ok(None)
             }
             _ => Ok(None),
         }
+    }
+
+    fn enforce_policy(&mut self, kind: &str) -> Result<()> {
+        if self.policy.view_only {
+            warn!("blocked {kind}: host is view-only");
+            anyhow::bail!("host is in view-only mode");
+        }
+        if self.policy.require_control_confirmation && !self.control_confirmed {
+            warn!("blocked {kind}: control confirmation required");
+            anyhow::bail!("control confirmation required");
+        }
+        if !self.rate_limiter.allow() {
+            warn!("blocked {kind}: input rate limit exceeded");
+            anyhow::bail!("input rate limit exceeded");
+        }
+        Ok(())
+    }
+
+    fn enforce_clipboard_limit(&self, text: &str) -> Result<()> {
+        let bytes = text.len();
+        if bytes > self.policy.max_clipboard_bytes {
+            warn!(
+                "blocked clipboard_set: {} bytes exceeds cap {}",
+                bytes, self.policy.max_clipboard_bytes
+            );
+            anyhow::bail!("clipboard exceeds max size");
+        }
+        Ok(())
     }
 
     #[cfg(target_os = "windows")]
@@ -435,6 +671,70 @@ impl InputHandler {
         Ok(())
     }
 
+    fn pointer_coordinates_from_json(&self, value: &serde_json::Value) -> (i32, i32) {
+        if let Some((nx, ny)) = self.normalized_video_point_from_json(value) {
+            if let Some((x, y)) = self.normalized_to_monitor_local(nx, ny) {
+                return (x, y);
+            }
+        }
+        (
+            value["x"].as_i64().unwrap_or(0) as i32,
+            value["y"].as_i64().unwrap_or(0) as i32,
+        )
+    }
+
+    fn normalized_video_point_from_json(&self, value: &serde_json::Value) -> Option<(f64, f64)> {
+        let nx = value
+            .get("normalized_x")
+            .or_else(|| value.get("nx"))
+            .and_then(|v| v.as_f64());
+        let ny = value
+            .get("normalized_y")
+            .or_else(|| value.get("ny"))
+            .and_then(|v| v.as_f64());
+        if let (Some(nx), Some(ny)) = (nx, ny) {
+            return Some((nx, ny));
+        }
+
+        let view_x = value.get("view_x").and_then(|v| v.as_f64())?;
+        let view_y = value.get("view_y").and_then(|v| v.as_f64())?;
+        let view_w = value.get("view_w").and_then(|v| v.as_f64())?;
+        let view_h = value.get("view_h").and_then(|v| v.as_f64())?;
+        let video_w = value.get("video_w").and_then(|v| v.as_f64())?;
+        let video_h = value.get("video_h").and_then(|v| v.as_f64())?;
+        view_point_to_normalized_video(view_x, view_y, view_w, view_h, video_w, video_h)
+    }
+
+    fn normalized_to_monitor_local(&self, nx: f64, ny: f64) -> Option<(i32, i32)> {
+        let control = self.session_control.as_ref()?;
+        let guard = control.lock().ok()?;
+        let monitor = guard.selected_monitor()?;
+        let geometry = guard.stream_geometry(monitor.width as f64, monitor.height as f64)?;
+        let (desktop_x, desktop_y) = geometry.normalized_to_desktop(nx, ny);
+        Some((
+            (desktop_x - monitor.x as f64).round() as i32,
+            (desktop_y - monitor.y as f64).round() as i32,
+        ))
+    }
+
+    fn focus_selected_window_once(&self) {
+        let Some(control) = &self.session_control else {
+            return;
+        };
+        let window_id = {
+            let Ok(mut guard) = control.lock() else {
+                return;
+            };
+            guard.selected_window_to_focus()
+        };
+        if let Some(window_id) = window_id {
+            match crate::window_list::focus_window(window_id) {
+                Ok(()) => debug!("focused selected window before input: {window_id}"),
+                Err(e) => debug!("selected window focus skipped: {e:#}"),
+            }
+        }
+    }
+
     #[cfg(target_os = "macos")]
     fn system_command(&mut self, command: &str) -> Result<()> {
         match command {
@@ -459,7 +759,39 @@ impl InputHandler {
         Ok(())
     }
 
-    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    fn system_command(&mut self, command: &str) -> Result<()> {
+        match command {
+            "spotlight" | "start" => std::process::Command::new("sh")
+                .arg("-c")
+                .arg("command -v rofi >/dev/null && rofi -show drun || command -v wofi >/dev/null && wofi --show drun || true")
+                .status()
+                .map(|_| ())
+                .map_err(|e| anyhow::anyhow!("Linux launcher: {e}"))?,
+            "app_switcher" => self.process(InputEvent::KeyPress {
+                key: KeyCode::Tab,
+                modifiers: Modifiers {
+                    alt: true,
+                    ..Modifiers::default()
+                },
+            })?,
+            "show_desktop" => self.process(InputEvent::KeyPress {
+                key: KeyCode::D,
+                modifiers: Modifiers {
+                    meta: true,
+                    ..Modifiers::default()
+                },
+            })?,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    #[cfg(all(
+        not(target_os = "windows"),
+        not(target_os = "macos"),
+        not(target_os = "linux")
+    ))]
     fn system_command(&mut self, _command: &str) -> Result<()> {
         Ok(())
     }
@@ -575,7 +907,16 @@ impl InputHandler {
         )
     }
 
-    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    fn mouse_move(&mut self, x: i32, y: i32, relative: bool) -> Result<()> {
+        crate::input_linux::move_mouse(x, y, relative)
+    }
+
+    #[cfg(all(
+        not(target_os = "windows"),
+        not(target_os = "macos"),
+        not(target_os = "linux")
+    ))]
     fn mouse_move(&mut self, x: i32, y: i32, _relative: bool) -> Result<()> {
         debug!("Mouse move: ({}, {}) [stub]", x, y);
         Ok(())
@@ -634,7 +975,16 @@ impl InputHandler {
         Ok(())
     }
 
-    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    fn mouse_down(&mut self, button: MouseButton) -> Result<()> {
+        crate::input_linux::mouse_button(button, true)
+    }
+
+    #[cfg(all(
+        not(target_os = "windows"),
+        not(target_os = "macos"),
+        not(target_os = "linux")
+    ))]
     fn mouse_down(&mut self, button: MouseButton) -> Result<()> {
         debug!("Mouse down: {:?} [stub]", button);
         Ok(())
@@ -693,7 +1043,16 @@ impl InputHandler {
         Ok(())
     }
 
-    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    fn mouse_up(&mut self, button: MouseButton) -> Result<()> {
+        crate::input_linux::mouse_button(button, false)
+    }
+
+    #[cfg(all(
+        not(target_os = "windows"),
+        not(target_os = "macos"),
+        not(target_os = "linux")
+    ))]
     fn mouse_up(&mut self, button: MouseButton) -> Result<()> {
         debug!("Mouse up: {:?} [stub]", button);
         Ok(())
@@ -772,7 +1131,16 @@ impl InputHandler {
         Ok(())
     }
 
-    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    fn mouse_scroll(&mut self, delta_x: i32, delta_y: i32) -> Result<()> {
+        crate::input_linux::scroll(delta_x, delta_y)
+    }
+
+    #[cfg(all(
+        not(target_os = "windows"),
+        not(target_os = "macos"),
+        not(target_os = "linux")
+    ))]
     fn mouse_scroll(&mut self, delta_x: i32, delta_y: i32) -> Result<()> {
         debug!("Mouse scroll: ({}, {}) [stub]", delta_x, delta_y);
         Ok(())
@@ -823,11 +1191,20 @@ impl InputHandler {
         } else {
             debug!("Key down unsupported on macOS: {:?}", key);
         }
-        debug!("Key down: {:?} {:?}", key, modifiers);
+        debug!("input event: key code={:?} modifiers={:?}", key, modifiers);
         Ok(())
     }
 
-    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    fn key_down(&mut self, key: KeyCode, modifiers: Modifiers) -> Result<()> {
+        crate::input_linux::key(key, modifiers, true)
+    }
+
+    #[cfg(all(
+        not(target_os = "windows"),
+        not(target_os = "macos"),
+        not(target_os = "linux")
+    ))]
     fn key_down(&mut self, key: KeyCode, modifiers: Modifiers) -> Result<()> {
         debug!("Key down: {:?} {:?} [stub]", key, modifiers);
         Ok(())
@@ -882,7 +1259,16 @@ impl InputHandler {
         Ok(())
     }
 
-    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    fn key_up(&mut self, key: KeyCode, modifiers: Modifiers) -> Result<()> {
+        crate::input_linux::key(key, modifiers, false)
+    }
+
+    #[cfg(all(
+        not(target_os = "windows"),
+        not(target_os = "macos"),
+        not(target_os = "linux")
+    ))]
     fn key_up(&mut self, key: KeyCode, modifiers: Modifiers) -> Result<()> {
         debug!("Key up: {:?} {:?} [stub]", key, modifiers);
         Ok(())
@@ -927,6 +1313,7 @@ impl InputHandler {
         if text.is_empty() {
             return Ok(());
         }
+        debug!("input event: text len={}", text.chars().count());
 
         let previous_clipboard = self.clipboard_get().ok();
         self.clipboard_set(text)?;
@@ -942,12 +1329,17 @@ impl InputHandler {
         paste_result
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(all(not(target_os = "macos"), not(target_os = "linux")))]
     fn type_text(&mut self, text: &str) -> Result<()> {
         for c in text.chars() {
             self.type_char(c)?;
         }
         Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn type_text(&mut self, text: &str) -> Result<()> {
+        crate::input_linux::type_text(text)
     }
 
     #[cfg(target_os = "windows")]
@@ -1052,7 +1444,16 @@ impl InputHandler {
         Ok(())
     }
 
-    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    fn clipboard_set(&self, text: &str) -> Result<()> {
+        crate::input_linux::set_clipboard(text)
+    }
+
+    #[cfg(all(
+        not(target_os = "windows"),
+        not(target_os = "macos"),
+        not(target_os = "linux")
+    ))]
     fn clipboard_set(&self, text: &str) -> Result<()> {
         debug!("Clipboard set: {} chars [stub]", text.len());
         Ok(())
@@ -1107,7 +1508,16 @@ impl InputHandler {
         Ok(text)
     }
 
-    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    fn clipboard_get(&self) -> Result<String> {
+        crate::input_linux::get_clipboard()
+    }
+
+    #[cfg(all(
+        not(target_os = "windows"),
+        not(target_os = "macos"),
+        not(target_os = "linux")
+    ))]
     fn clipboard_get(&self) -> Result<String> {
         debug!("Clipboard get [stub]");
         Ok(String::new())
@@ -1503,5 +1913,48 @@ mod tests {
         };
         let json = serde_json::to_string(&event).unwrap();
         assert!(json.contains("MouseMove"));
+    }
+
+    #[test]
+    fn view_only_and_confirmation_block_mutating_input() {
+        let mut handler = InputHandler::new().unwrap();
+        handler.set_policy(InputPolicy {
+            view_only: true,
+            ..InputPolicy::default()
+        });
+        assert!(handler.enforce_policy("mouse").is_err());
+
+        handler.set_policy(InputPolicy {
+            require_control_confirmation: true,
+            ..InputPolicy::default()
+        });
+        assert!(handler.enforce_policy("mouse").is_err());
+        handler
+            .process_json(r#"{"type":"control_confirmed"}"#)
+            .unwrap();
+        assert!(handler.enforce_policy("mouse").is_ok());
+    }
+
+    #[test]
+    fn input_rate_limiter_throttles_burst() {
+        let mut handler = InputHandler::new().unwrap();
+        handler.set_policy(InputPolicy {
+            input_rate_limit_per_sec: 1,
+            input_burst: 1,
+            ..InputPolicy::default()
+        });
+        assert!(handler.enforce_policy("mouse").is_ok());
+        assert!(handler.enforce_policy("mouse").is_err());
+    }
+
+    #[test]
+    fn clipboard_cap_rejects_oversized_text() {
+        let mut handler = InputHandler::new().unwrap();
+        handler.set_policy(InputPolicy {
+            max_clipboard_bytes: 3,
+            ..InputPolicy::default()
+        });
+        assert!(handler.enforce_clipboard_limit("abc").is_ok());
+        assert!(handler.enforce_clipboard_limit("abcd").is_err());
     }
 }

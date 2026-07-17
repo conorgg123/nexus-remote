@@ -3,6 +3,20 @@
 Goal: full functioning remote desktop (Mac host ↔ iPhone client), seamless, $0,
 TestFlight-ready. Tracks what was verified/fixed. Plan = `newrefactorplan_MAC_IPHONE.md`.
 
+## 2026-07-12 — motion PRD + TestFlight build 29
+
+- Completed DESIGN_ENGINEERING_PRD phases 1-9 across Flutter chrome and host
+  dashboard without changing remote input, video renderer, or transport paths.
+- Final mobile gates: `flutter analyze` 0 issues; `flutter test` 49 passed with
+  the same 1 native-FFI environment skip as baseline.
+- Replaced stale iOS distribution profile with active profile
+  `Nexus Remote Beta App Store 265K 2026-07-12` for the current signing cert.
+- Built and uploaded `1.0.0 (29)`; App Store Connect build id
+  `b7f752a2-c700-4aa9-be2d-1adca8fec1fb` is `VALID` and attached to internal
+  group `First Test Group` with 1 tester.
+- Simulator debug build 29 installed/launched successfully; first viewport
+  visually checked with no clipping or overlap.
+
 ## 2026-06-04 — bring-up + root-cause
 
 **Verified (build):**
@@ -596,3 +610,48 @@ to the current Mac host, and prove smooth live desktop plus working input. If it
 still cannot hold 60 FPS, the next required architecture step is replacing the
 `scrap` + ffmpeg process pipeline with a native ScreenCaptureKit/CVPixelBuffer
 to VideoToolbox/WebRTC path.
+
+## 2026-07-04 @ 11:58 PM CDT — remediation build 26 uploaded and local dev installed
+
+**Build/upload:**
+- Built iOS device Noise framework with `scripts/build-nexus-noise-mobile.sh ios-device`.
+- Built signed IPA for `Nexus Remote Beta` build `1.0.0 (26)` with defaults:
+  `RENDEZVOUS_URL=http://10.95.160.3:18080` and
+  `RELAY_URL=http://10.95.160.3:18081`.
+- Uploaded build `1.0.0 (26)` successfully.
+- Delivery/build id: `e097e003-cc1e-405f-96ed-e5ad8096b95a`.
+
+**App Store Connect proof:**
+- `verify-testflight-build.mjs --require-ready --wait` reports build
+  `1.0.0 (26)` present and `processingState=VALID`.
+- Internal group `First Test Group` is present/internal and has 1 tester.
+- App Store Connect rejected manual internal-group assignment with
+  `Builds cannot be assigned to this internal group`; internal build visibility
+  remains covered by the present internal group/tester proof.
+
+**Local dev install:**
+- No physical iPhone was detected by Flutter.
+- iOS simulator `Nexus Remote iPhone 13 Pro Max`
+  (`836E0C5E-0970-427C-8E4E-BBBDC3F9C3CD`) installed and launched the dev app.
+- Restored the checked-in iOS framework output to device build after simulator
+  install.
+
+**Still not complete:** physical iPhone must install TestFlight build 26, connect
+to the current Mac host, and prove smooth live desktop plus working input.
+
+## 2026-07-05 @ 9:03 PM CDT — TestFlight build 27 uploaded to avoid build-cache ambiguity
+
+**Build/upload:**
+- Built signed IPA for `Nexus Remote Beta` build `1.0.0 (27)` with defaults:
+  `RENDEZVOUS_URL=http://10.95.160.3:18080` and
+  `RELAY_URL=http://10.95.160.3:18081`.
+- Uploaded build `1.0.0 (27)` successfully.
+- Delivery/build id: `87bc8328-f660-4bcd-bed4-fd817ac679cf`.
+
+**App Store Connect proof:**
+- `verify-testflight-build.mjs --require-ready --wait` reports build
+  `1.0.0 (27)` present and `processingState=VALID`.
+- Internal group `First Test Group` is present/internal and has 1 tester.
+
+**Still not complete:** physical iPhone must install TestFlight build 27, connect
+to the current Mac host, and prove smooth live desktop plus working input.

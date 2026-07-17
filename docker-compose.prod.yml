@@ -8,6 +8,12 @@ services:
       - "18080:18080"
     environment:
       PORT: "18080"
+      NEXUS_ENV: "production"
+      NEXUS_SIGNALING_SECRET: "${NEXUS_SIGNALING_SECRET:?set NEXUS_SIGNALING_SECRET}"
+      NEXUS_ALLOWED_ORIGINS: "${NEXUS_ALLOWED_ORIGINS:?set NEXUS_ALLOWED_ORIGINS}"
+      NEXUS_RENDEZVOUS_STORE: "/data/rendezvous.json"
+    volumes:
+      - rendezvous-data:/data
 
   relay:
     build:
@@ -16,8 +22,23 @@ services:
     restart: unless-stopped
     ports:
       - "18081:18081"
-      - "8082:8082"
+      - "3478:3478/tcp"
+      - "3478:3478/udp"
     environment:
       PORT: "18081"
-      RELAY_TCP_PORT: "8082"
-      RELAY_TOKEN_SECRET: "${RELAY_TOKEN_SECRET:-change-me-in-production}"
+      NEXUS_ENV: "production"
+      NEXUS_PUBLIC_IP: "${NEXUS_PUBLIC_IP:?set NEXUS_PUBLIC_IP}"
+      NEXUS_TURN_SECRET: "${NEXUS_TURN_SECRET:?set NEXUS_TURN_SECRET}"
+
+  fabric:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.fabric
+    restart: unless-stopped
+    ports:
+      - "18082:18082"
+    environment:
+      PORT: "18082"
+
+volumes:
+  rendezvous-data:

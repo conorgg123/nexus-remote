@@ -11,7 +11,7 @@
 	<key>provisioningProfiles</key>
 	<dict>
 		<key>com.conorg.nexusrustdesk.beta</key>
-		<string>Nexus Remote Beta App Store EB80 2026-06-04</string>
+		<string>Nexus Remote Beta App Store 265K 2026-07-12</string>
 	</dict>
 	<key>signingCertificate</key>
 	<string>Apple Distribution</string>

@@ -10,6 +10,5 @@ RUN apk add --no-cache ca-certificates
 WORKDIR /app
 COPY --from=builder /relay .
 ENV PORT=18081
-ENV RELAY_TCP_PORT=8082
-EXPOSE 18081 8082
+EXPOSE 18081 3478/tcp 3478/udp
 CMD ["./relay"]

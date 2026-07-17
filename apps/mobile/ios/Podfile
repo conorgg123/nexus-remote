@@ -29,6 +29,8 @@ target 'Runner' do
   use_frameworks!
   use_modular_headers!
 
+  pod 'nexus_noise', :path => '.'
+
   flutter_install_all_ios_pods File.dirname(File.realpath(__FILE__))
 
   target 'RunnerTests' do

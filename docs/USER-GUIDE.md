@@ -124,10 +124,10 @@ Tap the keyboard icon in the toolbar to show the virtual keyboard:
 
 ## Privacy & Security
 
-- **End-to-End Encryption**: All data is encrypted with Noise Protocol
+- **End-to-End Encryption**: Sessions use Noise XX with pairing-code proof, SAS verification, and host key pinning.
 - **No Cloud Required**: Direct P2P connection when possible
 - **Local Only**: No data stored on external servers
-- **Secure Pairing**: One-time codes expire in 10 minutes
+- **Secure Pairing**: One-time codes expire in 600 seconds / 10 minutes.
 
 ---
 

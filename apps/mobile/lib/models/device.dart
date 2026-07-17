@@ -7,6 +7,8 @@ class Device {
   final String localIp;
   final DateTime lastSeen;
   final String? publicKey;
+  final String? pairingCode;
+  final String? signalingToken;
 
   Device({
     required this.id,
@@ -16,6 +18,8 @@ class Device {
     this.localIp = '',
     DateTime? lastSeen,
     this.publicKey,
+    this.pairingCode,
+    this.signalingToken,
   }) : lastSeen = lastSeen ?? DateTime.now();
 
   factory Device.fromJson(Map<String, dynamic> json) {
@@ -30,6 +34,8 @@ class Device {
           ? DateTime.parse(json['last_seen'] as String)
           : DateTime.now(),
       publicKey: json['public_key'] as String?,
+      pairingCode: json['pairing_code'] as String?,
+      signalingToken: json['signaling_token'] as String?,
     );
   }
 
@@ -42,6 +48,8 @@ class Device {
       'local_ip': localIp,
       'last_seen': lastSeen.toIso8601String(),
       'public_key': publicKey,
+      'pairing_code': pairingCode,
+      'signaling_token': signalingToken,
     };
   }
 
@@ -53,6 +61,8 @@ class Device {
     String? localIp,
     DateTime? lastSeen,
     String? publicKey,
+    String? pairingCode,
+    String? signalingToken,
   }) {
     return Device(
       id: id ?? this.id,
@@ -62,6 +72,8 @@ class Device {
       localIp: localIp ?? this.localIp,
       lastSeen: lastSeen ?? this.lastSeen,
       publicKey: publicKey ?? this.publicKey,
+      pairingCode: pairingCode ?? this.pairingCode,
+      signalingToken: signalingToken ?? this.signalingToken,
     );
   }
 }

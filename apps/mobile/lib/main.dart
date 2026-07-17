@@ -5,8 +5,10 @@ import 'package:go_router/go_router.dart';
 import 'screens/devices_screen.dart';
 import 'screens/session_screen.dart';
 import 'screens/settings_screen.dart';
+import 'screens/trust_center_screen.dart';
 import 'screens/pairing_screen.dart';
 import 'screens/recent_screen.dart';
+import 'screens/onboarding_screen.dart';
 import 'providers/theme_provider.dart';
 import 'theme/nexus_theme.dart';
 import 'widgets/app_lock_gate.dart';
@@ -45,6 +47,8 @@ class NexusMobileApp extends ConsumerWidget {
           GoRoute(path: '/recent', builder: (_, __) => const RecentScreen()),
           GoRoute(
               path: '/settings', builder: (_, __) => const SettingsScreen()),
+          GoRoute(
+              path: '/trust', builder: (_, __) => const TrustCenterScreen()),
         ],
       ),
       GoRoute(
@@ -54,6 +58,8 @@ class NexusMobileApp extends ConsumerWidget {
           return SessionScreen(deviceId: deviceId);
         },
       ),
+      GoRoute(
+          path: '/onboarding', builder: (_, __) => const OnboardingScreen()),
       GoRoute(path: '/pairing', builder: (_, __) => const PairingScreen()),
     ],
   );

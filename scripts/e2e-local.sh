@@ -121,17 +121,19 @@ registration="$(curl -fsS --max-time 5 -X POST "$RENDEZVOUS_URL/api/v1/devices/r
   -H "Content-Type: application/json" \
   -d "$register_body")"
 pairing_code="$(printf '%s' "$registration" | json_field pairing_code)"
-if [[ -z "$pairing_code" ]]; then
-  echo "FAIL: registration response missing pairing_code" >&2
+host_signaling_token="$(printf '%s' "$registration" | json_field signaling_token)"
+if [[ -z "$pairing_code" || -z "$host_signaling_token" ]]; then
+  echo "FAIL: registration response missing pairing_code or signaling_token" >&2
   echo "$registration" >&2
   exit 1
 fi
 echo "OK: host registered"
 
-lookup="$(curl -fsS --max-time 5 "$RENDEZVOUS_URL/api/v1/devices/lookup/$pairing_code")"
+lookup="$(curl -fsS --max-time 5 "$RENDEZVOUS_URL/api/v1/devices/lookup/$pairing_code?client_id=e2e-loopback-mobile")"
 lookup_id="$(printf '%s' "$lookup" | json_field id)"
-if [[ "$lookup_id" != "e2e-loopback-host" ]]; then
-  echo "FAIL: lookup returned id '$lookup_id'" >&2
+mobile_signaling_token="$(printf '%s' "$lookup" | json_field signaling_token)"
+if [[ "$lookup_id" != "e2e-loopback-host" || -z "$mobile_signaling_token" ]]; then
+  echo "FAIL: lookup returned id '$lookup_id' or missing signaling_token" >&2
   echo "$lookup" >&2
   exit 1
 fi

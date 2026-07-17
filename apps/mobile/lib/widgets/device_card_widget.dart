@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../models/device.dart';
+import '../theme/nexus_motion.dart';
 import '../theme/nexus_theme.dart';
+import 'nexus_pressable.dart';
 
 /// Rich device card matching the Nexus Remote devices mockup
 class DeviceCardWidget extends StatelessWidget {
@@ -53,7 +55,7 @@ class DeviceCardWidget extends StatelessWidget {
                   children: [
                     _deviceIcon(),
                     const Spacer(),
-                    _statusBadge(),
+                    _statusBadge(context),
                   ],
                 ),
                 const SizedBox(height: 12),
@@ -90,44 +92,47 @@ class DeviceCardWidget extends StatelessWidget {
                 Row(
                   children: [
                     Expanded(
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          gradient: NexusTheme.primaryGradient,
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Material(
-                          color: Colors.transparent,
-                          child: Semantics(
-                            button: true,
-                            enabled: _canConnect,
-                            label: 'Connect to ${device.name}',
-                            child: InkWell(
-                              onTap: _canConnect ? _handleConnect : null,
-                              borderRadius: BorderRadius.circular(10),
-                              child: Padding(
-                                padding:
-                                    const EdgeInsets.symmetric(vertical: 12),
-                                child: Row(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  children: [
-                                    Icon(
-                                      Icons.bolt,
-                                      size: 18,
-                                      color: _canConnect
-                                          ? Colors.white
-                                          : Colors.white54,
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Text(
-                                      'Connect',
-                                      style: TextStyle(
-                                        fontWeight: FontWeight.w700,
+                      child: NexusPressable(
+                        enabled: _canConnect,
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: NexusTheme.primaryGradient,
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Material(
+                            color: Colors.transparent,
+                            child: Semantics(
+                              button: true,
+                              enabled: _canConnect,
+                              label: 'Connect to ${device.name}',
+                              child: InkWell(
+                                onTap: _canConnect ? _handleConnect : null,
+                                borderRadius: BorderRadius.circular(10),
+                                child: Padding(
+                                  padding:
+                                      const EdgeInsets.symmetric(vertical: 12),
+                                  child: Row(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      Icon(
+                                        Icons.bolt,
+                                        size: 18,
                                         color: _canConnect
                                             ? Colors.white
                                             : Colors.white54,
                                       ),
-                                    ),
-                                  ],
+                                      const SizedBox(width: 8),
+                                      Text(
+                                        'Connect',
+                                        style: TextStyle(
+                                          fontWeight: FontWeight.w700,
+                                          color: _canConnect
+                                              ? Colors.white
+                                              : Colors.white54,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
                                 ),
                               ),
                             ),
@@ -136,16 +141,19 @@ class DeviceCardWidget extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(width: 8),
-                    IconButton(
-                      onPressed: onMenu,
-                      tooltip: 'Device options for ${device.name}',
-                      icon: const Icon(Icons.more_vert),
-                      color: NexusTheme.textSecondary,
-                      style: IconButton.styleFrom(
-                        backgroundColor: NexusTheme.surfaceElevated,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(10),
-                          side: const BorderSide(color: NexusTheme.border),
+                    NexusPressable(
+                      enabled: onMenu != null,
+                      child: IconButton(
+                        onPressed: onMenu,
+                        tooltip: 'Device options for ${device.name}',
+                        icon: const Icon(Icons.more_vert),
+                        color: NexusTheme.textSecondary,
+                        style: IconButton.styleFrom(
+                          backgroundColor: NexusTheme.surfaceElevated,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                            side: const BorderSide(color: NexusTheme.border),
+                          ),
                         ),
                       ),
                     ),
@@ -189,7 +197,7 @@ class DeviceCardWidget extends StatelessWidget {
     );
   }
 
-  Widget _statusBadge() {
+  Widget _statusBadge(BuildContext context) {
     final (label, color, bg) = switch (device.status) {
       DeviceStatus.online => (
           'ONLINE',
@@ -208,20 +216,38 @@ class DeviceCardWidget extends StatelessWidget {
         ),
     };
 
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-      decoration: BoxDecoration(
-        color: bg,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: color.withValues(alpha: 0.35)),
+    return AnimatedSwitcher(
+      duration: NexusMotion.swap,
+      switchInCurve: NexusMotion.easeOut,
+      switchOutCurve: NexusMotion.easeOut,
+      transitionBuilder: (child, animation) => FadeTransition(
+        opacity: animation,
+        child: NexusMotion.reduce(context)
+            ? child
+            : ScaleTransition(
+                scale: Tween<double>(
+                  begin: NexusMotion.enterScale,
+                  end: 1.0,
+                ).animate(animation),
+                child: child,
+              ),
       ),
-      child: Text(
-        label,
-        style: TextStyle(
-          fontSize: 11,
-          fontWeight: FontWeight.bold,
-          color: color,
-          letterSpacing: 0.5,
+      child: Container(
+        key: ValueKey<DeviceStatus>(device.status),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: color.withValues(alpha: 0.35)),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 11,
+            fontWeight: FontWeight.bold,
+            color: color,
+            letterSpacing: 0.5,
+          ),
         ),
       ),
     );
@@ -368,7 +394,9 @@ class _InfraPill extends StatelessWidget {
         Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Container(
+            AnimatedContainer(
+              duration: NexusMotion.color,
+              curve: NexusMotion.colorEase,
               width: 6,
               height: 6,
               decoration: BoxDecoration(shape: BoxShape.circle, color: color),

@@ -3,7 +3,9 @@
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+
 import '../services/webrtc_service.dart';
+import '../theme/nexus_motion.dart';
 import '../theme/nexus_theme.dart';
 
 class QualityIndicator extends ConsumerWidget {
@@ -16,14 +18,14 @@ class QualityIndicator extends ConsumerWidget {
     final quality = ref.watch(connectionQualityProvider(deviceId));
 
     return quality.when(
-      data: (q) => _buildIndicator(q),
-      loading: () => _buildIndicator(const ConnectionQuality()),
+      data: (q) => _buildIndicator(context, q),
+      loading: () => _buildIndicator(context, const ConnectionQuality()),
       error: (_, __) =>
-          _buildIndicator(const ConnectionQuality(status: 'error')),
+          _buildIndicator(context, const ConnectionQuality(status: 'error')),
     );
   }
 
-  Widget _buildIndicator(ConnectionQuality quality) {
+  Widget _buildIndicator(BuildContext context, ConnectionQuality quality) {
     final color = _getColor(quality);
     final icon = _getIcon(quality);
 
@@ -31,14 +33,17 @@ class QualityIndicator extends ConsumerWidget {
         ? 'waiting'
         : quality.resolution;
     final fps = quality.decodedFps > 0 ? '${quality.decodedFps}fps' : '--fps';
+    final latency = quality.latencyMs >= 0 ? '${quality.latencyMs}ms' : '--ms';
     final loss =
         quality.packetLoss > 0 ? 'lost ${quality.packetLoss}' : '0% loss';
     final reason = quality.reason.isEmpty ? quality.status : quality.reason;
 
     return Tooltip(
       message:
-          '$resolution · $fps · ${quality.bitrate}kbps · $loss · ${quality.renderMode} · ${quality.adaptiveProfile} · $reason',
-      child: Container(
+          '$resolution · $fps · ${quality.bitrate}kbps · jitter ${quality.jitterMs}ms · decode ${quality.decodeMs}ms · $loss · ${quality.transport} · ${quality.renderMode} · ${quality.adaptiveProfile} · $reason',
+      child: AnimatedContainer(
+        duration: NexusMotion.gentle(context, NexusMotion.color),
+        curve: NexusMotion.colorEase,
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         decoration: BoxDecoration(
           color: Colors.black.withValues(alpha: 0.7),
@@ -48,25 +53,37 @@ class QualityIndicator extends ConsumerWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, color: color, size: 16),
+            AnimatedSwitcher(
+              duration: NexusMotion.gentle(context, NexusMotion.swap),
+              switchInCurve: NexusMotion.easeOut,
+              switchOutCurve: NexusMotion.easeOut,
+              child: Icon(
+                icon,
+                key: ValueKey<int>(icon.codePoint),
+                color: color,
+                size: 16,
+              ),
+            ),
             const SizedBox(width: 6),
             Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  '${quality.latencyMs}ms · $fps',
+                  '$latency · $fps',
                   style: TextStyle(
                     color: color,
                     fontSize: 11,
                     fontWeight: FontWeight.bold,
+                    fontFeatures: const [FontFeature.tabularFigures()],
                   ),
                 ),
                 Text(
-                  '${quality.adaptiveProfile.toUpperCase()} · $resolution',
+                  '${quality.transport.toUpperCase()} · $resolution',
                   style: const TextStyle(
                     color: NexusTheme.textSecondary,
                     fontSize: 9,
                     fontWeight: FontWeight.w700,
+                    fontFeatures: [FontFeature.tabularFigures()],
                   ),
                 ),
               ],
@@ -78,9 +95,9 @@ class QualityIndicator extends ConsumerWidget {
   }
 
   Color _getColor(ConnectionQuality quality) {
-    if (quality.isGood) return Colors.green;
-    if (quality.isFair) return Colors.orange;
-    return Colors.red;
+    if (quality.isGood) return NexusTheme.success;
+    if (quality.isFair) return NexusTheme.warning;
+    return NexusTheme.error;
   }
 
   IconData _getIcon(ConnectionQuality quality) {

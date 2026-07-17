@@ -9,6 +9,7 @@ DEPLOYMENT_GUIDE_SECRET.md
 *.backup
 .agent/
 .kanbn/
+.android-sdk/
 
 # Environment files with secrets
 .env
@@ -24,6 +25,7 @@ scripts/.windows-dev-ports
 # Rust (Host Daemon)
 # ============================================
 apps/host-daemon/target/
+shared/nexus-noise/target/
 apps/host-daemon/Cargo.lock
 **/*.rs.bk
 *.pdb

@@ -1,0 +1,14 @@
+FROM golang:1.21-alpine AS builder
+WORKDIR /app
+COPY servers/fabric/go.mod ./
+RUN go mod download
+COPY servers/fabric/ ./
+RUN CGO_ENABLED=0 go build -o /fabric .
+
+FROM alpine:3.19
+RUN apk add --no-cache ca-certificates
+WORKDIR /app
+COPY --from=builder /fabric .
+ENV PORT=18082
+EXPOSE 18082
+CMD ["./fabric"]

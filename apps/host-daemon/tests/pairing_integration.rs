@@ -15,7 +15,7 @@ async fn test_pairing_flow_complete() {
     // For now, this is a placeholder that documents the expected flow
     // Full integration would require running all services
 
-    let pairing_code = "ABC123";
+    let pairing_code = "ABC234";
     assert_eq!(pairing_code.len(), 6);
 }
 
@@ -52,7 +52,7 @@ async fn test_invalid_pairing_code() {
 async fn test_pairing_code_uniqueness() {
     // Generate multiple codes and ensure they're unique
     let mut codes = std::collections::HashSet::new();
-    let charset = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    let charset = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 
     for _ in 0..100 {
         let mut rng_bytes = [0u8; 6];
@@ -75,7 +75,7 @@ async fn test_pairing_code_uniqueness() {
 async fn test_device_registration() {
     // Simulate device registration with rendezvous server
     let device_id = uuid::Uuid::new_v4().to_string();
-    let public_key = vec![0u8; 32]; // Placeholder
+    let public_key = [0u8; 32]; // Placeholder
 
     assert_eq!(device_id.len(), 36); // UUID format
     assert_eq!(public_key.len(), 32); // X25519 key size
@@ -85,9 +85,10 @@ async fn test_device_registration() {
 #[tokio::test]
 async fn test_device_lookup() {
     // Simulate looking up a device by pairing code
-    let code = "ABC123";
+    let _code = "ABC234";
 
     // Mock response structure
+    #[allow(dead_code)]
     struct LookupResponse {
         device_id: String,
         public_key: String,

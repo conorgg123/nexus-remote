@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Nexus Remote — Motion Design Preview (illustration only)</title>
+<style>
+  body{font-family:system-ui,-apple-system,sans-serif;background:#F5F4EF;color:#2C2C2A;margin:0;padding:24px;max-width:760px;margin:0 auto}
+  .banner{background:#FAEEDA;border:1px solid #BA7517;color:#633806;border-radius:8px;padding:12px 16px;font-size:14px;line-height:1.5;margin:16px 0 24px}
+  h1{font-size:22px;font-weight:500}
+  .demo{background:#fff;border:1px solid #D3D1C7;border-radius:12px;padding:16px;margin:0 0 20px}
+  .demo h3{font-size:16px;font-weight:500;margin:0 0 4px}
+  .demo p.note{font-size:13px;color:#5F5E5A;margin:0 0 12px;line-height:1.5}
+  .pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+  .lbl{font-size:12px;color:#888780;margin:0 0 6px}
+  .ph{background:#0B0E11;border:1px solid #D3D1C7;border-radius:12px;height:210px;position:relative;overflow:hidden}
+  .deskwin{position:absolute;background:#1C2632;border:1px solid #30363D;border-radius:4px}
+  .ovl{position:absolute;inset:0;background:rgba(2,4,6,.93);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px}
+  .spin{width:26px;height:26px;border:3px solid rgba(123,97,255,.25);border-top-color:#7B61FF;border-radius:50%;animation:sp .8s linear infinite}
+  @keyframes sp{to{transform:rotate(360deg)}}
+  .tbtn{width:74px;padding:9px 0;border-radius:13px;border:1px solid rgba(48,54,61,.82);background:rgba(255,255,255,.03);color:#8B949E;font-size:10px;font-weight:500;display:flex;flex-direction:column;align-items:center;gap:5px;cursor:pointer;user-select:none;touch-action:manipulation}
+  .tbtn.on{background:rgba(123,97,255,.17);border-color:rgba(123,97,255,.72);color:#7B61FF}
+  .cta{margin-top:12px;width:150px;padding:11px 0;border-radius:10px;background:#6F5BF2;color:#fff;font-size:13px;font-weight:500;text-align:center;cursor:pointer;user-select:none}
+  .card-sk{background:#161B22;border:1px solid #30363D;border-radius:10px;padding:10px;margin:0 10px 8px}
+  .bar{background:#21262D;border-radius:4px;height:10px}
+  .shimmer{background:linear-gradient(100deg,#21262D 30%,#30363D 50%,#21262D 70%);background-size:200% 100%;animation:sh 1.5s linear infinite}
+  @keyframes sh{from{background-position:180% 0}to{background-position:-20% 0}}
+  .dcard{background:#161B22;border:1px solid #30363D;border-radius:10px;padding:10px;margin:0 10px 8px;display:flex;align-items:center;gap:8px}
+  .codebox{width:24px;height:32px;border-radius:6px;background:#1C2128;border:1px solid #30363D;color:#E6EDF3;font-size:15px;font-weight:500;display:flex;align-items:center;justify-content:center}
+  @keyframes shake{0%{transform:translateX(0)}12%{transform:translateX(-8px)}37%{transform:translateX(8px)}62%{transform:translateX(-6px)}87%{transform:translateX(4px)}100%{transform:translateX(0)}}
+  .toast{position:absolute;right:10px;bottom:10px;background:#1C2128;border:1px solid #7B61FF;border-radius:8px;padding:8px 14px;color:#E6EDF3;font-size:12px}
+  .dbtn{background:transparent;border:1px solid #30363D;color:#8B949E;padding:6px 14px;border-radius:8px;font-size:12px;cursor:pointer}
+  button.play{background:#fff;border:1px solid #B4B2A9;border-radius:8px;padding:8px 16px;font-size:13px;cursor:pointer;margin-bottom:12px}
+  button.play:hover{background:#F1EFE8}
+  .check{width:44px;height:44px;border-radius:50%;background:rgba(52,199,89,.15);border:2px solid rgba(52,199,89,.5);display:flex;align-items:center;justify-content:center;color:#34C759;font-size:22px;font-weight:700}
+</style>
+</head>
+<body>
+<h1>Nexus Remote — motion design preview</h1>
+<div class="banner"><strong>Illustration only — not a spec.</strong> These web demos approximate the direction for approval and tester walkthroughs. Never copy timing, easing, or any values from this file; <code>DESIGN_ENGINEERING_PRD.md</code> (and its <code>NexusMotion</code> tokens) is the implementation truth.</div>
+
+<div class="demo">
+  <h3>1 · The connect reveal (hero moment)</h3>
+  <p class="note">Before: the black overlay hard-cuts to the desktop. After: it dissolves with a strong ease-out, status text crossfades, and the dot pulses while waiting.</p>
+  <button class="play" id="p1">Play connection</button>
+  <div class="pair">
+    <div><p class="lbl">Before</p>
+      <div class="ph"><div class="deskwin" style="left:14px;top:18px;width:110px;height:70px"></div><div class="deskwin" style="left:70px;top:60px;width:130px;height:86px"></div><div style="position:absolute;left:0;right:0;bottom:0;height:16px;background:#141A22;border-top:1px solid #30363D"></div>
+        <div class="ovl" id="ov1b"><span style="width:8px;height:8px;border-radius:50%;background:#FF9F0A"></span><div class="spin"></div><span id="m1b" style="color:#E6EDF3;font-size:12px">Connecting to host…</span></div></div>
+    </div>
+    <div><p class="lbl">After</p>
+      <div class="ph"><div class="deskwin" style="left:14px;top:18px;width:110px;height:70px"></div><div class="deskwin" style="left:70px;top:60px;width:130px;height:86px"></div><div style="position:absolute;left:0;right:0;bottom:0;height:16px;background:#141A22;border-top:1px solid #30363D"></div>
+        <div class="ovl" id="ov1a" style="transition:opacity 350ms cubic-bezier(0.23,1,0.32,1)"><span id="dot1" style="width:8px;height:8px;border-radius:50%;background:#FF9F0A"></span><div class="spin"></div><span id="m1a" style="color:#E6EDF3;font-size:12px;transition:opacity 200ms cubic-bezier(0.23,1,0.32,1)">Connecting to host…</span></div></div>
+    </div>
+  </div>
+</div>
+
+<div class="demo">
+  <h3>2 · Press feedback on every pressable</h3>
+  <p class="note">Press and hold each button. Before: no feedback. After: scale to 0.97 with ease-out, and the active tint eases instead of snapping.</p>
+  <div class="pair">
+    <div><p class="lbl">Before — try pressing</p>
+      <div class="ph" style="display:flex;flex-direction:column;align-items:center;justify-content:center">
+        <div class="tbtn" id="b2b">⌨<br>Keyboard</div>
+        <div class="cta" id="c2b">⚡ Connect</div>
+      </div>
+    </div>
+    <div><p class="lbl">After — try pressing</p>
+      <div class="ph" style="display:flex;flex-direction:column;align-items:center;justify-content:center">
+        <div class="tbtn" id="b2a" style="transition:transform 120ms cubic-bezier(0.23,1,0.32,1),background-color 150ms ease,border-color 150ms ease,color 150ms ease">⌨<br>Keyboard</div>
+        <div class="cta" id="c2a" style="transition:transform 120ms cubic-bezier(0.23,1,0.32,1)">⚡ Connect</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="demo">
+  <h3>3 · Loading the device list</h3>
+  <p class="note">Before: a bare spinner, then cards pop in at once. After: skeleton shimmer, then a one-time stagger — each card rises 8px as it fades in.</p>
+  <button class="play" id="p3">Play loading</button>
+  <div class="pair">
+    <div><p class="lbl">Before</p><div class="ph" id="ph3b" style="padding-top:10px"></div></div>
+    <div><p class="lbl">After</p><div class="ph" id="ph3a" style="padding-top:10px"></div></div>
+  </div>
+</div>
+
+<div class="demo">
+  <h3>4 · Pairing: rejection and success</h3>
+  <p class="note">Before: red text just appears, success is a toast. After: the code row shakes on error; success is a check that pops in from 95% scale and holds.</p>
+  <button class="play" id="p4">Play error, then success</button>
+  <div class="pair">
+    <div><p class="lbl">Before</p>
+      <div class="ph" style="display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px">
+        <div style="display:flex;gap:5px" id="row4b"><div class="codebox">7</div><div class="codebox">K</div><div class="codebox">2</div><div class="codebox">X</div><div class="codebox">9</div><div class="codebox">B</div></div>
+        <span id="e4b" style="color:#FF453A;font-size:11px;visibility:hidden">Code expired — generate a new one</span>
+        <span id="s4b" style="color:#8B949E;font-size:11px;visibility:hidden">「 Paired with DESKTOP-A4 」 (snackbar)</span>
+      </div>
+    </div>
+    <div><p class="lbl">After</p>
+      <div class="ph" style="display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px">
+        <div style="display:flex;gap:5px" id="row4a"><div class="codebox">7</div><div class="codebox">K</div><div class="codebox">2</div><div class="codebox">X</div><div class="codebox">9</div><div class="codebox">B</div></div>
+        <span id="e4a" style="color:#FF453A;font-size:11px;visibility:hidden">Code expired — generate a new one</span>
+        <div id="s4a" style="visibility:hidden;opacity:0;transform:scale(0.95);transition:opacity 350ms cubic-bezier(0.23,1,0.32,1),transform 350ms cubic-bezier(0.23,1,0.32,1);display:flex;flex-direction:column;align-items:center;gap:6px">
+          <div class="check">✓</div>
+          <span style="color:#E6EDF3;font-size:12px;font-weight:500">Paired</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="demo">
+  <h3>5 · Host dashboard toast and buttons</h3>
+  <p class="note">Before: the toast toggles display — no motion; button hover snaps. After: slide+fade in/out with asymmetric timing, eased hover, press scale. Hover and press the after button.</p>
+  <button class="play" id="p5">Play toast</button>
+  <div class="pair">
+    <div><p class="lbl">Before</p>
+      <div class="ph" style="height:150px"><div style="padding:12px"><button class="dbtn" id="db5b">Copy code</button></div>
+        <div class="toast" id="t5b" style="display:none">Pairing code copied</div></div>
+    </div>
+    <div><p class="lbl">After</p>
+      <div class="ph" style="height:150px"><div style="padding:12px"><button class="dbtn" id="db5a" style="transition:border-color 150ms ease,color 150ms ease,transform 160ms cubic-bezier(0.23,1,0.32,1)">Copy code</button></div>
+        <div class="toast" id="t5a" style="opacity:0;transform:translateY(12px);visibility:hidden;transition:opacity 200ms ease,transform 200ms cubic-bezier(0.23,1,0.32,1),visibility 0s linear 200ms">Pairing code copied</div></div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function(){
+var q=function(id){return document.getElementById(id)};
+q('p1').onclick=function(){
+  var ob=q('ov1b'),oa=q('ov1a'),ma=q('m1a'),mb=q('m1b'),dot=q('dot1');
+  ob.style.display='flex';oa.style.display='flex';oa.style.opacity='1';mb.textContent='Connecting to host…';ma.textContent='Connecting to host…';ma.style.opacity='1';
+  dot.animate([{opacity:1},{opacity:0.45},{opacity:1}],{duration:1200,iterations:3,easing:'ease-in-out'});
+  setTimeout(function(){mb.textContent='Waiting for Windows to answer…';ma.style.opacity='0';setTimeout(function(){ma.textContent='Waiting for Windows to answer…';ma.style.opacity='1'},200)},900);
+  setTimeout(function(){ob.style.display='none';dot.style.background='#34C759';oa.style.opacity='0';setTimeout(function(){oa.style.display='none';dot.style.background='#FF9F0A'},400)},2300);
+};
+function press(el,scale,tint){
+  el.addEventListener('pointerdown',function(e){e.preventDefault();if(scale)el.style.transform='scale(0.97)';if(tint!==undefined)el.classList.toggle('on')});
+  ['pointerup','pointercancel','pointerleave'].forEach(function(ev){el.addEventListener(ev,function(){if(scale)el.style.transform='scale(1)'})});
+}
+q('b2b').addEventListener('pointerdown',function(){q('b2b').classList.toggle('on')});
+press(q('b2a'),true,1);press(q('c2a'),true);press(q('c2b'),false);
+function skCard(sh){var d=document.createElement('div');d.className='card-sk';d.innerHTML='<div style="display:flex;gap:8px;align-items:center"><div class="bar'+(sh?' shimmer':'')+'" style="width:26px;height:26px;border-radius:6px"></div><div style="flex:1"><div class="bar'+(sh?' shimmer':'')+'" style="width:70%;margin-bottom:5px"></div><div class="bar'+(sh?' shimmer':'')+'" style="width:45%;height:7px"></div></div></div>';return d}
+function devCard(){var d=document.createElement('div');d.className='dcard';d.innerHTML='<div style="width:26px;height:26px;border-radius:6px;background:#1C2128;border:1px solid rgba(52,199,89,.35);display:flex;align-items:center;justify-content:center;color:#7B61FF;font-size:13px">🖥</div><div style="flex:1"><div style="color:#E6EDF3;font-size:11px;font-weight:500">DESKTOP-A4</div><div style="color:#8B949E;font-size:9.5px">WINDOWS · 192.168.1.24</div></div><span style="font-size:8.5px;font-weight:500;color:#34C759;background:rgba(52,199,89,.15);border:1px solid rgba(52,199,89,.35);padding:2px 6px;border-radius:8px">ONLINE</span>';return d}
+q('p3').onclick=function(){
+  var b=q('ph3b'),a=q('ph3a');b.innerHTML='';a.innerHTML='';
+  var sp=document.createElement('div');sp.className='spin';sp.style.margin='70px auto';b.appendChild(sp);
+  for(var i=0;i<3;i++)a.appendChild(skCard(true));
+  setTimeout(function(){
+    b.innerHTML='';for(var i=0;i<3;i++)b.appendChild(devCard());
+    a.innerHTML='';
+    for(var j=0;j<3;j++){(function(j){var c=devCard();c.style.opacity='0';c.style.transform='translateY(8px)';c.style.transition='opacity 300ms cubic-bezier(0.23,1,0.32,1) '+(j*40)+'ms,transform 300ms cubic-bezier(0.23,1,0.32,1) '+(j*40)+'ms';a.appendChild(c);requestAnimationFrame(function(){requestAnimationFrame(function(){c.style.opacity='1';c.style.transform='translateY(0)'})})})(j)}
+  },1400);
+};
+q('p3').click();
+q('p4').onclick=function(){
+  var eb=q('e4b'),ea=q('e4a'),sb=q('s4b'),sa=q('s4a'),ra=q('row4a'),rb=q('row4b');
+  eb.style.visibility='visible';sb.style.visibility='hidden';ea.style.visibility='visible';
+  sa.style.visibility='hidden';sa.style.opacity='0';sa.style.transform='scale(0.95)';ra.style.display='flex';rb.style.display='flex';
+  ra.style.animation='none';void ra.offsetWidth;ra.style.animation='shake 300ms ease-in-out';
+  setTimeout(function(){
+    eb.style.visibility='hidden';sb.style.visibility='visible';
+    ea.style.visibility='hidden';ra.style.display='none';
+    sa.style.visibility='visible';requestAnimationFrame(function(){sa.style.opacity='1';sa.style.transform='scale(1)'});
+    setTimeout(function(){sb.style.visibility='hidden';sa.style.opacity='0';setTimeout(function(){sa.style.visibility='hidden';ra.style.display='flex';sa.style.transform='scale(0.95)'},350)},1600);
+  },1600);
+};
+q('p5').onclick=function(){
+  var tb=q('t5b'),ta=q('t5a');
+  tb.style.display='block';
+  ta.style.visibility='visible';ta.style.transition='opacity 300ms ease,transform 300ms cubic-bezier(0.23,1,0.32,1),visibility 0s';
+  requestAnimationFrame(function(){ta.style.opacity='1';ta.style.transform='translateY(0)'});
+  setTimeout(function(){tb.style.display='none';ta.style.transition='opacity 200ms ease,transform 200ms cubic-bezier(0.23,1,0.32,1),visibility 0s linear 200ms';ta.style.opacity='0';ta.style.transform='translateY(12px)';setTimeout(function(){ta.style.visibility='hidden'},250)},2000);
+};
+var da=q('db5a');da.addEventListener('pointerdown',function(){da.style.transform='scale(0.97)'});
+['pointerup','pointercancel','pointerleave'].forEach(function(ev){da.addEventListener(ev,function(){da.style.transform='scale(1)'})});
+da.addEventListener('mouseenter',function(){da.style.borderColor='#8B5CF6';da.style.color='#8B5CF6'});
+da.addEventListener('mouseleave',function(){da.style.borderColor='#30363D';da.style.color='#8B949E'});
+var db=q('db5b');db.addEventListener('mouseenter',function(){db.style.borderColor='#8B5CF6';db.style.color='#8B5CF6'});
+db.addEventListener('mouseleave',function(){db.style.borderColor='#30363D';db.style.color='#8B949E'});
+})();
+</script>
+</body>
+</html>

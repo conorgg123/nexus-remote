@@ -267,7 +267,7 @@ mod pairing_code_tests {
     /// Test pairing code format (6 alphanumeric chars)
     #[test]
     fn test_pairing_code_format() {
-        let charset = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        let charset = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
         
         // Generate multiple codes and verify format
         for _ in 0..10 {
@@ -290,7 +290,7 @@ mod pairing_code_tests {
     #[test]
     fn test_pairing_code_expiry() {
         let code = PairingCode {
-            code: "ABC123".to_string(),
+            code: "ABC234".to_string(),
             created_at: std::time::Instant::now(),
             public_key: vec![0u8; 32],
         };

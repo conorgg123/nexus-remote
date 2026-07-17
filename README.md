@@ -18,7 +18,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/status-in%20development-yellow" alt="Status"/>
-  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Android-blue" alt="Platform"/>
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20%7C%20iOS-blue" alt="Platform"/>
   <img src="https://img.shields.io/badge/encryption-E2EE-green" alt="Encryption"/>
   <img src="https://img.shields.io/github/license/conorgg123/nexus-remote" alt="License"/>
 </p>
@@ -27,20 +27,20 @@
 
 ## Features
 
-- 🔐 **End-to-End Encryption** - Noise Protocol + AES-256 for complete privacy
+- 🔐 **End-to-End Encryption** - Noise XX session encryption with pairing-code proof, SAS check, and host key pinning
 - ⚡ **Low Latency** - < 50ms on local network, < 100ms over internet
-- 📱 **Mobile-First** - Optimized for controlling desktop from Android
+- 📱 **Mobile-First** - Optimized for controlling desktop from Android and iOS
 - 🌐 **P2P Connection** - Direct connection with relay fallback
 - 🏠 **Self-Hostable** - Run your own infrastructure, no vendor lock-in
 - 👨‍💻 **Developer-Focused** - IDE-aware controls and readable text scaling
 
 ## Quick Start
 
-### Host (Windows)
+### Host (Windows / macOS / Linux)
 
 1. Download the latest host daemon from [Releases](../../releases)
 2. Run the installer
-3. Open **http://127.0.0.1:9080** for the web dashboard, or check the system tray for the pairing code
+3. Open **http://127.0.0.1:9080** for the web dashboard, or check the tray/menu status for the pairing code
 
 ### Client (Android / iOS)
 
@@ -56,11 +56,12 @@
 ```
 nexus-remote/
 ├── apps/
-│   ├── host-daemon/     # Rust - Windows screen capture & streaming
-│   └── mobile/          # Flutter - Android client
+│   ├── host-daemon/     # Rust - Windows/macOS/Linux capture & streaming
+│   └── mobile/          # Flutter - Android/iOS client
 ├── servers/
 │   ├── relay/           # Go - Connection relay for NAT traversal
-│   └── rendezvous/      # Go - Device discovery & pairing
+│   ├── rendezvous/      # Go - Device discovery & pairing
+│   └── fabric/          # Go - self-hostable device graph/roster
 ├── shared/
 │   └── proto/           # Protocol definitions
 ├── docs/                # Documentation
@@ -109,6 +110,11 @@ go build
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for detailed development guidelines.
+See [docs/THREAT-MODEL.md](docs/THREAT-MODEL.md) for remediation-era security boundaries and open risks.
+See [docs/CONNECTIVITY.md](docs/CONNECTIVITY.md) for TURN, signaling auth, ports, and production env.
+See [docs/CROSS-PLATFORM-HOST.md](docs/CROSS-PLATFORM-HOST.md) for macOS/Linux host permissions, input, capture, auto-start, and packages.
+See [docs/FABRIC.md](docs/FABRIC.md), [docs/COPILOT.md](docs/COPILOT.md), and [docs/LAUNCH-READINESS.md](docs/LAUNCH-READINESS.md) for mesh, agent, and launch gates.
+Motion/interaction standards: see .claude/skills/nexus-motion/SKILL.md and DESIGN_ENGINEERING_PRD.md.
 
 ## Team
 

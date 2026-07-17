@@ -10,7 +10,7 @@
 ## 1. Cryptographic Security
 
 ### Noise Protocol Implementation
-- [x] Using Noise_XX pattern (mutual authentication)
+- [x] Using Noise XX / `Noise_XX_25519_ChaChaPoly_BLAKE2s` pattern (mutual authentication)
 - [x] X25519 for key exchange (256-bit security)
 - [x] ChaCha20-Poly1305 for AEAD (authenticated encryption)
 - [x] BLAKE2s for hashing
@@ -26,18 +26,19 @@
 
 ### Pairing Codes
 - [x] 6 alphanumeric characters (36^6 = 2.1B possibilities)
-- [x] 5-minute expiration
+- [x] 10 min / 600 seconds expiration
 - [x] One-time use design
-- [ ] Rate limiting on failed attempts
-- [ ] Code not logged in production
+- [x] Rate limiting on failed attempts
+- [x] SAS displayed on host/mobile for first trust confirmation
+- [x] Code not logged in production
 
 ---
 
 ## 2. Network Security
 
 ### Transport Layer
-- [x] All data encrypted after Noise handshake
-- [x] No plaintext data transmission after pairing
+- [x] Input and fallback-video application data are encrypted after Noise handshake
+- [x] Plaintext application-data path disabled in enforced security mode
 - [x] Replay protection via Noise nonces
 - [ ] Certificate pinning for relay connections
 - [ ] TLS for signaling server connections
@@ -46,7 +47,7 @@
 - [x] STUN for NAT detection
 - [x] Relay fallback for symmetric NAT
 - [ ] TURN authentication tokens time-limited
-- [ ] Relay data remains E2EE (passthrough only)
+- [x] Relay application data remains E2EE (passthrough only)
 
 ### Signaling
 - [x] WebSocket for signaling
@@ -61,8 +62,8 @@
 ### Input Injection
 - [x] Requires authenticated Noise session
 - [x] Input validation on server side
-- [ ] Rate limiting on input events
-- [ ] Input logging for audit (optional, off by default)
+- [x] Rate limiting on input events
+- [x] Input logging for audit (optional, off by default)
 - [ ] Keyboard hooking protection (V1.1)
 
 ### Screen Capture
@@ -73,7 +74,7 @@
 
 ### Clipboard
 - [x] Text-only initially (no binary)
-- [ ] Size limits on clipboard data
+- [x] Size limits on clipboard data
 - [ ] Confirmation prompt for sensitive data (V1.1)
 
 ---
@@ -92,18 +93,18 @@
 - [ ] Config file permissions restricted
 
 ### Updates
-- [ ] Code signing for binaries
-- [ ] HTTPS for update checks
-- [ ] Hash verification of updates
+- [x] Code signing for binaries
+- [x] HTTPS for update checks
+- [x] Signature and SHA-256 hash verification of updates
 
 ---
 
 ## 5. Privacy
 
 ### Data Collection
-- [ ] No telemetry in MVP
-- [ ] No cloud account required
-- [ ] No persistent logs of session content
+- [x] Telemetry off by default and opt-in only
+- [x] No cloud account required
+- [x] No persistent logs of session content
 
 ### Metadata
 - [ ] Minimize metadata in signaling

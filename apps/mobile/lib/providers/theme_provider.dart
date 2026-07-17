@@ -21,6 +21,12 @@ class AppSettings {
   final int sessionLockMinutes;
   final bool clipboardSync;
   final bool auditLogging;
+  final bool hostViewOnly;
+  final bool requireControlConfirmation;
+  final bool fileTransferEnabled;
+  final bool audioStreamingEnabled;
+  final bool telemetryEnabled;
+  final String copilotModelEndpoint;
 
   /// low | balanced | high | ultra — sent to host as stream_resolution
   final String streamResolution;
@@ -43,6 +49,12 @@ class AppSettings {
     this.sessionLockMinutes = 5,
     this.clipboardSync = true,
     this.auditLogging = false,
+    this.hostViewOnly = false,
+    this.requireControlConfirmation = false,
+    this.fileTransferEnabled = true,
+    this.audioStreamingEnabled = false,
+    this.telemetryEnabled = false,
+    this.copilotModelEndpoint = '',
     this.streamResolution = 'high',
   });
 
@@ -64,6 +76,12 @@ class AppSettings {
     int? sessionLockMinutes,
     bool? clipboardSync,
     bool? auditLogging,
+    bool? hostViewOnly,
+    bool? requireControlConfirmation,
+    bool? fileTransferEnabled,
+    bool? audioStreamingEnabled,
+    bool? telemetryEnabled,
+    String? copilotModelEndpoint,
     String? streamResolution,
   }) {
     return AppSettings(
@@ -84,6 +102,14 @@ class AppSettings {
       sessionLockMinutes: sessionLockMinutes ?? this.sessionLockMinutes,
       clipboardSync: clipboardSync ?? this.clipboardSync,
       auditLogging: auditLogging ?? this.auditLogging,
+      hostViewOnly: hostViewOnly ?? this.hostViewOnly,
+      requireControlConfirmation:
+          requireControlConfirmation ?? this.requireControlConfirmation,
+      fileTransferEnabled: fileTransferEnabled ?? this.fileTransferEnabled,
+      audioStreamingEnabled:
+          audioStreamingEnabled ?? this.audioStreamingEnabled,
+      telemetryEnabled: telemetryEnabled ?? this.telemetryEnabled,
+      copilotModelEndpoint: copilotModelEndpoint ?? this.copilotModelEndpoint,
       streamResolution: streamResolution ?? this.streamResolution,
     );
   }
@@ -107,6 +133,13 @@ class AppSettings {
       sessionLockMinutes: json['sessionLockMinutes'] as int? ?? 5,
       clipboardSync: json['clipboardSync'] as bool? ?? true,
       auditLogging: json['auditLogging'] as bool? ?? false,
+      hostViewOnly: json['hostViewOnly'] as bool? ?? false,
+      requireControlConfirmation:
+          json['requireControlConfirmation'] as bool? ?? false,
+      fileTransferEnabled: json['fileTransferEnabled'] as bool? ?? true,
+      audioStreamingEnabled: json['audioStreamingEnabled'] as bool? ?? false,
+      telemetryEnabled: json['telemetryEnabled'] as bool? ?? false,
+      copilotModelEndpoint: json['copilotModelEndpoint'] as String? ?? '',
       streamResolution: json['streamResolution'] as String? ?? 'high',
     );
   }
@@ -129,6 +162,12 @@ class AppSettings {
         'sessionLockMinutes': sessionLockMinutes,
         'clipboardSync': clipboardSync,
         'auditLogging': auditLogging,
+        'hostViewOnly': hostViewOnly,
+        'requireControlConfirmation': requireControlConfirmation,
+        'fileTransferEnabled': fileTransferEnabled,
+        'audioStreamingEnabled': audioStreamingEnabled,
+        'telemetryEnabled': telemetryEnabled,
+        'copilotModelEndpoint': copilotModelEndpoint,
         'streamResolution': streamResolution,
       };
 }
@@ -181,6 +220,13 @@ class SettingsNotifier extends StateNotifier<AppSettings> {
             clipboardSync: parts.length > 15 ? parts[15] == '1' : true,
             auditLogging: parts.length > 16 ? parts[16] == '1' : false,
             streamResolution: parts.length > 17 ? parts[17] : 'high',
+            hostViewOnly: parts.length > 18 ? parts[18] == '1' : false,
+            requireControlConfirmation:
+                parts.length > 19 ? parts[19] == '1' : false,
+            fileTransferEnabled: parts.length > 20 ? parts[20] == '1' : true,
+            audioStreamingEnabled: parts.length > 21 ? parts[21] == '1' : false,
+            telemetryEnabled: parts.length > 22 ? parts[22] == '1' : false,
+            copilotModelEndpoint: parts.length > 23 ? parts[23] : '',
           );
           if (state.streamResolution != 'high' ||
               state.adjustForNetwork ||
@@ -222,6 +268,12 @@ class SettingsNotifier extends StateNotifier<AppSettings> {
         s.clipboardSync ? '1' : '0',
         s.auditLogging ? '1' : '0',
         s.streamResolution,
+        s.hostViewOnly ? '1' : '0',
+        s.requireControlConfirmation ? '1' : '0',
+        s.fileTransferEnabled ? '1' : '0',
+        s.audioStreamingEnabled ? '1' : '0',
+        s.telemetryEnabled ? '1' : '0',
+        s.copilotModelEndpoint,
       ].join('|'),
     );
   }
@@ -281,6 +333,24 @@ class SettingsNotifier extends StateNotifier<AppSettings> {
 
   Future<void> setAuditLogging(bool v) async =>
       update(state.copyWith(auditLogging: v));
+
+  Future<void> setHostViewOnly(bool v) async =>
+      update(state.copyWith(hostViewOnly: v));
+
+  Future<void> setRequireControlConfirmation(bool v) async =>
+      update(state.copyWith(requireControlConfirmation: v));
+
+  Future<void> setFileTransferEnabled(bool v) async =>
+      update(state.copyWith(fileTransferEnabled: v));
+
+  Future<void> setAudioStreamingEnabled(bool v) async =>
+      update(state.copyWith(audioStreamingEnabled: v));
+
+  Future<void> setTelemetryEnabled(bool v) async =>
+      update(state.copyWith(telemetryEnabled: v));
+
+  Future<void> setCopilotModelEndpoint(String v) async =>
+      update(state.copyWith(copilotModelEndpoint: v));
 
   Future<void> setStreamResolution(String v) async =>
       update(state.copyWith(streamResolution: v));

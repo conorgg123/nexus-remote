@@ -4,7 +4,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../providers/theme_provider.dart';
 import '../services/biometric_service.dart';
+import '../theme/nexus_motion.dart';
 import '../theme/nexus_theme.dart';
+import 'fade_reveal.dart';
 
 final biometricServiceProvider = Provider((ref) => BiometricService());
 
@@ -71,45 +73,48 @@ class _AppLockGateState extends ConsumerState<AppLockGate>
 
   @override
   Widget build(BuildContext context) {
-    if (!_locked) return widget.child;
-
     return Stack(
       children: [
         widget.child,
         Positioned.fill(
-          child: ColoredBox(
-            color: NexusTheme.background.withValues(alpha: 0.96),
-            child: Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.fingerprint,
-                      size: 64,
-                      color: NexusTheme.primary.withValues(alpha: 0.8)),
-                  const SizedBox(height: 16),
-                  const Text(
-                    'Nexus Remote is locked',
-                    style: TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.w600,
-                      color: NexusTheme.textPrimary,
+          child: FadeReveal(
+            visible: _locked,
+            duration: NexusMotion.chromeIn,
+            exitDuration: NexusMotion.phase,
+            child: ColoredBox(
+              color: NexusTheme.background.withValues(alpha: 0.96),
+              child: Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.fingerprint,
+                        size: 64,
+                        color: NexusTheme.primary.withValues(alpha: 0.8)),
+                    const SizedBox(height: 16),
+                    const Text(
+                      'Nexus Remote is locked',
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w600,
+                        color: NexusTheme.textPrimary,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 8),
-                  const Text(
-                    'Authenticate to continue',
-                    style: TextStyle(color: NexusTheme.textSecondary),
-                  ),
-                  const SizedBox(height: 24),
-                  if (_checking)
-                    const CircularProgressIndicator(color: NexusTheme.primary)
-                  else
-                    FilledButton.icon(
-                      onPressed: _maybeLock,
-                      icon: const Icon(Icons.lock_open),
-                      label: const Text('Unlock'),
+                    const SizedBox(height: 8),
+                    const Text(
+                      'Authenticate to continue',
+                      style: TextStyle(color: NexusTheme.textSecondary),
                     ),
-                ],
+                    const SizedBox(height: 24),
+                    if (_checking)
+                      const CircularProgressIndicator(color: NexusTheme.primary)
+                    else
+                      FilledButton.icon(
+                        onPressed: _maybeLock,
+                        icon: const Icon(Icons.lock_open),
+                        label: const Text('Unlock'),
+                      ),
+                  ],
+                ),
               ),
             ),
           ),

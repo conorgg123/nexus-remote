@@ -64,6 +64,7 @@ impl ConnectionState {
 pub struct RegistrationInfo {
     pub pairing_code: String,
     pub expires_in: u64,
+    pub signaling_token: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -71,12 +72,14 @@ struct RegisterResponse {
     success: bool,
     pairing_code: String,
     expires_in: u64,
+    signaling_token: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 struct RelayTokenResponse {
-    token: String,
-    relay_url: String,
+    urls: Vec<String>,
+    username: String,
+    credential: String,
 }
 
 /// Network event for state changes
@@ -141,12 +144,17 @@ impl StunClient {
         let local_addr = socket.local_addr()?;
         debug!("STUN local address: {}", local_addr);
 
-        for server in &self.servers {
+        for (idx, server) in self.servers.iter().enumerate() {
             match self.binding_request(&socket, server).await {
                 Ok(public_addr) => {
-                    let nat_type = self
-                        .detect_nat_type(&socket, &public_addr, local_addr)
-                        .await;
+                    let mut second_mapping = None;
+                    for other in self.servers.iter().skip(idx + 1) {
+                        if let Ok(mapped) = self.binding_request(&socket, other).await {
+                            second_mapping = Some(mapped);
+                            break;
+                        }
+                    }
+                    let nat_type = Self::classify_nat_type(local_addr, public_addr, second_mapping);
 
                     info!(
                         "STUN discovery: {} -> {} (NAT: {:?})",
@@ -279,21 +287,21 @@ impl StunClient {
         anyhow::bail!("No mapped address in response")
     }
 
-    /// Detect NAT type (simplified)
-    async fn detect_nat_type(
-        &self,
-        _socket: &tokio::net::UdpSocket,
-        public_addr: &SocketAddr,
+    fn classify_nat_type(
         local_addr: SocketAddr,
+        public_addr: SocketAddr,
+        second_mapping: Option<SocketAddr>,
     ) -> NatType {
-        // Simplified detection based on address comparison
+        if let Some(second) = second_mapping {
+            if second != public_addr {
+                return NatType::Symmetric;
+            }
+        }
         if public_addr.ip() == local_addr.ip() {
             NatType::Open
         } else if public_addr.port() == local_addr.port() {
-            NatType::FullCone // Or restricted - need more tests to differentiate
+            NatType::FullCone
         } else {
-            // Port differs - could be symmetric or port restricted
-            // Full detection requires multiple STUN servers
             NatType::PortRestricted
         }
     }
@@ -503,9 +511,11 @@ impl NetworkManager {
             .context("Invalid relay token response")?;
 
         info!(
-            "Relay token acquired for peer {} via {}",
+            "Relay token acquired for peer {} via {} TURN urls as {} (credential {}B)",
             &peer_id[..peer_id.len().min(8)],
-            token_resp.relay_url
+            token_resp.urls.len(),
+            token_resp.username,
+            token_resp.credential.len()
         );
 
         self.set_state(ConnectionState::Connected).await;
@@ -687,10 +697,12 @@ impl NetworkManager {
             .json()
             .await
             .context("Invalid rendezvous registration response")?;
+        security.set_current_pairing_code(reg.pairing_code.clone());
 
         Ok(RegistrationInfo {
             pairing_code: reg.pairing_code,
             expires_in: reg.expires_in as u64,
+            signaling_token: reg.signaling_token,
         })
     }
 }
@@ -711,6 +723,18 @@ mod tests {
         assert!(NatType::Open.supports_p2p());
         assert!(NatType::FullCone.supports_p2p());
         assert!(!NatType::Symmetric.supports_p2p());
+    }
+
+    #[test]
+    fn classify_nat_type_marks_changed_mapping_symmetric() {
+        let local = "192.168.1.2:50000".parse().unwrap();
+        let first = "203.0.113.10:40000".parse().unwrap();
+        let second = "203.0.113.10:40001".parse().unwrap();
+
+        assert_eq!(
+            StunClient::classify_nat_type(local, first, Some(second)),
+            NatType::Symmetric
+        );
     }
 
     #[test]

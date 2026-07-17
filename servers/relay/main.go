@@ -42,6 +42,7 @@ type Config struct {
 	HTTPPort   int
 	PublicIP   string
 	TurnSecret string
+	ProdMode   bool
 }
 
 var startTime = time.Now()
@@ -54,6 +55,35 @@ func longTermCredential(username, secret string) string {
 	mac := hmac.New(sha1.New, []byte(secret))
 	mac.Write([]byte(username))
 	return base64.StdEncoding.EncodeToString(mac.Sum(nil))
+}
+
+func envBool(name string) bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv(name)))
+	return v == "1" || v == "true" || v == "yes" || v == "prod" || v == "production"
+}
+
+func loadConfigFromEnv() (Config, error) {
+	config := Config{
+		HTTPPort:   8081,
+		PublicIP:   os.Getenv("NEXUS_PUBLIC_IP"),
+		TurnSecret: os.Getenv("NEXUS_TURN_SECRET"),
+		ProdMode:   envBool("NEXUS_PROD") || strings.EqualFold(os.Getenv("NEXUS_ENV"), "production"),
+	}
+	if port := os.Getenv("PORT"); port != "" {
+		fmt.Sscanf(port, "%d", &config.HTTPPort)
+	}
+	if config.PublicIP == "" {
+		config.PublicIP = "127.0.0.1"
+		log.Printf("WARNING: NEXUS_PUBLIC_IP not set — defaulting to 127.0.0.1 (TURN relay only reachable locally)")
+	}
+	if config.TurnSecret == "" {
+		if config.ProdMode {
+			return config, fmt.Errorf("NEXUS_TURN_SECRET is required in production")
+		}
+		config.TurnSecret = defaultTurnSecret
+		log.Printf("WARNING: NEXUS_TURN_SECRET not set — using insecure dev secret %q", defaultTurnSecret)
+	}
+	return config, nil
 }
 
 // RelayServer is the HTTP front-end that issues TURN credentials.
@@ -165,21 +195,9 @@ func (s *RelayServer) startTURN() (*turn.Server, error) {
 }
 
 func main() {
-	config := Config{
-		HTTPPort:   8081,
-		PublicIP:   os.Getenv("NEXUS_PUBLIC_IP"),
-		TurnSecret: os.Getenv("NEXUS_TURN_SECRET"),
-	}
-	if port := os.Getenv("PORT"); port != "" {
-		fmt.Sscanf(port, "%d", &config.HTTPPort)
-	}
-	if config.PublicIP == "" {
-		config.PublicIP = "127.0.0.1"
-		log.Printf("WARNING: NEXUS_PUBLIC_IP not set — defaulting to 127.0.0.1 (TURN relay only reachable locally)")
-	}
-	if config.TurnSecret == "" {
-		config.TurnSecret = defaultTurnSecret
-		log.Printf("WARNING: NEXUS_TURN_SECRET not set — using insecure dev secret %q", defaultTurnSecret)
+	config, err := loadConfigFromEnv()
+	if err != nil {
+		log.Fatal(err)
 	}
 
 	server := &RelayServer{config: config}
