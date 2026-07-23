@@ -382,6 +382,8 @@ class WebRTCSession {
   String? _pairingCode;
   NexusNoiseFfi? _noiseFfi;
   NexusNoiseInitiator? _secureNoise;
+  RTCDataChannel? _secureHandshakeStartedChannel;
+  final Future<void> Function(RTCDataChannel)? _secureHandshakeStarterForTest;
   final _stateController = StreamController<SessionState>.broadcast();
   final _qualityController = StreamController<ConnectionQuality>.broadcast();
   final _diagnosticsController =
@@ -432,7 +434,10 @@ class WebRTCSession {
     required this.deviceService,
     SessionConnectOptions? connectOptions,
     String? signalingUrl,
+    @visibleForTesting
+    Future<void> Function(RTCDataChannel)? secureHandshakeStarterForTest,
   })  : _connectOptions = connectOptions ?? const SessionConnectOptions(),
+        _secureHandshakeStarterForTest = secureHandshakeStarterForTest,
         signalingUrl = signalingUrl ?? ServerConfig.signalingBaseUrl;
 
   static List<Map<String, dynamic>> _defaultIceServers() => [
@@ -1133,7 +1138,7 @@ class WebRTCSession {
     channel.onDataChannelState = (state) {
       _logDebug('nexus-secure → ${state.name}');
       if (state == RTCDataChannelState.RTCDataChannelOpen) {
-        unawaited(_startSecureHandshake(channel));
+        _startSecureHandshakeOnce(channel);
       }
     };
     channel.onMessage = (message) {
@@ -1156,6 +1161,25 @@ class WebRTCSession {
         _logDebug('nexus-secure invalid frame: $e');
       }
     };
+    if (channel.state == RTCDataChannelState.RTCDataChannelOpen) {
+      _startSecureHandshakeOnce(channel);
+    }
+  }
+
+  void _startSecureHandshakeOnce(RTCDataChannel channel) {
+    if (identical(_secureHandshakeStartedChannel, channel)) return;
+    _secureHandshakeStartedChannel = channel;
+    unawaited(_beginSecureHandshake(channel));
+  }
+
+  Future<void> _beginSecureHandshake(RTCDataChannel channel) {
+    final starter = _secureHandshakeStarterForTest;
+    return starter == null ? _startSecureHandshake(channel) : starter(channel);
+  }
+
+  @visibleForTesting
+  void wireSecureChannelForTest(RTCDataChannel channel) {
+    _wireSecureChannel(channel);
   }
 
   Future<void> _startSecureHandshake(RTCDataChannel channel) async {
@@ -1456,6 +1480,7 @@ class WebRTCSession {
     _dataChannel = null;
     _fileChannel = null;
     _secureChannel = null;
+    _secureHandshakeStartedChannel = null;
     _secureNoise?.dispose();
     _secureNoise = null;
     _peerConnection = null;
